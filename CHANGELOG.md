@@ -4,8 +4,25 @@ Lossless Handoff, formerly claude-handoff.
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-11-29
+
+Cut by item, one recall line and a missing decisions list (hooks 1.26.0). Spec: F92 in `docs/spec.md`.
+
+### Changed
+
+- A handoff over the cap loses single items, not whole sections: file names, Bash commands, git, tasks (completed first), the last assistant message, background agents and open tasks go first, oldest first. The summary is shortened next, and your last messages go last, oldest first. A heading goes when its last item goes. The section order and the 14,000-character cap do not change.
+- `## Files touched (last 30)` has one line for each folder (`- src/: a.py, b.py`). Paths are relative to the working folder, or start with `~/` under your home folder.
+- A cut handoff holds the line `Cut to fit the size limit: <section> <d> of <n>, ... All facts: <state>/<stem>-facts.md` before `Full transcript:`. The hook writes all facts to that file (mode 0600, 30,000 characters at most, never injected) and deletes it when a later handoff of the same chat is not cut.
+- The stored handoff of a main chat holds a short `- recall:` line. The long recall line is injected one time at each session start, by the decisions injection (`--ledger --part 1`). If that injection does not print it, the inject hook puts the long line in the place of the short line. A subagent handoff and an older stored handoff keep the long line.
+- `health.jsonl` rows have `dropped_sections` and `dropped_items`. `truncated` is true when an item was cut or the summary was shortened by the file cap.
+
+### Fixed
+
+- `--check` no longer writes a `FileNotFoundError` row to `hooks-error.jsonl` for a project with no decisions list. A missing `decisions.md` is an empty list for every reader. An unreadable file is still logged, one time.
+
 ### Docs
 
+- Replace the 27% cut-rate text in the README and `docs/limitations.md` with the F92 text and the 7-day rate (56 of 63 main handoffs, 88.9%, with hooks 1.25.0). Describe F92.a to F92.e in `docs/hooks-in-detail.md`.
 - Add the daily live-health evidence in `docs/proof/live/` (counts and rates only, no project names, with a trend table) and the first page, 2026-11-28.
 - Correct the benchmark claims after the 6-seed fair replication (runs `20261128T002104-fair6-step1` and `20261128T013156-fair6-step2`, verdict INVALID with 2 gate failures): plain Claude Code scored 145 of 150 (97%) with a hint against 150 of 150 for Lossless Handoff, so we claim no gain there (+3.3 points; the rule needs +15). With no hint (secondary result) plain Claude Code scored 88 of 120 (73%) against 120 of 120 for Lossless Handoff. Replace the 82% and 100% badges, add the section "Fair replication, 6 seeds (2026-11-28)" to `docs/evidence.md`, and update claim C11. The earlier 82% against 100% numbers overstate the gap with a hint.
 

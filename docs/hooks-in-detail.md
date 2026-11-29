@@ -14,6 +14,13 @@ The three main steps, missed compactions and subagents. This page is part of the
    - a fresh summary that Sonnet writes (`claude -p --model sonnet`) of the conversation since the last compaction, labelled "verify against facts". It runs in parallel with the decisions update, so a compaction takes about 20-40 s;
    - a facts section that the hook extracts from the transcript with no model: your last 8 messages, files touched, task state, git branch and status, last Bash commands, last assistant message.
 
+   **If the file is over the 14,000-character cap (F92, hooks 1.26.0).**
+   - **Short recall line (F92.a).** The stored handoff of a main chat holds a short `- recall:` line. The inject hook keeps it when the long recall line comes from the decisions injection at the same session start (`--ledger --part 1`). If that injection does not print the line, the inject hook puts the long line in its place (F92.b). A subagent handoff keeps the long line.
+   - **Files grouped by folder (F92.c).** `## Files touched (last 30)` has one line for each folder (`- src/: a.py, b.py`). A path under the working folder is relative, a path under your home folder starts with `~/`. The last name of the last line is the file that was touched last.
+   - **Cut by item (F92.d).** The hook cuts single items, oldest first, in the old section order: file names, Bash commands, git, tasks (completed first), the last assistant message, background agents, open tasks. Then it shortens the summary. Then it cuts your last messages, oldest first. A heading goes when its last item goes.
+   - **Cut note and facts file (F92.e).** The line `Cut to fit the size limit: ...` stands directly before `Full transcript:` and says how many items went from each section. The hook writes all facts to `<state>/<session_id>-facts.md` (mode 0600, 30,000 characters at most). It is never injected. A later run with no cut deletes it.
+   - **Health (F92.f).** `health.jsonl` has `dropped_sections` and `dropped_items`.
+
    The hook always exits 0 and never blocks compaction. If anything fails, it still writes a minimal handoff.
 3. **Inject** (`postcompact-inject.py`, SessionStart with matcher `compact`). After compaction, the hook feeds the handoff back into the new context. Claude Code limits the injected text of each hook to 10,000 characters. So the hook runs three times (`--part 1/2/3`). It splits on section boundaries and always names the full file path. Three more runs (`--ledger --part 1/2/3`) inject the decisions list. A stale agent handoff is still included, after a warning with the reason.
 

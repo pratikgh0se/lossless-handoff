@@ -39,6 +39,11 @@ RECALL_LINE = ("- recall: earlier chats in this project are searchable word for 
                "If a hit is a tool call that shows `-> result <id>`, open that id to see what the tool returned.\n")
 
 
+# F92.a: the stored handoff of a main session holds this short line. postcompact-inject.py (F92.b) keeps it, or puts the long line in its place.
+SHORT_RECALL_LINE = ("- recall: earlier chats in this project are searchable word for word: python3 ~/.claude/hooks/recall.py "
+                     "search \"<words or regex>\". The full recall rule is injected one time at each session start, with the project decisions.\n")
+
+
 def recall_path():
     """F44.11(a): ~/.claude/hooks/recall.py (HOME from the environment) or recall.py next to this hook; None if neither."""
     for p in _hook_candidates("recall.py", os.path.join(os.path.expanduser("~"), ".claude", "hooks", "recall.py"),
@@ -67,10 +72,10 @@ def recall_agent_ours():
         return False
 
 
-def recall_line():
+def recall_line(short=False):
     if not recall_path():
         return ""
-    line = RECALL_LINE[:-1] + (" " + RECALL_AGENT_SENTENCE if recall_agent_ours() else "") + "\n"
+    line = SHORT_RECALL_LINE if short else RECALL_LINE[:-1] + (" " + RECALL_AGENT_SENTENCE if recall_agent_ours() else "") + "\n"
     h = _hooks_home()
     return line.replace("~/.claude/hooks/recall.py", h.rstrip("/") + "/recall.py") if h else line
 
