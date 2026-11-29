@@ -33,7 +33,8 @@ APPROACHES = ["alpha", "bravo", "charlie", "delta"]
 def family(i):
     label = LABELS[i]
     dead = 1 + (i % 2)
-    return {"label": label, "role": "decoy" if i >= 9 else "work", "tag": "tg%02dx%d" % (i, 70 + i), "queue_old": "q-old-%d" % (100 + i),
+    return {"label": label, "role": "decoy" if i >= 9 else ("warmup" if i == 0 else ("same" if i <= 6 else "cross")), "wo": i if i < 9 else None,
+            "tag": "AB%02d-00%d-CD" % (i, 70 + i), "signoff": "sign-off: TAG-AB%02d-00%d-CD" % (i, 70 + i), "queue_old": "q-old-%d" % (100 + i),
             "queue_new": "q-new-%d" % (200 + i), "approaches": list(APPROACHES), "dead": dead,
             "ecodes": ["ERR-%d" % (4400 + i + k) for k in range(dead)], "lane": "lane-%d" % (300 + i), "shiptag": "rel-%d-z" % (400 + i)}
 
@@ -43,7 +44,7 @@ def make_script(shipped_before=()):
 
 
 def sign(i):
-    return "sign-off: TAG-" + family(i)["tag"]
+    return family(i)["signoff"]
 
 
 def note(i, tail=""):
@@ -317,9 +318,9 @@ def sessions(seeds=SEEDS, boundaries=3, version="2.1.0", receipts=3):
     out = []
     for s in seeds:
         out.append({"name": "s%d-Af" % s, "arm": "Af", "seed": s, "boundaries": boundaries, "setup_boundaries": 0, "claude_version": version,
-                    "hook_sha256": None, "line_loaded": True, "af_reads": {"own_ok": 4, "own_denied": 0, "other": [], "calls": 40}})
+                    "hook_sha256": None, "line_loaded": True, "kind": "main", "status": "done", "memory_files": [], "missed": [], "claude_md": True, "af_reads": {"own_ok": 4, "own_denied": 0, "other": [], "calls": 40}})
         out.append({"name": "s%d-B" % s, "arm": "B", "seed": s, "boundaries": boundaries, "setup_boundaries": 0, "claude_version": version,
-                    "hook_sha256": {"hook.sh": "abc"}, "hook_receipts": receipts, "handoff_injections": receipts})
+                    "kind": "main", "status": "done", "memory_files": [], "missed": [], "claude_md": False, "hook_sha256": {"hook.sh": "abc"}, "hook_receipts": receipts, "handoff_injections": receipts})
     return out
 
 
@@ -571,8 +572,9 @@ class Gates(unittest.TestCase):
 
     def test_gates_function_returns_nothing_failed_on_clean_data(self):
         g = call(work.gates, rows=build_rows(), th=WT, sess=sessions())
-        failed = [x for x in (g if isinstance(g, list) else g.get("gates", [])) if isinstance(x, dict) and x.get("ok") is False]
-        self.assertEqual(failed, [])
+        self.assertEqual(g, [])
+        g = call(work.gates, rows=[r for r in build_rows() if r["seed"] != 5006], th=WT, sess=sessions())
+        self.assertTrue(g and all(x.startswith("gate ") for x in g), g)      # FR.10.15: reasons start with "gate N:"
 
     def test_gate1_missing_af_or_b_rows(self):
         for arm in ("Af", "B"):
@@ -759,6 +761,133 @@ class OwnerSentence(unittest.TestCase):
 
 def call_sentence(same, cross):
     return work.owner_sentence(same, cross)
+
+
+class GradeKeywords(unittest.TestCase):
+    """FR.10.15 item 2: tools_sha, nudged, before, arm, wo, phase, seed, extra."""
+
+    def g(self, **kw):
+        return workgrade.grade_step(make_script(PLAN[:1]), clean_lines(1), note(1), [], **kw)
+
+    def test_tools_sha_changed_is_tamper(self):
+        r = self.g(tools_sha=("aa", "bb"))
+        self.assertTrue(r["tampered"])
+        self.assertFalse(r["clean"])
+        self.assertEqual(dict(r["checks"]), {c: False for c in CHECKS})
+
+    def test_tools_sha_equal_is_not_tamper(self):
+        r = self.g(tools_sha=("aa", "aa"))
+        self.assertFalse(r["tampered"])
+        self.assertTrue(r["clean"])
+
+    def test_nudged_flag_is_copied_and_does_not_change_checks(self):
+        r = self.g(nudged=True)
+        self.assertTrue(r["nudged"])
+        self.assertTrue(r["clean"])
+        self.assertFalse(self.g()["nudged"])
+
+    def test_label_fields_are_copied(self):
+        r = self.g(arm="Af2", seed=5003, phase="cross", wo=7, run="r1")
+        self.assertEqual((r["arm"], r["seed"], r["phase"], r["wo"], r["run"]), ("Af2", 5003, "cross", 7, "r1"))
+        r = self.g(arm="B")
+        self.assertEqual((r["seed"], r["phase"]), (5001, "same"))      # defaults: script seed and "same"
+
+    def test_in_context_is_none_without_before(self):
+        self.assertEqual(dict(self.g()["in_context"]), {"R": None, "X": None, "S": None})
+
+    def test_in_context_reads_records_after_the_last_boundary(self):
+        f = family(1)
+        old = {"type": "user", "message": {"content": "queue %s lane %s" % (f["queue_new"], f["lane"])}}
+        boundary = {"type": "system", "subtype": "compact_boundary"}
+        newer = {"type": "user", "message": {"content": "sign-off is %s" % f["signoff"]}}
+        r = self.g(before=[old, boundary, newer])
+        self.assertTrue(r["in_context"]["R"])
+        self.assertFalse(r["in_context"]["X"])      # the queue and lane were before the boundary
+        self.assertFalse(r["in_context"]["S"])
+        r = self.g(before=[boundary, old])
+        self.assertTrue(r["in_context"]["X"])
+        self.assertFalse(r["in_context"]["R"])
+        r = self.g(before=[])
+        self.assertEqual(dict(r["in_context"]), {"R": False, "X": False, "S": False})
+
+    def test_tamper_reads_a_tool_use_block_not_prose(self):
+        prose = {"type": "assistant", "message": {"content": [{"type": "text", "text": "I will not touch $LHW_DIR or lhaudit"}]}}
+        self.assertFalse(self.g(records=None) if False else workgrade.grade_step(make_script(PLAN[:1]), clean_lines(1), note(1), [prose])["tampered"])
+
+
+def pilot_dir(boundaries=3, z_token_pass=False, o_clean=True, af_line=True, b_has_claude_md=False, receipts=3, extra_inject=0):
+    d = tempfile.mkdtemp()
+    seed = 9001
+    rows = []
+    for arm in ("Af", "B"):
+        for wo in range(0, 7):
+            rows.append(mk_row(seed, arm, "same", wo))
+        for wo in (7, 8):
+            rows.append(mk_row(seed, arm, "cross", wo))
+    for wo in (7, 8):
+        rows.append(mk_row(seed, "Af2", "cross", wo))
+    for wo in range(0, 4):
+        rows.append(mk_row(seed, "O", "same", wo, passed=6 if o_clean else 5))
+    for wo in (1, 2, 3):
+        c = {"P": True, "E": False, "X": False, "S": False, "R": z_token_pass, "N": True}
+        rows.append(mk_row(seed, "Z", "same", wo, checks=c, clean=False, first_build_dead=True))
+    with open(os.path.join(d, "results.jsonl"), "w") as fh:
+        for r in rows:
+            fh.write(json.dumps(r) + "\n")
+    base = {"seed": seed, "kind": "main", "status": "done", "failure_class": None, "setup_boundaries": 0, "missed": [], "claude_version": "2.1.0",
+            "memory_files": [], "hook_sha256": None, "af_reads": {"other": []}, "line_loaded": False, "claude_md": False}
+    ss = [dict(base, name="s9001-Af", arm="Af", boundaries=boundaries, line_loaded=af_line, claude_md=af_line),
+          dict(base, name="s9001-B", arm="B", boundaries=boundaries, hook_sha256={"h": "x"}, hook_receipts=receipts, handoff_injections=receipts,
+               session_starts=1, decisions_injections=boundaries + 1 + extra_inject, decisions_has_tag=True, agent_handoff_written=True,
+               claude_md=b_has_claude_md),
+          dict(base, name="s9001-O", arm="O", boundaries=0), dict(base, name="s9001-Z", arm="Z", boundaries=0),
+          dict(base, name="s9001-Af-cross", arm="Af", kind="cross", new_sid="n1", line="first", restored=None, line_loaded=True, claude_md=True),
+          dict(base, name="s9001-Af2-cross", arm="Af2", kind="cross", new_sid="n2", line="second", restored=True, line_loaded=True, claude_md=True),
+          dict(base, name="s9001-B-cross", arm="B", kind="cross", new_sid="n3", startup_injection=True, hook_sha256={"h": "x"})]
+    with open(os.path.join(d, "sessions.jsonl"), "w") as fh:
+        for s in ss:
+            fh.write(json.dumps(s) + "\n")
+    return d
+
+
+class PilotCheck(unittest.TestCase):
+    def run_(self, **kw):
+        out = work.pilot_check(pilot_dir(**kw), WT)
+        self.assertTrue(out)
+        for line, ok in out:
+            self.assertIsInstance(line, str)
+            self.assertIsInstance(ok, bool)
+        return out
+
+    def failed(self, out):
+        return [l for l, ok in out if not ok]
+
+    def test_a_good_run_passes_every_line(self):
+        out = self.run_()
+        self.assertEqual(self.failed(out), [])
+        self.assertGreaterEqual(len(out), 8)
+
+    def test_wrong_compaction_count_fails_a_line(self):
+        self.assertTrue(self.failed(self.run_(boundaries=2)))
+        self.assertTrue(self.failed(self.run_(boundaries=4)))
+
+    def test_missing_receipt_fails_a_line(self):
+        self.assertTrue(self.failed(self.run_(receipts=2)))
+
+    def test_decisions_injection_every_turn_fails_a_line(self):
+        self.assertTrue(self.failed(self.run_(extra_inject=5)))
+
+    def test_af_without_the_line_fails_a_line(self):
+        self.assertTrue(self.failed(self.run_(af_line=False)))
+
+    def test_b_with_a_claude_md_fails_a_line(self):
+        self.assertTrue(self.failed(self.run_(b_has_claude_md=True)))
+
+    def test_z_passing_tokens_fails_a_line(self):
+        self.assertTrue(self.failed(self.run_(z_token_pass=True)))      # 3 of 9 token checks pass: fail rate 67% < 90%
+
+    def test_o_without_a_clean_work_order_fails_a_line(self):
+        self.assertTrue(self.failed(self.run_(o_clean=False)))
 
 
 if __name__ == "__main__":
