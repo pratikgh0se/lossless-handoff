@@ -1975,13 +1975,15 @@ def restore_project(ss, snap):
     shutil.copyfile(os.path.join(snap, "ledger.jsonl"), os.path.join(ss.audit, "ledger.jsonl"))
 
 
-def run_work_cross(ctx, ss, rerun=False):
+def run_work_cross(ctx, ss, rerun=False, only=None):
     """The cross-chat phase (FR.10.5): a NEW session in the same folder, WO-7 and WO-8. Arm Af then Af2 (restore, second line); arm B once.
     rerun=True (FR.10.17): the folder of Af is put back to the snapshot before the first variant too."""
     cfg, st, script = ctx.cfg, ss.st, ss.script
     if st.get("cross_done"):
         return
     variants = [("Af", "first")] + ([("Af2", "second")] if cfg.get("af2") else []) if ss.arm == "Af" else [(ss.arm, None)]
+    if only:
+        variants = [v for v in variants if v[0] in only]
     snap = os.path.join(ss.audit, "snap")
     if ss.arm == "Af" and cfg.get("af2") and not os.path.isdir(snap):
         shutil.copytree(ss.proj, os.path.join(snap, "tree"), ignore=shutil.ignore_patterns(".git", ".claude", "CLAUDE.md"))
@@ -2030,12 +2032,14 @@ def run_work_cross(ctx, ss, rerun=False):
 WORK_CROSS_USD = {"Af": 0.60, "Af2": 0.60, "B": 0.50}      # design basis: cross-chat phase per seed, about $1.70 in total
 
 
-def rerun_cross_plan(run_dir, cfg, seed):
+def rerun_cross_plan(run_dir, cfg, seed, arms=("Af", "Af2")):
     """FR.10.17: what a cross-only rerun of one seed needs. Returns (problems, estimate_usd, lines). A problem is a missing folder or snapshot."""
     base = work_base(cfg["work_base"])
     problems, lines = [], []
     stems = {a: "%s%s-s%d-%s" % (PREFIX, cfg["run_id"], seed, a) for a in ("Af", "B")}
     for a, stem in stems.items():
+        if a == "B" and "B" not in arms:
+            continue
         for d in (stem, "%s%s-s%d-%s" % (AUDIT_PREFIX, cfg["run_id"], seed, a)):
             if not os.path.isdir(os.path.join(base, d)):
                 problems.append("missing folder %s" % os.path.join(base, d))
@@ -2043,7 +2047,7 @@ def rerun_cross_plan(run_dir, cfg, seed):
         problems.append("missing snapshot of the Af folder (the audit folder of Af has no snap/)")
     if not os.path.isfile(os.path.join(run_dir, "state.json")):
         problems.append("missing state.json")
-    variants = ["Af"] + (["Af2"] if cfg.get("af2") else []) + ["B"]
+    variants = [v for v in ("Af", "Af2", "B") if v in arms and (v != "Af2" or cfg.get("af2"))]
     est = sum(WORK_CROSS_USD[v] for v in variants)
     lines.append("cross phase only, seed %d: %s = about $%.2f (basis: %s)" % (seed, " + ".join("%s $%.2f" % (v, WORK_CROSS_USD[v]) for v in variants), est,
                                                                               "design section 8, Sonnet, 2 work orders per chat; the real cross sessions of seed 5001 cost $0.10 to $0.15 each in the first run"))
@@ -2065,11 +2069,11 @@ def rewind_b_cross(ss, cross_families):
                 os.remove(os.path.join(root, fn))
 
 
-def rerun_cross(ctx, seed):
+def rerun_cross(ctx, seed, arms=("Af", "Af2")):
     """FR.10.17: rerun only the cross phase (Af-x, Af2-x, B-x) of one finished seed from the saved state. The old cross rows and sessions are kept as *-cross-vN
     files and taken out of results.jsonl and sessions.jsonl. A safety refusal stops the run (no retry). Returns 0, or 1 on a stop."""
     cfg, run_dir = ctx.cfg, ctx.dir
-    problems, _est, _lines = rerun_cross_plan(run_dir, cfg, seed)
+    problems, _est, _lines = rerun_cross_plan(run_dir, cfg, seed, arms)
     if problems:
         print("cannot rerun the cross phase: " + "; ".join(problems), file=sys.stderr)
         return 2
@@ -2079,13 +2083,14 @@ def rerun_cross(ctx, seed):
     for fname, key, val in (("results", "phase", "cross"), ("sessions", "kind", "cross")):
         p = os.path.join(run_dir, fname + ".jsonl")
         rows = read_jsonl(p) if os.path.isfile(p) else []
-        void = [r for r in rows if r.get("seed") == seed and r.get(key) == val]
-        keep = [r for r in rows if not (r.get("seed") == seed and r.get(key) == val)]
+        hit = lambda r: r.get("seed") == seed and r.get(key) == val and r.get("arm") in arms      # noqa: E731
+        void = [r for r in rows if hit(r)]
+        keep = [r for r in rows if not hit(r)]
         with open(os.path.join(run_dir, "%s-cross-v%d.jsonl" % (fname, n)), "w", encoding="utf-8") as f:
             f.write("".join(json.dumps(r, sort_keys=True) + "\n" for r in void))
         with open(p, "w", encoding="utf-8") as f:
             f.write("".join(json.dumps(r, sort_keys=True) + "\n" for r in keep))
-    for lab in ("Af", "Af2", "B"):          # the state of the old cross sessions stays under a -v<n> name
+    for lab in arms:          # the state of the old cross sessions stays under a -v<n> name
         old = ctx.state["sessions"].pop("s%d-%s-x" % (seed, lab), None)
         if old is not None:
             ctx.state["sessions"]["s%d-%s-x-v%d" % (seed, lab, n)] = old
@@ -2093,7 +2098,7 @@ def rerun_cross(ctx, seed):
     cfg["stop_on_refusal"] = True
     script = workgen.build_work(seed)
     cross_fams = [script["plan"][7], script["plan"][8]]
-    for arm in ("Af", "B"):
+    for arm in [a for a in ("Af", "B") if (a == "B" and "B" in arms) or (a == "Af" and ("Af" in arms or "Af2" in arms))]:
         name = "s%d-%s" % (seed, arm)
         st = ctx.sess(name)
         ss = WorkSession(ctx, name, seed, arm, st)
@@ -2107,7 +2112,7 @@ def rerun_cross(ctx, seed):
             rewind_b_cross(ss, cross_fams)
         st["cross_done"] = False
         try:
-            run_work_cross(ctx, ss, rerun=True)
+            run_work_cross(ctx, ss, rerun=True, only=arms)
         except SafetyRefusal as e:
             st["failure_class"] = "safety_refusal"
             ctx.state["stopped"] = "safety refusal in the cross rerun of %s: %s" % (name, e)
@@ -2168,10 +2173,12 @@ def regrade_run(run_dir, say=print):
         if os.path.isfile(p) and not os.path.isfile(v1):
             shutil.copyfile(p, v1)
     old = read_jsonl(os.path.join(run_dir, "sessions-v1.jsonl"))
-    voided = os.path.isfile(os.path.join(run_dir, "results-cross-v1.jsonl"))     # FR.10.17: the cross phase was rerun. The v1 baseline holds the void cross rows
-    cur_cross_rows = [r for r in read_jsonl(os.path.join(run_dir, "results.jsonl")) if r.get("phase") == "cross"] if voided else []
+    vfiles = sorted(glob.glob(os.path.join(run_dir, "results-cross-v*.jsonl")))
+    voided = {(r.get("seed"), r.get("arm")) for f in vfiles for r in read_jsonl(f)}      # FR.10.17: the cross rows of these (seed, arm) were rerun. The v1 baseline holds the void ones
+    is_void = lambda r: (r.get("seed"), r.get("arm")) in voided      # noqa: E731
+    cur_cross_rows = [r for r in read_jsonl(os.path.join(run_dir, "results.jsonl")) if r.get("phase") == "cross" and is_void(r)] if voided else []
     if voided:
-        old = [s for s in old if s.get("kind") != "cross"] + [s for s in read_jsonl(os.path.join(run_dir, "sessions.jsonl")) if s.get("kind") == "cross"]
+        old = [s for s in old if not (s.get("kind") == "cross" and is_void(s))] + [s for s in read_jsonl(os.path.join(run_dir, "sessions.jsonl")) if s.get("kind") == "cross" and is_void(s)]
     new = []
     for s in old:
         stem = "%s%s-s%d-%s" % (PREFIX, cfg["run_id"], s["seed"], "Af" if s["arm"] == "Af2" else s["arm"])
@@ -2199,7 +2206,7 @@ def regrade_run(run_dir, say=print):
         f.write("".join(json.dumps(x, sort_keys=True) + "\n" for x in new))
     rows = read_jsonl(os.path.join(run_dir, "results-v1.jsonl")) if os.path.isfile(os.path.join(run_dir, "results-v1.jsonl")) else read_jsonl(os.path.join(run_dir, "results.jsonl"))
     if voided:
-        rows = [r for r in rows if r.get("phase") != "cross"] + cur_cross_rows
+        rows = [r for r in rows if not (r.get("phase") == "cross" and is_void(r))] + cur_cross_rows
     out_rows = []
     zlo = {}
     for r in rows:
@@ -2362,6 +2369,7 @@ def build_work_cfg(kind, a):
 
 
 def cmd_rerun_cross(a):
+    arms = tuple(x for x in (getattr(a, "arms", None) or "Af,Af2").replace(" ", ",").split(",") if x) if isinstance(getattr(a, "arms", None), str) or not getattr(a, "arms", None) else tuple(a.arms)
     """run.sh work-stage1 --seed S --rerun-cross: the cross phase of seed S again, in the latest run of this kind (FR.10.17). --dry-run prints the estimate only."""
     if getattr(a, "seed", None) is None:
         print("--rerun-cross needs --seed S", file=sys.stderr)
@@ -2376,7 +2384,7 @@ def cmd_rerun_cross(a):
     if a.seed not in pcfg["seeds"] or not pcfg.get("cross"):
         print("run %s has no cross phase for seed %d" % (prev, a.seed), file=sys.stderr)
         return 2
-    problems, est, lines = rerun_cross_plan(prev_dir, pcfg, a.seed)
+    problems, est, lines = rerun_cross_plan(prev_dir, pcfg, a.seed, arms)
     cap = a.cap_usd if a.cap_usd is not None else 5.0
     if a.dry_run:
         print("dry run: no model call. cross-phase rerun of seed %d in run %s (model %s, window %s)" % (a.seed, prev, pcfg["model"], pcfg["window"]))
@@ -2387,7 +2395,7 @@ def cmd_rerun_cross(a):
         return 2 if problems else 0
     ctx = Ctx(prev_dir, pcfg)
     pcfg["budget_usd"] = round(ctx.state.get("spent", 0.0) + cap, 2)
-    return rerun_cross(ctx, a.seed)
+    return rerun_cross(ctx, a.seed, arms)
 
 
 def cmd_run_work(a):

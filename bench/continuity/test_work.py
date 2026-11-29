@@ -666,8 +666,15 @@ class OwnTranscripts(unittest.TestCase):
             cfg = {"run_id": "r1", "work_base": tmp, "af2": True}
             problems, est, _l = runner.rerun_cross_plan(tmp, cfg, 7)
             self.assertTrue(problems)
-            self.assertAlmostEqual(est, 1.70)
-            self.assertAlmostEqual(runner.rerun_cross_plan(tmp, dict(cfg, af2=False), 7)[1], 1.10)
+            self.assertAlmostEqual(est, 1.20)            # default: only the void arms Af-x and Af2-x, never B-x
+            self.assertFalse(any("-B" in p for p in problems))
+            self.assertAlmostEqual(runner.rerun_cross_plan(tmp, cfg, 7, ("Af", "Af2", "B"))[1], 1.70)
+            self.assertAlmostEqual(runner.rerun_cross_plan(tmp, dict(cfg, af2=False), 7)[1], 0.60)
+
+    def test_rerun_default_arms_in_source(self):
+        src = open(os.path.join(os.path.dirname(runner.__file__), "runner.py")).read()
+        self.assertIn('or "Af,Af2"', src)
+        self.assertIn('("Af", "Af2")', src)
 
 
 if __name__ == "__main__":
