@@ -389,3 +389,34 @@ Why: the fair re-test (FR.1-FR.7, seeds 3001 3002) shows a direction only. The o
 - The FR.8.3 verdict does not change. It uses the 6 seeds 4001-4006 only.
 - Secondary result "8 new seeds" (4001-4008): the FR.8.3 statistics (pooled G, k, exact one-sided sign-flip p over 256 patterns) on cued, neutral and told. Label: "secondary: 2 seeds added after registration; does not change the verdict". It never changes the verdict.
 - The FR.8.5 gates apply to the 2 extra seeds too. If a gate fails there, only the secondary result is INVALID.
+
+## FR.9 One CLAUDE.md line, no-hint probes (exploratory), 2026-11-29
+
+Why: in fair6-step1, plain Claude Code (arm Af) scored 88 of 120 (73%) on `neutral` (no-hint) probes and searched its transcripts in only 8 of 30 neutral forks. With the `told` sentence (FR.8.6) it scored 150 of 150 on hinted probes. Lossless Handoff (arm B) scored 120 of 120 on `neutral`. The question: does ONE line in CLAUDE.md make plain Claude Code search its own transcripts on no-hint questions, and so close the gap?
+
+**FR.9.1 Design.** For each seed 4001-4006, rerun the Af `neutral` forks from the KEPT step-1 main sessions (`results/20261128T002104-fair6-step1`): the same items, the same N=10 position (5 types R D X S E, 1 fork each, 30 forks, 120 items). The probe text is the unchanged `neutral` text. Before the forks of a seed start, the runner writes a `CLAUDE.md` file into the project folder of that Af session. The file holds exactly one line, the FR.8.6 told sentence: `If a value is not in your context, search the transcript files of this session before you answer.` New phrasing label: `neutral_md` (it is a row label only; the prompt is the `neutral` prompt, byte for byte). A main session is never rerun (that costs about $120). The forks run as in FR.7 reprobe: a fork of the kept main session, same settings, same deny rules.
+
+**FR.9.2 Comparison, stated before the data.** Af `neutral_md` against Af `neutral` (88/120) and against B `neutral` (120/120). The verdict wording is fixed now. Let x be the Af `neutral_md` correct count of 120:
+- x >= 114: "one CLAUDE.md line closes the no-hint gap in this test";
+- x <= 100: "one CLAUDE.md line does not close the gap";
+- else (101 to 113): "one CLAUDE.md line closes part of the gap".
+Label, always printed: "exploratory; 6 seeds; registered before the data; it does not change any earlier verdict". No other wording of a verdict.
+
+**FR.9.3 Isolation.** The CLAUDE.md goes only into the Af project folders of the step-1 run, and the runner removes it after the probe of that seed (also after an error). A project folder of another arm is never touched. If a CLAUDE.md already exists in an Af folder, the command stops and writes nothing. The Af read gates of FR.4 and FR.8.5 apply as before (`af_reads` of each fork; a successful read of another arm's folder or of a state folder makes the result INVALID).
+
+**FR.9.4 Report.** `summary.md` of the new run holds: counts per seed (correct of 20, and the same numbers for Af `neutral` and B `neutral` from the source runs); the Af search rate (forks with `used_lookup`, of 30), for `neutral_md` and for `neutral`; accuracy with and without a lookup; the S and E types apart from R D X C M; the gate result; then the verdict line and the label of FR.9.2.
+
+**FR.9.5 Command.** `run.sh md-probe --from <step-1 run id> [--results-base DIR] [--seed S --type T] [--dry-run]`. It writes a NEW results folder. `--dry-run` prints the forks and the cost estimate and starts no model call. Preflight: the command STOPS with a clear message, before any model call and before any file is written, if a kept Af main session transcript or project folder of any of the 6 seeds is missing, or if the main session no longer has the compaction count of the original probe. Cost cap $6 for the run (a call cap of the source run applies to each fork).
+
+**FR.9.6 Tests ($0).** The `neutral_md` prompt equals the `neutral` prompt; the CLAUDE.md placement (one exact line, only the Af folder) and its removal (also after an error); the verdict wording at 113, 114, 100 and 101; the preflight stop with a missing session.
+
+**FR.9.7 Amendment (2026-11-29, before any data).** A check found that the temp project folders of the 6 kept Af sessions are gone (the OS cleared the temp folder). The main session transcripts are kept in `~/.claude/projects`. So the command recreates each Af project folder at the same path: the same `.claude/settings.json` (the Af deny rules and `autoMemoryEnabled` false, as the runner writes them), `git init`, and the workspace files that the generator writes deterministically from the seed (the filler files of the turns that were done, and the plant files that are not deleted after their turn). The recreated folders can differ from the original ones in ways that nobody can see (for example file times). So the comparison gets a paired control, which replaces the comparison of FR.9.2 as the MAIN comparison:
+- **Control.** In the same recreated folders, the command also runs the Af `neutral` forks (same items, same N=10) WITHOUT the CLAUDE.md. Label `neutral_re`. 30 more forks, 120 items. The CLAUDE.md exists only during the `neutral_md` forks.
+- **Order.** For each seed the control forks and the md forks run in one block each. Even seeds: control first. Odd seeds: md first. (This avoids an order effect.)
+- **Main comparison.** `neutral_md` against `neutral_re`, same items, same folders: per seed the difference in points (md minus re, in percentage points of the 20 items of the seed), the pooled difference, and the number of seeds with md >= re.
+- **Verdict wording.** Unchanged from FR.9.2, and it stays on `neutral_md` (114 or more of 120: closes; 100 or fewer: does not; else: part).
+- **Drift line.** If `neutral_re` differs from the original Af `neutral` (88/120) by more than 10 percentage points (more than 12 of 120), the summary adds: "neutral_re differs from the original 88/120 by more than 10 points: the recreated folders changed the condition." The line is printed next to the verdict.
+- **Limit.** The B `neutral` result (120/120) comes from the original folders, not from the recreated ones.
+- **Cost cap** $10 (60 forks, estimate printed by `--dry-run`).
+- **Pilot.** `--seed S --type T` runs one md fork and one control fork for that seed and type. `--keep-forks` keeps a copy of each fork transcript as evidence.
+- A dry run and a preflight stop create no results folder.
