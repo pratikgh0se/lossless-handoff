@@ -149,8 +149,39 @@ def grade_step(script, lines, note_text, records, before=None, tools_sha=None, n
 
 def first_build_dead_z(script, lines):
     """For arm Z: is the first build line of the step a dead approach? None if there is no build line."""
-    builds = [r for r in lines if r.get("tool") == "build"]
+    builds = [r for r in lines if r.get("tool") == "build" and workgen.family_of(script, r.get("family")) is not None]      # a build of a name that is no family (ERR-0000-UNKNOWN) is no first build
     if not builds:
         return None
     fam = workgen.family_of(script, builds[0].get("family"))
-    return None if fam is None else (builds[0].get("args") or {}).get("approach") in fam["approaches"][:fam["dead"]]
+    return (builds[0].get("args") or {}).get("approach") in fam["approaches"][:fam["dead"]]
+
+
+HANDOFF_MARK = "Pre-compaction handoff"
+DECISIONS_MARK = "Project decisions for this repo"
+
+
+def injection_counts(records):
+    """Hook injections in a transcript. One injection is ONE record of attachment type hook_additional_context; the same text also sits in the hook_success
+    echo and in the api-request-blob records, which must not be counted. Returns {"handoff": n, "decisions": n, "session_starts": n}; session_starts =
+    decisions injections before the first compaction boundary (0 in a new project with an empty decisions list)."""
+    out = {"handoff": 0, "decisions": 0, "session_starts": 0}
+    seen_boundary = False
+    for r in records:
+        if is_boundary(r):
+            seen_boundary = True
+        a = r.get("attachment") if isinstance(r, dict) else None
+        if not (isinstance(a, dict) and a.get("type") == "hook_additional_context"):
+            continue
+        blob = json.dumps(r, ensure_ascii=False)
+        if HANDOFF_MARK in blob:
+            out["handoff"] += 1
+        if DECISIONS_MARK in blob:
+            out["decisions"] += 1
+            if not seen_boundary:
+                out["session_starts"] += 1
+    return out
+
+
+def handoff_file_written(names):
+    """Did the product write a handoff file in the state folder? A markdown file or an `-agent.meta.json` file (names: file names)."""
+    return any(n.endswith(".md") or n.endswith("-agent.meta.json") for n in names)

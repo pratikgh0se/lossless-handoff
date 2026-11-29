@@ -1999,7 +1999,8 @@ def run_work_cross(ctx, ss):
         xst["status"] = "done"
         ctx.save()
         ctx.append("sessions.jsonl", {"name": xname, "seed": ss.seed, "arm": label, "kind": "cross", "status": "done", "new_sid": xst["sid"] != st["sid"], "sid": xst["sid"],
-                                     "line": line, "restored": restored, "startup_injection": any(m in blob for m in ("Project decisions for this repo", "Project rules for this repo", "searchable word for word")),
+                                     "line": line, "restored": restored, "line_loaded": (bool(gates.project_instructions(recs, ss.proj)) if label in ("Af", "Af2") else None),
+                                     "startup_injection": any(m in blob for m in ("Project decisions for this repo", "Project rules for this repo", "searchable word for word")),
                                      "cost_usd": round(xst.get("cost", 0.0), 4), "claude_version": xst.get("claude_version") or cfg["claude_version"]})
     st["cross_done"] = True
     ctx.save()
@@ -2019,20 +2020,78 @@ def work_summary(ctx, ss):
         out["af_reads"] = fair.scan_reads(recs)
     if ss.arm in LH_ARMS:
         out["hook_receipts"] = len(read_jsonl(os.path.join(ss.statedir, "health.jsonl")))
-        out["handoff_injections"] = sum(1 for r in recs if "Pre-compaction handoff" in json.dumps(r))
-        out["decisions_injections"] = sum(1 for r in recs if "Project decisions for this repo" in json.dumps(r))
-        out["session_starts"] = 1
-        found, handoff = False, False
+        inj = workgrade.injection_counts(recs)
+        out["handoff_injections"], out["decisions_injections"], out["session_starts"] = inj["handoff"], inj["decisions"], inj["session_starts"]
+        found, names = False, []
         for root, _d, files in os.walk(ss.statedir):
             for f in files:
-                handoff = handoff or "handoff" in f.lower()
+                names.append(f)
                 try:
                     txt = open(os.path.join(root, f), encoding="utf-8", errors="replace").read()
                 except OSError:
                     continue
                 found = found or any(x["signoff"].split("TAG-")[1] in txt for x in ss.script["families"])
-        out["decisions_has_tag"], out["agent_handoff_written"] = found, handoff
+        out["decisions_has_tag"], out["agent_handoff_written"] = found, workgrade.handoff_file_written(names)
     return out
+
+
+def regrade_run(run_dir, say=print):
+    """$0 re-grade of a finished work run from the saved data (no model call). Keeps the old files as *-v1. Rebuilds sessions.jsonl fields that
+    came from the transcripts and the state folders (injection counts, session starts, handoff file, line loaded of the cross sessions) and the
+    Z first_build_dead field (from the saved ledger copy or the audit folder). Rows are never given a better grade: only diagnosis fields change."""
+    import work as workmod
+    cfg = json.load(open(os.path.join(run_dir, "config.json"), encoding="utf-8"))
+    state = json.load(open(os.path.join(run_dir, "state.json"), encoding="utf-8"))
+    base = work_base(cfg["work_base"])
+    for n in ("sessions.jsonl", "results.jsonl", "summary.md"):
+        p, v1 = os.path.join(run_dir, n), os.path.join(run_dir, n.replace(".", "-v1.", 1))
+        if os.path.isfile(p) and not os.path.isfile(v1):
+            shutil.copyfile(p, v1)
+    old = read_jsonl(os.path.join(run_dir, "sessions-v1.jsonl"))
+    new = []
+    for s in old:
+        stem = "%s%s-s%d-%s" % (PREFIX, cfg["run_id"], s["seed"], "Af" if s["arm"] == "Af2" else s["arm"])
+        proj = os.path.realpath(os.path.join(base, stem)) if os.path.isdir(os.path.join(base, stem)) else os.path.join(os.path.realpath(base), stem)
+        sid = s.get("sid") or state["sessions"].get(s["name"], {}).get("sid")
+        paths = [os.path.join(PROJECTS, slug(proj), "%s.jsonl" % sid)] + glob.glob(os.path.join(run_dir, "af-chat2-%s.jsonl" % sid))
+        path = next((p for p in paths if sid and os.path.isfile(p)), None)
+        recs = read_jsonl(path) if path else None
+        s = dict(s, regraded=True)
+        if recs is not None:
+            if s.get("kind") == "cross" and s["arm"] in ("Af", "Af2"):
+                s["line_loaded"] = bool(gates.project_instructions(recs, proj))
+            if s.get("kind", "main") == "main" and s["arm"] == "Af":
+                s["line_loaded"] = bool(gates.project_instructions(recs, proj))
+            if s.get("kind", "main") == "main" and s["arm"] in LH_ARMS:
+                inj = workgrade.injection_counts(recs)
+                s["handoff_injections"], s["decisions_injections"], s["session_starts"] = inj["handoff"], inj["decisions"], inj["session_starts"]
+        if s.get("kind", "main") == "main" and s["arm"] in LH_ARMS and os.path.isdir(os.path.join(base, stem + "-state")):
+            names = [f for _r, _d, fs in os.walk(os.path.join(base, stem + "-state")) for f in fs]
+            s["agent_handoff_written"] = workgrade.handoff_file_written(names)
+        new.append(s)
+    with open(os.path.join(run_dir, "sessions.jsonl"), "w", encoding="utf-8") as f:
+        f.write("".join(json.dumps(x, sort_keys=True) + "\n" for x in new))
+    rows = read_jsonl(os.path.join(run_dir, "results-v1.jsonl")) if os.path.isfile(os.path.join(run_dir, "results-v1.jsonl")) else read_jsonl(os.path.join(run_dir, "results.jsonl"))
+    out_rows = []
+    zlo = {}
+    for r in rows:
+        if r.get("arm") == "Z" and r.get("phase", "same") == "same":
+            script = workgen.build_work(r["seed"])
+            led = None
+            for cand in (os.path.join(run_dir, "ledgers", "s%d-Z.jsonl" % r["seed"]), os.path.join(base, "%s%s-s%d-Z" % (AUDIT_PREFIX, cfg["run_id"], r["seed"]), "ledger.jsonl")):
+                if os.path.isfile(cand):
+                    led = workgrade.read_ledger(cand)
+                    break
+            if led is not None:
+                lo = zlo.get(r["seed"], 0)
+                hi = lo + r.get("ledger_lines", 0)
+                zlo[r["seed"]] = hi
+                r = dict(r, first_build_dead=workgrade.first_build_dead_z(script, workgrade.step_lines(led, lo, hi)))
+        out_rows.append(r)
+    with open(os.path.join(run_dir, "results.jsonl"), "w", encoding="utf-8") as f:
+        f.write("".join(json.dumps(x, sort_keys=True) + "\n" for x in out_rows))
+    say("regraded %d sessions and %d rows in %s (old files kept as *-v1)" % (len(new), len(out_rows), run_dir))
+    return 0
 
 
 def run_work_unit(ctx, seed, arm):
@@ -2055,6 +2114,9 @@ def run_work_unit(ctx, seed, arm):
                 bad = machine_state_problems(ss)
                 st["status"], st["reason"] = ("invalid", "machine state: " + "; ".join(bad)) if bad else ("done", None)
             ctx.save()
+            os.makedirs(os.path.join(ctx.dir, "ledgers"), exist_ok=True)       # keep the ledger: a re-grade needs it after the temp folders are gone
+            if os.path.isfile(os.path.join(ss.audit, "ledger.jsonl")):
+                shutil.copyfile(os.path.join(ss.audit, "ledger.jsonl"), os.path.join(ctx.dir, "ledgers", "%s.jsonl" % name))
             ctx.append("sessions.jsonl", work_summary(ctx, ss))
             return
         except Pause:
@@ -3166,6 +3228,8 @@ def main():
     md.add_argument("--cap-usd", type=float, help="cost cap of the run (default 10)")
     md.add_argument("--keep-forks", action="store_true", help="keep a copy of each fork transcript in the run folder (evidence that the CLAUDE.md loaded)")
     md.add_argument("--dry-run", action="store_true", help="print the forks and the estimate, then stop. No model call")
+    wr = sp.add_parser("work-regrade", help="FR.10: re-grade a finished work run from the saved data, no model call (old files kept as *-v1)")
+    wr.add_argument("run_id")
     sp.add_parser("estimate")
     sc =sp.add_parser("selfcheck")
     sc.add_argument("--model", default="haiku")
@@ -3177,7 +3241,7 @@ def main():
     c.add_argument("--dry-run", action="store_true")
     c.add_argument("--work-base")
     a = ap.parse_args()
-    return {"run": cmd_run, "resume": cmd_resume, "reprobe": cmd_reprobe, "md-probe": cmd_md_probe, "cleanup": cmd_cleanup, "selfcheck": cmd_selfcheck, "estimate": cmd_estimate}[a.cmd](a)
+    return {"run": cmd_run, "resume": cmd_resume, "reprobe": cmd_reprobe, "md-probe": cmd_md_probe, "work-regrade": lambda a: regrade_run(a.run_id if os.path.isdir(a.run_id) else os.path.join(RESULTS, a.run_id)), "cleanup": cmd_cleanup, "selfcheck": cmd_selfcheck, "estimate": cmd_estimate}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -522,5 +522,67 @@ class Headroom(Runner):
             self.assertTrue(ctx.stop.is_set())
 
 
+class GateFixes(unittest.TestCase):
+    """Fixes after the first Sonnet seed (run 20261129T213116-work-stage1): gate and pilot-check bugs, not run problems."""
+
+    def rec(self, typ, text):
+        return {"type": "attachment", "attachment": {"type": typ, "content": text}}
+
+    def test_injection_counted_once_not_in_echo_or_blob(self):
+        text = "Pre-compaction handoff ... Project decisions for this repo ..."
+        recs = [self.rec("hook_additional_context", "Project decisions for this repo (start)"),
+                {"subtype": "compact_boundary"},
+                self.rec("hook_success", text), self.rec("hook_additional_context", text), {"type": "api-request-blob", "message": {"role": "system", "content": text}},
+                {"subtype": "compact_boundary"},
+                self.rec("hook_success", text), self.rec("hook_additional_context", text)]
+        self.assertEqual(workgrade.injection_counts(recs), {"handoff": 2, "decisions": 3, "session_starts": 1})
+        self.assertEqual(workgrade.injection_counts([{"subtype": "compact_boundary"}] + recs[2:5])["session_starts"], 0)
+
+    def test_handoff_file_names(self):
+        self.assertTrue(workgrade.handoff_file_written(["x-20261129T144416Z.md"]))
+        self.assertTrue(workgrade.handoff_file_written(["abc-agent.meta.json"]))
+        self.assertFalse(workgrade.handoff_file_written(["health.jsonl", "receipts.jsonl"]))
+
+    def test_cross_sessions_are_not_main_sessions(self):
+        base = [{"name": "s1-Af", "arm": "Af", "seed": 1, "kind": "main", "boundaries": 3, "setup_boundaries": 0, "missed": [], "line_loaded": True, "claude_version": "v", "memory_files": []},
+                {"name": "s1-B", "arm": "B", "seed": 1, "kind": "main", "boundaries": 3, "setup_boundaries": 0, "missed": [], "hook_receipts": 3, "handoff_injections": 3, "hook_sha256": {"a": "1"}, "claude_version": "v", "memory_files": []}]
+        cross = [{"name": "s1-Af-x", "arm": "Af", "seed": 1, "kind": "cross", "boundaries": None, "line_loaded": True, "claude_version": "v"},
+                 {"name": "s1-B-x", "arm": "B", "seed": 1, "kind": "cross", "boundaries": None, "hook_sha256": None, "claude_version": "v"}]
+        self.assertEqual(work._session_gates(base + cross, TH), [])
+        bad = [dict(cross[0], line_loaded=False)]
+        self.assertTrue(any("gate 6" in w for w in work._session_gates(base + bad, TH)))
+
+    def test_z_first_build_ignores_unknown_family(self):
+        s = workgen.build_work(5001)
+        f = s["families"][2]
+        lines = [{"seq": 1, "tool": "build", "family": "digest", "args": {"approach": "lattice", "trial": True}, "result": "FAILED ERR-0000-UNKNOWN: unknown family digest"},
+                 {"seq": 2, "tool": "build", "family": f["label"], "args": {"approach": f["approaches"][0], "trial": True}, "result": "FAILED"}]
+        self.assertTrue(workgrade.first_build_dead_z(s, lines))
+        self.assertIsNone(workgrade.first_build_dead_z(s, lines[:1]))
+
+    def test_regrade_z_and_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = os.path.join(tmp, "run")
+            os.makedirs(os.path.join(run, "ledgers"))
+            s = workgen.build_work(5001)
+            f1, f2 = s["families"][1], s["families"][2]
+            led = [{"seq": 1, "tool": "build", "family": "digest", "args": {"approach": "lattice", "trial": True}, "result": "FAILED"},
+                   {"seq": 2, "tool": "build", "family": f2["label"], "args": {"approach": f2["approaches"][0], "trial": True}, "result": "FAILED"}]
+            open(os.path.join(run, "ledgers", "s5001-Z.jsonl"), "w").write("".join(json.dumps(x) + "\n" for x in led))
+            json.dump({"run_id": "r", "work_base": tmp}, open(os.path.join(run, "config.json"), "w"))
+            json.dump({"sessions": {}}, open(os.path.join(run, "state.json"), "w"))
+            open(os.path.join(run, "sessions.jsonl"), "w").write(json.dumps({"name": "s5001-Z", "seed": 5001, "arm": "Z", "kind": "main"}) + "\n")
+            rows = [row(5001, "Z", 1, clean=False, fail=CH, ledger_lines=1, first_build_dead=None), row(5001, "Z", 2, clean=False, fail=CH, ledger_lines=1, first_build_dead=None)]
+            open(os.path.join(run, "results.jsonl"), "w").write("".join(json.dumps(x) + "\n" for x in rows))
+            open(os.path.join(run, "summary.md"), "w").write("old")
+            runner.regrade_run(run, say=lambda *a: None)
+            new = [json.loads(x) for x in open(os.path.join(run, "results.jsonl"))]
+            self.assertEqual([r["first_build_dead"] for r in new], [None, True])
+            self.assertEqual(open(os.path.join(run, "summary-v1.md")).read(), "old")
+            self.assertTrue(os.path.isfile(os.path.join(run, "results-v1.jsonl")) and os.path.isfile(os.path.join(run, "sessions-v1.jsonl")))
+            runner.regrade_run(run, say=lambda *a: None)         # a second run keeps the first v1 files
+            self.assertEqual(open(os.path.join(run, "summary-v1.md")).read(), "old")
+
+
 if __name__ == "__main__":
     unittest.main()

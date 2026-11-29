@@ -24,6 +24,7 @@
 #   run.sh estimate               print the pilot cost and the full cost of the lost-in-the-middle design (no model call)
 #   run.sh md-probe --resume <md-probe run id> [--cap-usd X] [--dry-run]   (FR.9.8: run only the forks without a result row; every fork costs about $0.60)
 #   run.sh md-probe --from <fair6-step1 run id> [--results-base DIR] [--b-from <step2 id>] [--seed S --type T] [--keep-forks] [--dry-run]   (FR.9, exploratory: the Af neutral forks again from the kept main sessions, with a one-line CLAUDE.md; cap $6; stops if a kept session is missing)
+#   run.sh work-regrade <run-id>  FR.10 ($0): rebuild rows, gates, pilot-check and summary.md of a finished work run from the saved data (old files kept as *-v1)
 #   run.sh work-selftest          FR.10 P0 ($0): a scripted agent runs the tools right and with each violation planted; the grader must flag exactly the planted check
 #   run.sh work-pilot [options]   FR.10 P1: Haiku, 1 dev seed, arms Af B O Z, 3 compactions, cross-chat phase with Af2, cap $3. It ends with the pilot-check list (add --dry-run for the estimate)
 #   run.sh work-stage1 [options]  FR.10 stage 1: Sonnet, seeds 5001 5002, arms Af B O Z, cap $52 (--cap-usd X). It ends with the stage-check gates and the stop check. Run `run.sh cleanup --all` first
@@ -61,6 +62,14 @@ case "$cmd" in
       fi
     fi
     exit "$rc" ;;
+  work-regrade)
+    [ $# -ge 1 ] || { echo "usage: run.sh work-regrade <run-id>   (FR.10, \$0: rebuild rows, gates, pilot-check and summary.md from the saved data)" >&2; exit 2; }
+    python3 "$D/runner.py" work-regrade "$1" || exit $?
+    python3 "$D/work.py" report "$1" >/dev/null
+    echo "summary: $D/results/$1/summary.md (old: summary-v1.md)"
+    python3 "$D/work.py" stage-check "$1"; rc1=$?
+    python3 "$D/work.py" pilot-check "$1"; rc2=$?
+    [ "$rc1" -eq 0 ] && [ "$rc2" -eq 0 ] ;;
   work-selftest)
     python3 "$D/work.py" selftest
     exit $? ;;

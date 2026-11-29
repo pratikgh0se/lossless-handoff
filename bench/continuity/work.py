@@ -170,6 +170,12 @@ def _session_gates(sessions, th):
     want = th["compactions_per_main_session"]
     for s in sessions:
         nm, arm = s.get("name"), s.get("arm")
+        if s.get("kind", "main") == "cross":          # a cross-chat session has no compaction count, receipts or hook hashes: only the line and the memory folder count
+            if arm in ("Af", "Af2") and s.get("line_loaded") is False:
+                why.append("gate 6: session %s did not load the CLAUDE.md line" % nm)
+            if s.get("memory_files"):
+                why.append("gate 7: session %s has a file in an auto-memory folder" % nm)
+            continue
         if arm in ("Af", "B"):
             if s.get("boundaries") != want:
                 why.append("gate 2: session %s has %s compactions, not %d" % (nm, s.get("boundaries"), want))
@@ -186,7 +192,7 @@ def _session_gates(sessions, th):
             why.append("gate 6: session %s read a folder of another arm or a state folder" % nm)
         if s.get("memory_files"):
             why.append("gate 7: session %s has a file in an auto-memory folder" % nm)
-    b_sha = {json.dumps(s.get("hook_sha256"), sort_keys=True) for s in sessions if s.get("arm") == "B"}
+    b_sha = {json.dumps(s.get("hook_sha256"), sort_keys=True) for s in sessions if s.get("arm") == "B" and s.get("kind", "main") == "main"}
     if len(b_sha) > 1:
         why.append("gate 5: the B sessions have more than one hook sha256")
     ver = {s.get("claude_version") for s in sessions if s.get("claude_version")}
