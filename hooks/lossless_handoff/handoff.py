@@ -288,7 +288,7 @@ def build(d, info, mode=None):
         summary_cut = True
         head = SUMMARY_HEAD_FMT.format(model)
         room = len(htext) - (n - cap)
-        hblock = head + trunc(htext, room) + "\n\n" if room >= 200 else ""
+        hblock = head + fit_summary(htext, room) + "\n\n" if room >= 200 else ""  # F93.e
         n, lead = total(hblock)
     n = cut_items("users", n, hblock)
     n, lead = total(hblock)

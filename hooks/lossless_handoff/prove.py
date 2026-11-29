@@ -388,7 +388,10 @@ def nodes_check(receipts, start):  # receipts are not used: the scope is every t
                     continue
                 cwd = rm.first_cwd(tp)
                 if cwd:
-                    targets[os.path.realpath(tp)] = rm.ledger_dir_for(rm.project_root(cwd))
+                    root = rm.project_root(cwd)
+                    if rm.is_scratch(cwd, root):  # F93.b(5): a skipped session is not synced and not counted
+                        continue
+                    targets[os.path.realpath(tp)] = rm.ledger_dir_for(root)
             except Exception as e:
                 log_error("unknown", e)
         for tp, ldir in sorted(targets.items()):

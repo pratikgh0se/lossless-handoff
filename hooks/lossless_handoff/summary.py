@@ -304,6 +304,52 @@ def run_claude(stdin_text, system, prompt, model, timeout):
         return None, type(e).__name__
 
 
+NEXT_STEP_HEAD = "## Exact next step"
+NEXT_STEP_MAX = 1000
+FIT_MIN_LIMIT = 1200
+FIT_MIN_SECTION = 60
+
+
+def fit_summary(text, limit):
+    """F93.e: cut the summary to `limit` chars. `## Exact next step` stays whole (at most 1,000 chars); the other sections
+    are shortened to one common length L (60 or more), the longest first. With no such heading, or a limit below 1,200,
+    the old tail cut."""
+    t = (text or "").strip()
+    if len(t) <= limit:
+        return t
+    secs, cur = [], []
+    for line in t.split("\n"):
+        if line.startswith("## ") and cur:
+            secs.append("\n".join(cur).strip())
+            cur = []
+        cur.append(line)
+    secs.append("\n".join(cur).strip())
+    secs = [s for s in secs if s]
+    ki = next((i for i, s in enumerate(secs) if s.split("\n", 1)[0].strip() == NEXT_STEP_HEAD), None)
+    if ki is None or limit < FIT_MIN_LIMIT:
+        return trunc(t, limit)
+    k = secs[ki]
+    if len(k) > NEXT_STEP_MAX:
+        k = k[:NEXT_STEP_MAX - 3] + "..."
+    budget = limit - len(k) - 2 * (len(secs) - 1)
+    others = [len(s) for i, s in enumerate(secs) if i != ki]
+    cap_l = max(others) if others else FIT_MIN_SECTION
+    big_l = max(cap_l, FIT_MIN_SECTION)
+    while big_l > FIT_MIN_SECTION and sum(min(n, big_l) for n in others) > budget:
+        big_l -= 1
+    if sum(min(n, big_l) for n in others) > budget:
+        return trunc(t, limit)  # cannot fit with the floor: the old cut keeps the length rule
+    out = []
+    for i, s in enumerate(secs):
+        if i == ki:
+            out.append(k)
+        elif len(s) > big_l:
+            out.append(s[:big_l - 3].rstrip() + "...")
+        else:
+            out.append(s)
+    return "\n\n".join(out)
+
+
 def summary_handoff(tp, model, timeout, standing="(none)"):
     """Return (text, None) or (None, reason). Never raises."""
     try:
@@ -319,6 +365,6 @@ def summary_handoff(tp, model, timeout, standing="(none)"):
         out = out.strip()
         if len(out) < 50:
             return None, "empty or too-short output"
-        return trunc(redact(out), SUMMARY_TEXT_CAP), None
+        return fit_summary(redact(out), SUMMARY_TEXT_CAP), None  # F93.e
     except Exception as e:
         return None, type(e).__name__

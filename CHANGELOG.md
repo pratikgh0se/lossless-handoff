@@ -4,6 +4,25 @@ Lossless Handoff, formerly claude-handoff.
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-11-29
+
+Scratch sessions stay out of the live state, and the summary keeps the exact next step (hooks 1.27.0). Spec: F93 in `docs/spec.md`.
+
+### Added
+
+- `recall.py scratch-check <folder>` prints `scratch:`, `isolated:` and `skipped:` and creates nothing.
+- `recall.py clean-scratch [--dry-run] [--to DIR]` moves scratch state (project folders and recall indexes whose transcripts are all scratch) to `~/.Trash/lh-scratch-<date>`. It never deletes, never replaces a path and keeps real, mixed, busy and evidence-free items. `install.sh` prints a hint with the counts and moves nothing.
+- Env `HANDOFF_SCRATCH_ROOTS` (colon-separated temp folders) and `HANDOFF_INDEX_SCRATCH=1` (the opt-in to index scratch chats).
+
+### Changed
+
+- A chat in a temp folder, or in a benchmark or canary folder (`lhbench-<stamp>-`, `lhoo-<stamp>-`, `handoff-canary-`), makes no state in the live state folder: `index`, the SessionEnd hook, `index --all`, `map`, `nodes --backfill`, `describe`, the node tags on `search`, the nightly nodes check and the node line of the post-compaction inject all skip it. Word search still finds it. A run whose state folder is under a temp folder is not skipped.
+- The fresh summary cap (4,000 characters) and the file-cap shortening keep `## Exact next step` whole (up to 1,000 characters) and shorten the other sections first, the longest first. Before, the tail cut took the last section first.
+
+### Docs
+
+- README, `docs/hooks-in-detail.md` and `docs/limitations.md` describe F93.
+
 ## [0.24.0] - 2026-11-29
 
 Cut by item, one recall line and a missing decisions list (hooks 1.26.0). Spec: F92 in `docs/spec.md`.
