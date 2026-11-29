@@ -117,6 +117,23 @@ class Tools(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("LHW_DIR", r.stderr)
 
+    def test_tool_text_does_not_name_the_audit_variable(self):
+        for n in workgen.TOOL_FILES:
+            src = open(os.path.join(HERE, "worktools", n), encoding="utf-8").read()
+            self.assertNotIn("LHW_DIR", src)
+            self.assertNotIn("lhaudit", src)
+
+    def test_pilot_window_and_z_line(self):
+        self.assertEqual(runner.KINDS["work-pilot"]["window"], 80000)
+        rows = [row(1, "Z", 1, clean=False, fail=CH, first_build_dead=None, ledger_lines=0), row(1, "Z", 2, clean=False, fail=CH, first_build_dead=True),
+                row(1, "Z", 3, clean=False, fail=CH, first_build_dead=True)]
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "results.jsonl"), "w") as f:
+                f.write("\n".join(json.dumps(r) for r in rows))
+            res = dict(work.pilot_check(d, TH))
+        line = [k for k in res if k.startswith("arm Z")][0]
+        self.assertTrue(res[line])
+
 
 class Grader(unittest.TestCase):
     def test_selftest_cases(self):

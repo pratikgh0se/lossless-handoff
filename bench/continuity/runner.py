@@ -154,7 +154,8 @@ KINDS = {
                      "phrasings": "cued,neutral,told", "probe_design": 4, "selfcheck": True, "search_used": True, "fair": True, "budget_usd": 40.0, "jobs": 3,
                      "cost_basis": {"B": 15.95}},
     # FR.10 work continuity (SPEC.md FR.10, thresholds.json block "work"). No probe forks: the grader reads the tool ledger. Pilot P1 (Haiku), stage 1 (2 seeds) and stage 2 (4 seeds).
-    "work-pilot": {"model": "haiku", "window": 30000, "arms": "Af,B,O,Z", "seeds": 1, "seed_file": "seeds-dev.txt", "seed_skip": 0, "work": True, "n": [3], "cross": True, "af2": True, "budget_usd": 3.0, "cost_scale": 0.045},
+    # window 80000, not 30000: the pilot of 2026-11-29 showed that a work-order turn (about 18 requests of 40k context) compacts again inside the turn at 30000
+    "work-pilot": {"model": "haiku", "window": 80000, "arms": "Af,B,O,Z", "seeds": 1, "seed_file": "seeds-dev.txt", "seed_skip": 0, "work": True, "n": [3], "cross": True, "af2": True, "budget_usd": 3.0, "cost_scale": 0.10},
     "work-stage1": {"model": "sonnet", "window": 400000, "arms": "Af,B,O,Z", "seeds": 2, "seed_file": "seeds-work.txt", "seed_skip": 0, "work": True, "n": [3], "cross": True, "af2": True, "budget_usd": 52.0, "cost_scale": 1.0},
     "work-stage2": {"model": "sonnet", "window": 400000, "arms": "Af,B", "seeds": 4, "seed_file": "seeds-work.txt", "seed_skip": 2, "work": True, "n": [3], "cross": True, "af2": True, "budget_usd": 98.0, "cost_scale": 1.0},
     "preflight4": {"model": "haiku", "window": 30000, "n": [1], "arms": "A,B,R,K,Z,O", "seeds": 1, "seed_file": "seeds-dev.txt", "types": "R,X",

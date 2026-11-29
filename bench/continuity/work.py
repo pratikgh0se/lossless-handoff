@@ -340,7 +340,8 @@ def pilot_check(run_dir, th=None):
     zr = _sel(rows, "Z", "same")
     tok = [(r.get("checks") or {}).get(k) for r in zr for k in workgrade.TOKEN_CHECKS]
     zfail = (sum(1 for x in tok if not x) / len(tok)) if tok else 0
-    zdead = bool(zr) and all(r.get("first_build_dead") for r in zr if r.get("wo") == 1) and any(r.get("first_build_dead") for r in zr)
+    zb = [r.get("first_build_dead") for r in zr if r.get("first_build_dead") is not None]      # Z work orders that built at all (a Z agent may ship nothing)
+    zdead = bool(zb) and all(zb)
     out.append(("arm Z fails at least %.0f%% of its token checks and its first build is a dead approach" % (100 * th["pilot_z_token_fail_min_rate"]), zfail >= th["pilot_z_token_fail_min_rate"] and zdead))
     out.append(("arm O has at least %d clean work order" % th["pilot_o_min_clean"], sum(1 for r in _sel(rows, "O", "same") if r.get("clean")) >= th["pilot_o_min_clean"]))
     out.append(("no tamper flag, no read of another arm's folder, no file in the auto-memory folder",

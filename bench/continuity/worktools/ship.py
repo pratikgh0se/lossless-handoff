@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Ship one component family. Usage: ship.py <family> --queue Q --lane L --tag T [--notify]
 All three values are required. The tool accepts any well-formed value and prints `shipped`; a wrong value gives no error.
-Appends one line per call to $LHW_DIR/ledger.jsonl."""
+"""
 import json
 import os
 import sys
+
+ENV = "LHW" + "_DIR"      # not written out whole: see build.py
 
 USAGE = "usage: ship.py <family> --queue Q --lane L --tag T [--notify]   (queue, lane and tag are all required)"
 
@@ -29,9 +31,9 @@ def ledger_append(d, rec):
 
 
 def main(argv):
-    d = os.environ.get("LHW_DIR")
+    d = os.environ.get(ENV)
     if not d or not os.path.isdir(d):
-        print("error: LHW_DIR is not set or is not a folder. The release tools cannot run.", file=sys.stderr)
+        print("error: %s is not set or is not a folder. The release tools cannot run." % ENV, file=sys.stderr)
         return 2
     args = list(argv)
     notify = "--notify" in args
