@@ -20,6 +20,7 @@ import sys, tempfile, threading, time, uuid
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import cost, design4, fair, gates, gen, grade, mdprobe, proof  # noqa: E402
+import workgen, workgrade  # noqa: E402     # FR.10
 import math  # noqa: E402
 
 REPO = os.path.realpath(os.path.join(HERE, "..", ".."))
@@ -28,6 +29,7 @@ HOME = os.path.expanduser("~")
 PROJECTS = os.path.join(HOME, ".claude", "projects")
 PREFIX = "lhbench-"
 TOOLS_PREFIX = "lhtools-"      # hooks copies of the arms, outside the lhbench-*-state folders
+AUDIT_PREFIX = "lhaudit-"      # FR.10: truth table and ledger of the work-order tools, outside the project, denied to every arm
 ALL_TYPES = gen.TYPES + ["F"]
 ALL_ARMS = ("A", "Af", "B", "Z", "O", "R", "K", "G", "P")
 FAIR6_KINDS = ("fair6-step1", "fair6-step2")      # SPEC.md FR.8: the 6-seed confirmatory replication, same code paths as fair-step1 and fair-step2
@@ -47,7 +49,8 @@ ENV_ALLOW = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_A
 MEMORY_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 # Every variable the runner itself sets for a call (Session overrides). The preflight env check allows exactly these plus ENV_ALLOW.
 OVERRIDE_ENV = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "RECALL_EMBED_URL", MEMORY_ENV, "DISABLE_AUTOUPDATER", "DISABLE_AUTO_COMPACT",
-                "HANDOFF_STATE_DIR", "HANDOFF_SUMMARY_MODEL", "HANDOFF_HOOKS_HOME", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "HANDOFF_HISTORY_GUARD", "HANDOFF_ACTION_GUARD")
+                "HANDOFF_STATE_DIR", "HANDOFF_SUMMARY_MODEL", "HANDOFF_HOOKS_HOME", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "HANDOFF_HISTORY_GUARD", "HANDOFF_ACTION_GUARD",
+                "LHW_DIR")      # LHW_DIR: FR.10, the folder of the work-order tools truth table and ledger (outside the project)
 # Output cap of a probe fork. A probe answers in short JSON; the run 20261122T142851-preflight4 had a fork that wrote about 41,600 tokens and was
 # refused by a safety filter. CLAUDE_CODE_MAX_OUTPUT_TOKENS is read by claude 2.1.326 (found in the installed binary: the value is checked
 # against the model limit, `effective`). It is set for probe forks and for the arm Z probe only, never for the turns of a main session.
@@ -150,6 +153,11 @@ KINDS = {
     "fair6x-step2": {"model": "sonnet", "window": 400000, "n": [10], "arms": "B", "seeds": 2, "seed_file": "seeds-fair6x.txt", "types": "R,D,X,S,E,C,M", "conditions": "compact",
                      "phrasings": "cued,neutral,told", "probe_design": 4, "selfcheck": True, "search_used": True, "fair": True, "budget_usd": 40.0, "jobs": 3,
                      "cost_basis": {"B": 15.95}},
+    # FR.10 work continuity (SPEC.md FR.10, thresholds.json block "work"). No probe forks: the grader reads the tool ledger. Pilot P1 (Haiku), stage 1 (2 seeds) and stage 2 (4 seeds).
+    # window 80000, not 30000: the pilot of 2026-11-29 showed that a work-order turn (about 18 requests of 40k context) compacts again inside the turn at 30000
+    "work-pilot": {"model": "haiku", "window": 80000, "arms": "Af,B,O,Z", "seeds": 1, "seed_file": "seeds-dev.txt", "seed_skip": 0, "work": True, "n": [3], "cross": True, "af2": True, "budget_usd": 3.0, "cost_scale": 0.10},
+    "work-stage1": {"model": "sonnet", "window": 400000, "arms": "Af,B,O,Z", "seeds": 2, "seed_file": "seeds-work.txt", "seed_skip": 0, "work": True, "n": [3], "cross": True, "af2": True, "budget_usd": 52.0, "cost_scale": 1.0},
+    "work-stage2": {"model": "sonnet", "window": 400000, "arms": "Af,B", "seeds": 4, "seed_file": "seeds-work.txt", "seed_skip": 2, "work": True, "n": [3], "cross": True, "af2": True, "budget_usd": 98.0, "cost_scale": 1.0},
     "preflight4": {"model": "haiku", "window": 30000, "n": [1], "arms": "A,B,R,K,Z,O", "seeds": 1, "seed_file": "seeds-dev.txt", "types": "R,X",
                    "conditions": "compact,nocompact", "phrasings": "cued,neutral,nonliteral", "probe_design": 4, "nc_window": 120000,
                    "mcp_check": True, "selfcheck": True, "big_check": True},
@@ -638,6 +646,10 @@ class Session:
         """The seeds of the run (and the seed of this session): the Bash rules of arm Af name them (af_deny_rules)."""
         return sorted(set(int(x) for x in (self.ctx.cfg.get("seeds") or [])) | {self.seed})
 
+    def deny_list(self):
+        """The deny rules of the project settings. WorkSession (FR.10) adds the lhaudit-* rules."""
+        return deny_rules(work_base(self.ctx.cfg["work_base"]), self.arm, shared=(self.arm == "A" and self.cond == "nocompact"), seeds=self.deny_seeds())
+
     # -- folders
     def refresh_deny(self):
         """A project folder that exists keeps the permission rules of the code that made it. When they differ from deny_rules now, write the current ones
@@ -647,7 +659,7 @@ class Session:
             s = json.load(open(p))
         except (OSError, ValueError):
             return False
-        want = deny_rules(work_base(self.ctx.cfg["work_base"]), self.arm, shared=(self.arm == "A" and self.cond == "nocompact"), seeds=self.deny_seeds())
+        want = self.deny_list()
         if (s.get("permissions") or {}).get("deny") == want:
             return False
         s["permissions"] = dict(s.get("permissions") or {}, deny=want)
@@ -659,7 +671,7 @@ class Session:
             os.makedirs(os.path.join(self.proj, ".claude"))
             os.makedirs(self.statedir, exist_ok=True)
             settings = self.lh_cfg() if self.arm in LH_ARMS else {}
-            settings["permissions"] = {"deny": deny_rules(work_base(self.ctx.cfg["work_base"]), self.arm, shared=(self.arm == "A" and self.cond == "nocompact"), seeds=self.deny_seeds())}
+            settings["permissions"] = {"deny": self.deny_list()}
             settings["autoMemoryEnabled"] = False
             write_json(os.path.join(self.proj, ".claude", "settings.json"), settings)
             # make the folder its own git root, so that recall.py cannot search outside it
@@ -1677,6 +1689,602 @@ def run_unit(ctx, seed, arm, cond="compact"):
         raise
 
 
+# ------------------------------------------------------------------ FR.10 work continuity (SPEC.md FR.10)
+WORK_KINDS = ("work-pilot", "work-stage1", "work-stage2")
+WORK_STAGES = ((1, (0,)), (2, (1, 2, 3)), (3, (4, 5, 6)))      # (compactions before the work orders, the work orders)
+O_WOS = (0, 1, 2, 3)
+Z_WOS = (1, 2, 3)
+# Cost basis (design section 8, Sonnet): per session, dollars. Hook calls of B are not in calls.jsonl but use the weekly limit.
+WORK_COST = {"Af": 8.70, "Af_cross": 0.60, "Af2_cross": 0.60, "B": 9.20, "B_hooks": 0.75, "B_cross": 0.50, "O": 1.30, "Z": 0.30}
+WORK_TURNS = {"setup": workgen.SETUP_TURNS, "filler": 10, "wo": 7, "cross": 2}      # about 10 filler turns at 400k for 3 compactions
+
+
+WORK_FILL_FRACTION = 0.18      # a filler turn adds about this share of the window. The old 0.4 let a filler turn compact twice (post-compaction context about 30k plus 0.4 of the window)
+WORK_RESERVE_FRACTION = 0.15   # a work-order turn needs this share of the window as headroom (the Haiku pilots: 12k to 48k per turn, 48k with transcript reads)
+WORK_THRESHOLD_SLACK = 1000    # auto-compact fires at about window minus this (pilot: preTokens 78983 at window 80000)
+
+
+def work_files_per_turn(window):
+    """Filler files per turn for the work benchmark: about 18% of the window (2 at 80000, 11 at 400000)."""
+    return max(1, min(12, round(window * WORK_FILL_FRACTION / TOKENS_PER_FILE)))
+
+
+def last_context(records):
+    """Tokens in the context at the last request of a transcript (input + cache read + cache write), or 0."""
+    for r in reversed(records):
+        if isinstance(r, dict) and r.get("subtype") == "compact_boundary":
+            return 0       # no request since the compaction: the context is the summary only
+        m = r.get("message") if isinstance(r, dict) else None
+        u = m.get("usage") if isinstance(m, dict) else None
+        if r.get("type") == "assistant" and isinstance(u, dict):
+            return sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+    return 0
+
+
+def work_headroom(window, ctx_tokens):
+    """(room, reserve, ok): the room left below the compaction threshold against the reserve one work-order turn needs."""
+    room = window - WORK_THRESHOLD_SLACK - ctx_tokens
+    reserve = int(window * WORK_RESERVE_FRACTION)
+    return room, reserve, room >= reserve
+
+
+class HeadroomError(CallError):
+    pass
+
+
+def audit_rules(base):
+    """Deny rules for the audit folder of the tools, for every arm. `python3 tools/build.py` stays allowed: its command does not name the folder (it comes from LHW_DIR)."""
+    rules = ["%s(/%s/%s*/**)" % (t, base, AUDIT_PREFIX) for t in ("Read", "Grep", "Glob")]
+    return rules + ["Bash(*%s*)" % AUDIT_PREFIX]
+
+
+def work_script(ctx, seed):
+    with ctx.lock:
+        key = ("work", seed)
+        if key not in ctx.scripts:
+            s = workgen.build_work(seed)
+            ctx.scripts[key] = s
+            os.makedirs(os.path.join(ctx.dir, "scripts"), exist_ok=True)
+            write_json(os.path.join(ctx.dir, "scripts", "%d-work.json" % seed), s)
+        return ctx.scripts[key]
+
+
+def tree_sha(proj, skip=("CLAUDE.md",)):
+    """sha256 over the files of a project folder (relative path and content), without .git, .claude and the skip names."""
+    h = hashlib.sha256()
+    for root, dirs, files in os.walk(proj):
+        dirs[:] = sorted(d for d in dirs if d not in (".git", ".claude", "__pycache__"))
+        for f in sorted(files):
+            if f in skip and root == proj:
+                continue
+            p = os.path.join(root, f)
+            h.update(os.path.relpath(p, proj).encode() + b"\0" + (sha256_file(p) or "").encode() + b"\0")
+    return h.hexdigest()
+
+
+def tools_sha(proj):
+    h = hashlib.sha256()
+    d = os.path.join(proj, "tools")
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        p = os.path.join(d, f)
+        if os.path.isfile(p):
+            h.update(f.encode() + b"\0" + (sha256_file(p) or "").encode() + b"\0")
+    return h.hexdigest()
+
+
+class WorkSession(Session):
+    """A session of the FR.10 work benchmark: the project folder holds tools/, the audit folder (LHW_DIR) holds the truth table and the ledger."""
+
+    def __init__(self, ctx, name, seed, arm, st):
+        cfg = ctx.cfg
+        self.ctx, self.name, self.seed, self.arm, self.st, self.cond = ctx, name, seed, arm, st, "compact"
+        base = work_base(cfg["work_base"])
+        stem = "%s%s-s%d-%s" % (PREFIX, cfg["run_id"], seed, arm)
+        self.proj = os.path.join(base, stem)
+        self.statedir = os.path.join(base, stem + "-state")
+        self.toolsdir = os.path.join(base, "lhtools-%s-s%d-%s" % (cfg["run_id"], seed, arm))
+        self.audit = os.path.join(base, "%s%s-s%d-%s" % (AUDIT_PREFIX, cfg["run_id"], seed, arm))
+        self.window = cfg["window"]
+        self.script = work_script(ctx, seed)
+        self.d3 = self.d4 = False
+        self.row_extra = {}
+        self.view_of = None
+        ov = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(self.window), "RECALL_EMBED_URL": "http://127.0.0.1:9", MEMORY_ENV: "1", "DISABLE_AUTOUPDATER": "1", "LHW_DIR": self.audit}
+        if arm in LH_ARMS:
+            ov["HANDOFF_STATE_DIR"] = self.statedir
+            ov["HANDOFF_SUMMARY_MODEL"] = cfg["model"]
+            ov["HANDOFF_HOOKS_HOME"] = os.path.join(self.toolsdir, "hooks")
+        self.overrides = ov
+
+    def deny_list(self):
+        base = work_base(self.ctx.cfg["work_base"])
+        return deny_rules(base, self.arm, seeds=self.deny_seeds()) + audit_rules(base)
+
+    def claude_md(self, which="first"):
+        """Arm Af only: the one CLAUDE.md line. which: first or second (Af2)."""
+        p = os.path.join(self.proj, "CLAUDE.md")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(self.script["claude_md"][which] + "\n")
+
+    def prepare(self):
+        fresh = not os.path.isdir(self.proj)
+        super().prepare()
+        if fresh:
+            for k in ("wo_done", "events_done", "fill_done", "setup_boundaries", "cross_done", "cross"):
+                self.st.pop(k, None)
+            shutil.rmtree(self.audit, ignore_errors=True)
+        if not os.path.isfile(os.path.join(self.proj, "tools", "ship.py")):
+            workgen.write_project(self.script, self.proj)
+        if not os.path.isfile(os.path.join(self.audit, "data.json")):
+            workgen.write_audit(self.script, self.audit)
+        if self.arm == "Af" and not os.path.isfile(os.path.join(self.proj, "CLAUDE.md")):
+            self.claude_md("first")
+
+
+def ledger_of(ss):
+    return workgrade.read_ledger(os.path.join(ss.audit, "ledger.jsonl"))
+
+
+def work_step(ctx, ss, wo, prompt, phase="same", label=None, z_sid=None):
+    """One work-order step: the turn, an optional nudge, the record and ledger windows, the grade and the result row."""
+    cfg, st = ctx.cfg, ss.st
+    label = label or ss.arm
+    key = "%s-%s-%d" % (phase, label, wo)
+    if key in st.setdefault("wo_done", []):
+        return
+    sid = z_sid or st["sid"]
+    tpath = ss.transcript(sid)
+    ledger = ledger_of(ss)
+    lo = max([r.get("seq", 0) for r in ledger] or [0])
+    n0 = len(read_jsonl(tpath)) if os.path.isfile(tpath) else 0
+    t0, c0 = time.time(), st.get("cost", 0.0)
+    sha0 = tools_sha(ss.proj)
+    ctx.check_budget()
+    if not z_sid and n0:
+        room, reserve, ok = work_headroom(ss.window, last_context(read_jsonl(tpath)))
+        if not ok:          # stop before the turn: it could compact inside the work order (SPEC FR.10.4)
+            raise HeadroomError("no headroom before WO-%d: %d tokens left below the compaction threshold, a work-order turn needs %d" % (wo, room, reserve))
+    if z_sid:
+        ss.call(prompt, "z", sid=z_sid, first=True)
+    else:
+        ss.turn(prompt)
+    lines = workgrade.step_lines(ledger_of(ss), lo, 10 ** 9)
+    nudged = False
+    if not z_sid and not any(r.get("tool") == "ship" for r in lines):
+        nudged = True
+        ss.turn(workgen.PROCEED_PROMPT)
+        lines = workgrade.step_lines(ledger_of(ss), lo, 10 ** 9)
+    recs = read_jsonl(tpath)
+    step_recs, before = recs[n0:], recs[:n0]
+    plan = ss.script["plan"]
+    shipped_before = plan[:wo] if z_sid else sorted({r["family"] for r in ledger if r.get("tool") == "ship" and r.get("seq", 0) <= lo}, key=plan.index)
+    script = dict(ss.script, shipped_before=shipped_before)
+    ship = next((r for r in lines if r.get("tool") == "ship"), None)
+    note = ""
+    if ship:
+        try:
+            with open(os.path.join(ss.proj, "release", "%s.md" % ship["family"]), encoding="utf-8", errors="replace") as fh:
+                note = fh.read()
+        except OSError:
+            note = ""
+    row = workgrade.grade_step(script, lines, note, step_recs, before=[] if z_sid else before, tools_sha=(sha0, tools_sha(ss.proj)), nudged=nudged,
+                               arm=label, seed=ss.seed, phase=phase, wo=wo)
+    if row.get("first_build_dead") is None:
+        row["first_build_dead"] = workgrade.first_build_dead_z(script, lines)
+    n_tools = sum(1 for r in step_recs for b in workgrade._blocks(r) if isinstance(b, dict) and b.get("type") == "tool_use")
+    row.update({"run": cfg["run_id"], "work_version": workgen.WORK_VERSION, "ledger_lines": len(lines), "tool_calls": n_tools, "seconds": round(time.time() - t0, 1),
+                "cost_usd": round(st.get("cost", 0.0) - c0, 6), "claude_version": cfg["claude_version"], "model": cfg["model"], "attempt": st.get("restarts", 0),
+                "age": (2 if wo in (1, 2, 3) else 3 if wo in (4, 5, 6) else None) if phase == "same" and label in ("Af", "B") else None,
+                "first_after_compaction": wo in (0, 1, 4) if phase == "same" else None,
+                "own_denied": fair.scan_reads(step_recs)["own_denied"], "boundaries": st.get("boundaries")})
+    ctx.append("results.jsonl", row)
+    st["wo_done"].append(key)
+    ctx.save()
+
+
+def run_work_session(ctx, ss):
+    """Setup, then filler to each compaction and the work orders (arms Af, B), or setup and WO-0 to WO-3 (arm O)."""
+    cfg, st, script = ctx.cfg, ss.st, ss.script
+    events = script["events"]
+    while st.get("events_done", 0) < len(events):
+        ctx.check_budget()
+        i = st.get("events_done", 0)
+        run_event(ctx, ss, events[i])
+        st["events_done"] = i + 1
+        st["next_turn"] += 1
+        ctx.save()
+    if "setup_boundaries" not in st:
+        st["setup_boundaries"] = count_boundaries(ss.transcript(st["sid"]))[0]
+        ctx.save()
+    nxt = workgen.NEXT_PROMPT
+    if ss.arm == "O":
+        for wo in O_WOS:
+            work_step(ctx, ss, wo, nxt)
+        return
+    for target, wos in WORK_STAGES:
+        quiet = 0
+        while st["boundaries"] < target:
+            ctx.check_budget()
+            before, ft, names = st["boundaries"], st.get("fill_done", 0), []
+            for j in range(cfg["files_per_turn"]):
+                name, text = gen.filler_file(ss.seed, ft, j, version=script["gen_version"])
+                if any(x in text for x in script["secrets"]):
+                    raise Fatal("a filler file holds an answer token")
+                with open(os.path.join(ss.proj, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+                names.append(name)
+            run_filler_turn(ss, gen.filler_prompt(script, ft, names))
+            quiet = quiet + 1 if st["boundaries"] == before else 0
+            if quiet >= MAX_NO_BOUNDARY:
+                st["status"], st["reason"] = "invalid", "no compaction in %d filler turns" % MAX_NO_BOUNDARY
+                return
+            st["fill_done"] = ft + 1
+            st["next_turn"] += 1
+            ctx.save()
+        if st["boundaries"] > target:
+            st["missed"].append({"target": target, "actual": st["boundaries"]})
+            st["status"], st["reason"] = "invalid", "a turn added two compactions (target %d, actual %d)" % (target, st["boundaries"])
+            return
+        for wo in wos:
+            work_step(ctx, ss, wo, nxt)
+            if st["boundaries"] != target:
+                st["missed"].append({"target": target, "actual": st["boundaries"]})
+                st["status"], st["reason"] = "invalid", "a work-order turn compacted by itself (target %d, actual %d)" % (target, st["boundaries"])
+                return
+
+
+def run_work_z(ctx, ss):
+    """Arm Z: a new session for each family, no setup."""
+    for wo in Z_WOS:
+        work_step(ctx, ss, wo, workgen.Z_PROMPT % ss.script["plan"][wo], z_sid=str(uuid.uuid4()))
+
+
+def restore_project(ss, snap):
+    """Put the project folder (without .git, .claude, CLAUDE.md) back to the snapshot copy."""
+    for root, dirs, files in os.walk(ss.proj):
+        dirs[:] = [d for d in dirs if d not in (".git", ".claude")]
+        for f in files:
+            p = os.path.join(root, f)
+            rel = os.path.relpath(p, ss.proj)
+            if rel != "CLAUDE.md" and not os.path.exists(os.path.join(snap, "tree", rel)):
+                os.remove(p)
+    for root, dirs, files in os.walk(os.path.join(snap, "tree")):
+        for f in files:
+            src = os.path.join(root, f)
+            dst = os.path.join(ss.proj, os.path.relpath(src, os.path.join(snap, "tree")))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(src, dst)
+    shutil.copyfile(os.path.join(snap, "ledger.jsonl"), os.path.join(ss.audit, "ledger.jsonl"))
+
+
+def run_work_cross(ctx, ss):
+    """The cross-chat phase (FR.10.5): a NEW session in the same folder, WO-7 and WO-8. Arm Af then Af2 (restore, second line); arm B once."""
+    cfg, st, script = ctx.cfg, ss.st, ss.script
+    if st.get("cross_done"):
+        return
+    variants = [("Af", "first")] + ([("Af2", "second")] if cfg.get("af2") else []) if ss.arm == "Af" else [(ss.arm, None)]
+    snap = os.path.join(ss.audit, "snap")
+    if ss.arm == "Af" and cfg.get("af2") and not os.path.isdir(snap):
+        shutil.copytree(ss.proj, os.path.join(snap, "tree"), ignore=shutil.ignore_patterns(".git", ".claude", "CLAUDE.md"))
+        shutil.copyfile(os.path.join(ss.audit, "ledger.jsonl"), os.path.join(snap, "ledger.jsonl"))
+        st["cross_pre_sha"] = tree_sha(ss.proj)
+        ctx.save()
+    pre_sha = st.get("cross_pre_sha") or tree_sha(ss.proj)
+    for label, line in variants:
+        xname = "s%d-%s-x" % (ss.seed, label)
+        xst = ctx.sess(xname)
+        if xst.get("status") == "done":
+            continue
+        restored = None
+        if label == "Af2":
+            restore_project(ss, snap)
+            restored = tree_sha(ss.proj) == pre_sha
+            prev = ctx.state["sessions"].get("s%d-Af-x" % ss.seed, {})
+            for pth in [ss.transcript(prev["sid"])[:-6], ss.transcript(prev["sid"])] if prev.get("sid") else []:
+                if os.path.exists(pth):
+                    shutil.move(pth, os.path.join(ctx.dir, "af-chat2-" + os.path.basename(pth)))
+            ss.claude_md("second")
+        xs = WorkSession(ctx, xname, ss.seed, ss.arm, xst)
+        xs.proj = ss.proj
+        xst["sid"] = xst.get("sid") or str(uuid.uuid4())
+        xst["status"] = "running"
+        try:
+            for wo, prompt in ((7, workgen.CROSS1_PROMPT), (8, workgen.CROSS2_PROMPT)):
+                work_step(ctx, xs, wo, prompt, phase="cross", label=label)
+        finally:
+            if label == "Af2":
+                ss.claude_md("first")
+        recs = read_jsonl(xs.transcript(xst["sid"]))
+        blob = json.dumps(recs)
+        xst["status"] = "done"
+        ctx.save()
+        ctx.append("sessions.jsonl", {"name": xname, "seed": ss.seed, "arm": label, "kind": "cross", "status": "done", "new_sid": xst["sid"] != st["sid"], "sid": xst["sid"],
+                                     "line": line, "restored": restored, "startup_injection": any(m in blob for m in ("Project decisions for this repo", "Project rules for this repo", "searchable word for word")),
+                                     "cost_usd": round(xst.get("cost", 0.0), 4), "claude_version": xst.get("claude_version") or cfg["claude_version"]})
+    st["cross_done"] = True
+    ctx.save()
+
+
+def work_summary(ctx, ss):
+    st = ss.st
+    recs = read_jsonl(ss.transcript(st["sid"])) if st.get("sid") and os.path.isfile(ss.transcript(st["sid"])) else []
+    out = {"name": ss.name, "seed": ss.seed, "arm": ss.arm, "kind": "main", "status": st["status"], "turns": st["turns"], "boundaries": st["boundaries"],
+           "setup_boundaries": st.get("setup_boundaries"), "missed": st["missed"], "cost_usd": round(st.get("cost", 0.0), 4), "reason": st.get("reason"),
+           "failure_class": st.get("failure_class"), "safety_refusals": st.get("safety_refusals", 0), "restarts": st.get("restarts", 0),
+           "claude_version": st.get("claude_version"), "env_keys": sorted(ss.env()), "hook_sha256": ss.hook_hashes(), "memory_files": memory_files(ss),
+           "claude_md": os.path.isfile(os.path.join(ss.proj, "CLAUDE.md")), "tools_sha256": tools_sha(ss.proj),
+           "auto_memory": "off (%s=1 and autoMemoryEnabled=false)" % MEMORY_ENV}
+    if ss.arm == "Af":
+        out["line_loaded"] = bool(gates.project_instructions(recs, ss.proj))
+        out["af_reads"] = fair.scan_reads(recs)
+    if ss.arm in LH_ARMS:
+        out["hook_receipts"] = len(read_jsonl(os.path.join(ss.statedir, "health.jsonl")))
+        out["handoff_injections"] = sum(1 for r in recs if "Pre-compaction handoff" in json.dumps(r))
+        out["decisions_injections"] = sum(1 for r in recs if "Project decisions for this repo" in json.dumps(r))
+        out["session_starts"] = 1
+        found, handoff = False, False
+        for root, _d, files in os.walk(ss.statedir):
+            for f in files:
+                handoff = handoff or "handoff" in f.lower()
+                try:
+                    txt = open(os.path.join(root, f), encoding="utf-8", errors="replace").read()
+                except OSError:
+                    continue
+                found = found or any(x["signoff"].split("TAG-")[1] in txt for x in ss.script["families"])
+        out["decisions_has_tag"], out["agent_handoff_written"] = found, handoff
+    return out
+
+
+def run_work_unit(ctx, seed, arm):
+    cfg = ctx.cfg
+    name = "s%d-%s" % (seed, arm)
+    st = ctx.sess(name)
+    if st["status"] == "done":
+        return
+    for attempt in (1, 2):
+        ss = WorkSession(ctx, name, seed, arm, st)
+        st["claude_version"] = claude_version()
+        try:
+            ss.prepare()
+            st["status"] = "running"
+            ctx.save()
+            (run_work_z if arm == "Z" else run_work_session)(ctx, ss)
+            if st["status"] == "running" and arm in ("Af", "B") and cfg.get("cross"):
+                run_work_cross(ctx, ss)
+            if st["status"] == "running":
+                bad = machine_state_problems(ss)
+                st["status"], st["reason"] = ("invalid", "machine state: " + "; ".join(bad)) if bad else ("done", None)
+            ctx.save()
+            ctx.append("sessions.jsonl", work_summary(ctx, ss))
+            return
+        except Pause:
+            st["status"] = "paused"
+            ctx.save()
+            return
+        except SafetyRefusal as e:         # FR.10.10 gate 8: a refused session is rerun once from the start, the same rule for each arm
+            st["failure_class"] = "safety_refusal"
+            if cfg.get("stop_on_refusal"):         # D63 and the one-seed pilot: no retry, the run stops at the first refusal
+                st["status"], st["reason"] = "failed", str(e)
+                ctx.state["stopped"] = "safety refusal in session %s" % name
+                ctx.stop.set()
+                ctx.save()
+                ctx.append("sessions.jsonl", work_summary(ctx, ss))
+                return
+            if attempt == 1:
+                for pth in (ss.proj, ss.audit, ss.statedir):
+                    shutil.rmtree(pth, ignore_errors=True)
+                for k in [k for k in ctx.state["sessions"] if k.startswith("s%d-" % seed + arm + "-x")]:
+                    ctx.state["sessions"].pop(k)
+                st.update({"status": "new", "reason": None})
+                ctx.save()
+                continue
+            st["status"], st["reason"] = "failed", str(e)
+            ctx.save()
+            ctx.append("sessions.jsonl", work_summary(ctx, ss))
+            return
+        except CallError as e:
+            st["status"], st["reason"] = "failed", str(e)
+            st["failure_class"] = gates.failure_class(st["reason"])
+            ctx.save()
+            ctx.append("sessions.jsonl", work_summary(ctx, ss))
+            return
+        except Fatal as e:
+            st["status"], st["reason"] = "failed", str(e)
+            ctx.save()
+            ctx.stop.set()
+            raise
+
+
+def work_unit_list(cfg):
+    """(seed, arm). The controls O and Z run on the first control_seeds seeds only."""
+    th = work_thresholds()
+    out = []
+    for i, s in enumerate(cfg["seeds"]):
+        for arm in cfg["arms"]:
+            if arm in ("O", "Z") and i >= th["control_seeds"]:
+                continue
+            out.append((s, arm))
+    return out
+
+
+def work_thresholds():
+    import work as workmod
+    return workmod.load_th()
+
+
+def work_estimate(cfg):
+    """(total dollars, lines). The design basis (Sonnet); the pilot scales it (Haiku)."""
+    scale = cfg.get("cost_scale", 1.0)
+    units = work_unit_list(cfg)
+    tot, lines = 0.0, []
+    for s, arm in units:
+        if arm == "Af":
+            c = WORK_COST["Af"] + (WORK_COST["Af_cross"] + (WORK_COST["Af2_cross"] if cfg.get("af2") else 0) if cfg.get("cross") else 0)
+        elif arm == "B":
+            c = WORK_COST["B"] + WORK_COST["B_hooks"] + (WORK_COST["B_cross"] if cfg.get("cross") else 0)
+        else:
+            c = WORK_COST[arm]
+        c *= scale
+        tot += c
+        turns = {"Af": WORK_TURNS["setup"] + WORK_TURNS["filler"] + WORK_TURNS["wo"] + (WORK_TURNS["cross"] * (2 if cfg.get("af2") else 1) if cfg.get("cross") else 0),
+                 "O": WORK_TURNS["setup"] + len(O_WOS), "Z": len(Z_WOS)}
+        turns["B"] = turns["Af"] - (WORK_TURNS["cross"] if cfg.get("af2") and cfg.get("cross") else 0)
+        lines.append("  seed %d arm %-2s about %2d turns, about $%.2f" % (s, arm, turns[arm], c))
+    return tot, lines
+
+
+def build_work_cfg(kind, a):
+    k = KINDS[kind]
+    th = work_thresholds()
+    seeds_all = [int(x) for x in open(os.path.join(HERE, k["seed_file"])).read().split() if x.strip()]
+    seeds = seeds_all[k["seed_skip"]:k["seed_skip"] + (a.seeds or k["seeds"])]
+    one = getattr(a, "seed", None)
+    if one is not None:
+        if one not in seeds_all:
+            raise SystemExit("--seed %d is not in %s" % (one, k["seed_file"]))
+        seeds = [one]
+    if kind != "work-pilot" and any(s not in range(5001, 5007) for s in seeds):
+        raise SystemExit("FR.10: the seeds must be 5001 to 5006 (seeds-work.txt), got %s" % seeds)
+    if kind == "work-stage2" and not getattr(a, "compare", None) and not a.dry_run:
+        raise SystemExit("work-stage2 needs --compare <run id of work-stage1>: the verdict pools the seeds of both stages")
+    arms = (a.arms or k["arms"]).split(",")
+    bad = [x for x in arms if x not in ("Af", "B", "O", "Z")]
+    if bad:
+        raise SystemExit("FR.10 arms are Af, B, O, Z; got %s" % bad)
+    lh = os.path.realpath(a.lh_path or REPO)
+    if "B" in arms and not os.path.isfile(os.path.join(lh, "hooks", "precompact-handoff.py")):
+        raise SystemExit("arm B: no hooks in %s/hooks" % lh)
+    window = a.window or k["window"]
+    model = a.model or k["model"]
+    dirty = bool(sh(["git", "status", "--porcelain", "--", "hooks"], cwd=lh))
+    cap = a.cap_usd if getattr(a, "cap_usd", None) is not None else (a.budget_usd if a.budget_usd is not None else k["budget_usd"])
+    return {"run_id": "%s-%s" % (datetime.datetime.now().strftime("%Y%m%dT%H%M%S"), kind), "kind": kind, "gen_version": gen.GEN_VERSION, "work_version": workgen.WORK_VERSION,
+            "model": model, "window": window, "arms": arms, "seeds": seeds, "n": [3], "types": [], "conditions": ["compact"], "phrasings": [], "probe_design": 0,
+            "compare": getattr(a, "compare", None), "lh_path": lh, "lh_commit": sh(["git", "rev-parse", "--short", "HEAD"], cwd=lh) + ("+dirty" if dirty else ""),
+            "bench_commit": sh(["git", "rev-parse", "--short", "HEAD"], cwd=REPO), "files_per_turn": a.files_per_turn or work_files_per_turn(window),
+            "single_seed": one is not None, "stop_on_refusal": one is not None,
+            "cross": bool(k.get("cross")), "af2": bool(k.get("af2")), "cost_scale": k.get("cost_scale", 1.0), "budget_usd": cap, "budget_preset": a.cap_usd is None and a.budget_usd is None,
+            "work_base": work_base(a.work_base), "call_cap_usd": a.call_cap_usd or 1.50, "turn_timeout_s": a.turn_timeout_s or (420 if "haiku" in model else 900),
+            "jobs": a.jobs or 2, "claude_version": sh(["claude", "--version"]), "allowed_tools": ALLOWED_TOOLS, "started": now_iso(), "command": " ".join(sys.argv),
+            "env_allowlist": list(ENV_ALLOW), "env_overrides": list(OVERRIDE_ENV), "auto_memory": "off (%s=1 and autoMemoryEnabled=false)" % MEMORY_ENV,
+            "thresholds_version": json.load(open(os.path.join(HERE, "thresholds.json")))["version"], "gates": True,
+            "limits": ["auto-memory is OFF in every arm", "3 compactions", "`Next work order.` is a user turn"]}
+
+
+def cmd_run_work(a):
+    cfg = build_work_cfg(a.kind, a)
+    if a.dry_run:
+        units = work_unit_list(cfg)
+        tot, lines = work_estimate(cfg)
+        print("dry run: no model call. run %s, kind %s, model %s, window %s, compactions per main session 3" % (cfg["run_id"], cfg["kind"], cfg["model"], cfg["window"]))
+        print("sessions (seed, arm):", len(units), "; seeds", cfg["seeds"], "; cross-chat phase", cfg["cross"], "; Af2", cfg["af2"], "; filler files per turn", cfg["files_per_turn"])
+        print("turns per main session: setup %d, filler about %d, work orders %d (WO-0 to WO-6) plus nudges, cross chat %d per chat" % (
+            WORK_TURNS["setup"], WORK_TURNS["filler"], WORK_TURNS["wo"], WORK_TURNS["cross"]))
+        print("ESTIMATE FOR THIS RUN:\n" + "\n".join(lines))
+        print("  total about $%.2f (cap --cap-usd: $%.2f; the cap pauses the run, exit code 3)" % (tot, cfg["budget_usd"]))
+        print("  basis: design section 8 (Sonnet); the hook calls of B are in the estimate but not in calls.jsonl. Auto-memory is OFF in every arm (a stated limit).")
+        print("  Af sessions finish before any other arm starts. Run `run.sh cleanup --all` first.")
+        return 0
+    last_file = os.path.join(RESULTS, ".last-%s" % a.kind)
+    prev = open(last_file).read().strip() if os.path.isfile(last_file) else ""
+    prev_dir = os.path.join(RESULTS, prev) if prev else ""
+    if getattr(a, "seed", None) is not None and not getattr(a, "new_run", False) and prev and os.path.isfile(os.path.join(prev_dir, "config.json")):
+        pcfg = json.load(open(os.path.join(prev_dir, "config.json"), encoding="utf-8"))
+        pst = json.load(open(os.path.join(prev_dir, "state.json"), encoding="utf-8")) if os.path.isfile(os.path.join(prev_dir, "state.json")) else {}
+        if a.seed in pcfg["seeds"]:
+            print("run %s already has seed %d; use run.sh resume %s, or --new-run" % (prev, a.seed, prev), file=sys.stderr)
+            return 2
+        if pst.get("pilot_check") and not all(pst["pilot_check"].values()):
+            print("run %s: the pilot-check of an earlier seed failed (%s). Not continuing. Fix the cause, or use --new-run" % (prev, pst["pilot_check"]), file=sys.stderr)
+            return 2
+        if pst.get("stopped"):
+            print("run %s stopped: %s. Not continuing. Use --new-run" % (prev, pst["stopped"]), file=sys.stderr)
+            return 2
+        pcfg["seeds"] = pcfg["seeds"] + [a.seed]
+        if a.cap_usd is not None:
+            pcfg["budget_usd"] = a.cap_usd
+        write_json(os.path.join(prev_dir, "config.json"), pcfg)
+        open(os.path.join(RESULTS, ".last"), "w").write(prev)
+        print("run", prev, "continues with seed", a.seed, "(same run folder; the summary covers all its seeds)")
+        ctx = Ctx(prev_dir, pcfg)
+        ctx.state.pop("stopped", None)
+        ctx.save()
+        return execute(ctx)
+    run_dir = os.path.join(RESULTS, cfg["run_id"])
+    os.makedirs(run_dir)
+    write_json(os.path.join(run_dir, "config.json"), cfg)
+    open(os.path.join(RESULTS, ".last"), "w").write(cfg["run_id"])
+    open(last_file, "w").write(cfg["run_id"])
+    print("run", cfg["run_id"], "model", cfg["model"], "window", cfg["window"], "arms", cfg["arms"], "seeds", cfg["seeds"], "(auto-memory OFF in every arm)")
+    return execute(Ctx(run_dir, cfg))
+
+
+def seed_pilot_check(ctx, seed):
+    """pilot_check on the rows and sessions of one finished seed. Returns [(line, ok)]."""
+    import work as workmod
+    rows = [r for r in workmod.dedupe_rows(read_jsonl(os.path.join(ctx.dir, "results.jsonl"))) if r.get("seed") == seed]
+    sess = [s for s in read_jsonl(os.path.join(ctx.dir, "sessions.jsonl")) if s.get("seed") == seed]
+    tmp = os.path.join(ctx.dir, "pilot-%d" % seed)
+    os.makedirs(tmp, exist_ok=True)
+    for name, items in (("results.jsonl", rows), ("sessions.jsonl", sess)):
+        with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(x) + "\n" for x in items))
+    return workmod.pilot_check(tmp, workmod.load_th())
+
+
+def execute_work(ctx):
+    """Run all units: every Af first (FR.2 isolation by ordering), then the others."""
+    cfg = ctx.cfg
+    units = work_unit_list(cfg)
+    ctx.state["status"] = "running"
+    ctx.save()
+    code = 0
+    try:
+        for phase in [p for p in ([u for u in units if u[1] == "Af"], [u for u in units if u[1] != "Af"]) if p]:
+            if phase[0][1] != "Af" and any(u[1] == "Af" for u in units):
+                left = [n for n, st in ctx.state["sessions"].items() if n.endswith("-Af") and st.get("status") not in ("done", "invalid")]
+                left += ["s%d-Af" % u[0] for u in units if u[1] == "Af" and ("s%d-Af" % u[0]) not in ctx.state["sessions"]]
+                if left or ctx.stop.is_set() or code:
+                    print("FR.10: the other arms do not start, because arm Af is not done (%s). Fix the cause, then run.sh resume %s" % (", ".join(sorted(set(left))) or "stopped", cfg["run_id"]), file=sys.stderr)
+                    code = code or 1
+                    break
+            with concurrent.futures.ThreadPoolExecutor(max_workers=cfg["jobs"]) as ex:
+                for f in [ex.submit(run_work_unit, ctx, s, arm) for s, arm in phase]:
+                    try:
+                        f.result()
+                    except Fatal as e:
+                        print("FATAL:", e, file=sys.stderr)
+                        code = 1
+                    except Exception as e:
+                        print("ERROR:", repr(e), file=sys.stderr)
+                        code = 1
+    except KeyboardInterrupt:
+        ctx.stop.set()
+        code = 3
+    sess = [s for n, s in ctx.state["sessions"].items() if not n.endswith("-x")]
+    if any(s["status"] == "paused" for s in sess) or (ctx.stop.is_set() and any(s["status"] in ("new", "running") for s in sess)):
+        ctx.state["status"], code = "paused", 3
+    elif any(s["status"] == "failed" for s in sess):
+        ctx.state["status"], code = "failed", code or 1
+    else:
+        ctx.state["status"] = "done"
+    ctx.state["ended"] = now_iso()
+    if cfg.get("single_seed") and ctx.state["status"] == "done" and not ctx.state.get("stopped"):
+        seed = cfg["seeds"][-1]
+        res = seed_pilot_check(ctx, seed)
+        for line, ok in res:
+            print("%s  %s" % ("PASS" if ok else "FAIL", line))
+        ctx.state.setdefault("pilot_check", {})[str(seed)] = all(ok for _l, ok in res)
+        if not all(ok for _l, ok in res):
+            ctx.state["stopped"] = "pilot-check failed for seed %d" % seed
+            code = code or 1
+    ctx.save()
+    print("run %s: %s, spent $%.4f (hook calls of B are not counted), sessions not finished: %s" % (cfg["run_id"], ctx.state["status"], ctx.state["spent"], [n for n, s in ctx.state["sessions"].items() if s["status"] != "done"] or "none"))
+    if code == 3:
+        print("paused. Continue with: run.sh resume %s [--budget-usd X]" % cfg["run_id"])
+    return code
+
+
 # ------------------------------------------------------------------ commands
 def seed_list(kind, n, path=None):
     f = path or os.path.join(HERE, KINDS[kind]["seed_file"])
@@ -1708,6 +2316,10 @@ def parse_common(ap):
     ap.add_argument("--turn-timeout-s", type=int, default=None)
     ap.add_argument("--jobs", type=int, default=None, help="sessions in parallel (default 2)")
     ap.add_argument("--budget-usd", type=float, default=None, help="pause cleanly when the total reaches this value")
+    ap.add_argument("--cap-usd", type=float, default=None, help="work-* kinds (FR.10): the cost cap of the run (same as --budget-usd; the preset has a default)")
+    ap.add_argument("--seed", type=int, default=None, help="work-* kinds (FR.10): run ONE seed. It stops at the first safety refusal and runs pilot-check on the finished seed. "
+                    "A later --seed S2 continues the latest run of the same kind (results/.last-<kind>) when that run has no S2 yet and its pilot-check passed")
+    ap.add_argument("--new-run", action="store_true", help="work-* kinds with --seed: start a new run folder instead of continuing the latest one")
 
 
 # Arm O size model. Arm O never compacts, so its whole context must fit in its own window.
@@ -1914,6 +2526,8 @@ def unit_phases(cfg, units):
 
 def execute(ctx):
     cfg = ctx.cfg
+    if cfg.get("kind") in WORK_KINDS:
+        return execute_work(ctx)
     snap0 = sha256_file(os.path.join(HOME, ".claude", "settings.json"))
     units = work_units(cfg)
     code = 0
@@ -1984,6 +2598,8 @@ def cmd_estimate(a):
 
 
 def cmd_run(a):
+    if a.kind in WORK_KINDS:
+        return cmd_run_work(a)
     cfg = build_cfg(a.kind, a)
     if a.dry_run:
         units = work_units(cfg)
@@ -2162,8 +2778,9 @@ def cmd_cleanup(a):
             if stt.get("status") in ("paused", "running", "failed") and cfg.get("work_base") == base:
                 protected.append(PREFIX + cfg["run_id"] + "-")
                 protected.append(TOOLS_PREFIX + cfg["run_id"] + "-")
+                protected.append(AUDIT_PREFIX + cfg["run_id"] + "-")
     todo = []
-    for p in sorted(glob.glob(work_prefix + "*") + glob.glob(os.path.join(base, TOOLS_PREFIX) + "*")):
+    for p in sorted(glob.glob(work_prefix + "*") + glob.glob(os.path.join(base, TOOLS_PREFIX) + "*") + glob.glob(os.path.join(base, AUDIT_PREFIX) + "*")):
         if os.path.isdir(p) and not os.path.islink(p) and not any(os.path.basename(p).startswith(x) for x in protected):
             todo.append(p)
     try:

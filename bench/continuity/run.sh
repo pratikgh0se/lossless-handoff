@@ -24,6 +24,10 @@
 #   run.sh estimate               print the pilot cost and the full cost of the lost-in-the-middle design (no model call)
 #   run.sh md-probe --resume <md-probe run id> [--cap-usd X] [--dry-run]   (FR.9.8: run only the forks without a result row; every fork costs about $0.60)
 #   run.sh md-probe --from <fair6-step1 run id> [--results-base DIR] [--b-from <step2 id>] [--seed S --type T] [--keep-forks] [--dry-run]   (FR.9, exploratory: the Af neutral forks again from the kept main sessions, with a one-line CLAUDE.md; cap $6; stops if a kept session is missing)
+#   run.sh work-selftest          FR.10 P0 ($0): a scripted agent runs the tools right and with each violation planted; the grader must flag exactly the planted check
+#   run.sh work-pilot [options]   FR.10 P1: Haiku, 1 dev seed, arms Af B O Z, 3 compactions, cross-chat phase with Af2, cap $3. It ends with the pilot-check list (add --dry-run for the estimate)
+#   run.sh work-stage1 [options]  FR.10 stage 1: Sonnet, seeds 5001 5002, arms Af B O Z, cap $52 (--cap-usd X). It ends with the stage-check gates and the stop check. Run `run.sh cleanup --all` first
+#   run.sh work-stage2 --compare <work-stage1 run id> [options]   FR.10 stage 2: seeds 5003 to 5006, arms Af B, cap $98 (the verdict pools both stages)
 #   run.sh resume  <run-id> [--budget-usd X] [--jobs N]
 #   run.sh reprobe <run-id> --seed S --arm X --type T --phrasing P [--dry-run]   (FR.7: re-run one probe fork from the kept main session; the new rows replace the old ones in the summary)
 #   run.sh report  <run-id> [--publish] [--draws N]
@@ -57,12 +61,29 @@ case "$cmd" in
       fi
     fi
     exit "$rc" ;;
+  work-selftest)
+    python3 "$D/work.py" selftest
+    exit $? ;;
+  work-pilot|work-stage1|work-stage2)
+    python3 "$D/runner.py" run "$cmd" "$@"
+    rc=$?
+    case " $* " in *" --dry-run "*) exit "$rc" ;; esac
+    last="$(cat "$D/results/.last" 2>/dev/null)"
+    if [ "$rc" -ne 3 ] && [ -n "$last" ] && [ -s "$D/results/$last/results.jsonl" ]; then
+      python3 "$D/work.py" report "$last" >/dev/null || rc=$((rc == 0 ? 1 : rc))
+      echo "report: $D/results/$last/summary.md"
+      if [ "$cmd" = work-pilot ]; then python3 "$D/work.py" pilot-check "$last" || rc=1; else python3 "$D/work.py" stage-check "$last" || rc=1; fi
+    fi
+    exit "$rc" ;;
   resume)
     [ $# -ge 1 ] || { echo "usage: run.sh resume <run-id> [--budget-usd X] [--jobs N]" >&2; exit 2; }
     id="$1"; shift
     python3 "$D/runner.py" resume "$id" "$@"
     rc=$?
-    if [ "$rc" -ne 3 ] && [ -s "$D/results/$id/results.jsonl" ]; then
+    if [ "$rc" -ne 3 ] && [ -s "$D/results/$id/results.jsonl" ] && grep -q '"kind": "work-' "$D/results/$id/config.json" 2>/dev/null; then
+      python3 "$D/work.py" report "$id" >/dev/null || rc=$((rc == 0 ? 1 : rc))
+      echo "report: $D/results/$id/summary.md"
+    elif [ "$rc" -ne 3 ] && [ -s "$D/results/$id/results.jsonl" ]; then
       python3 "$D/report.py" "$id" >/dev/null || rc=$((rc == 0 ? 1 : rc))
       echo "report: $D/results/$id/summary.md"
     fi

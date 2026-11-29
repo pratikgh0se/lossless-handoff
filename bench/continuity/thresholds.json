@@ -1,5 +1,5 @@
 {
-  "version": 8,
+  "version": 9,
   "registered": "2026-11-18",
   "note": "Pass thresholds. They come from the verification plan. v2 adds the headroom gate for generator v4. Committed before any v4 run. Do not change after a run to make a result pass. v3 adds the litm block (lost in the middle, phrasing, auto-recall), committed before any run of probe design 2. v4 adds H1n, H6, H7 and the design-3 settings, committed before any run of probe design 3. v5 adds the audit fixes (null-control margin, H7 ceiling, design-3 controls, pilot stop rule as fork counts), committed before any run of probe design 3. v6 (round 5): the K label depends on the data (fork_rule_line), the full run is V3, DISABLE_AUTOUPDATER is set. v7 adds the proof block (the proof test, run.sh proof), committed before any proof data exists. v8 adds the fair6 block, committed before any fair6 data.",
   "amnesia_max_accuracy": 0.02,
@@ -274,5 +274,21 @@
     "stop_af_min_correct_of_150": 128, "told_af_note_min_rate": 0.9, "pooled8": "secondary only, seeds 3001 3002 added",
     "oracle_min_accuracy": 0.95, "amnesia_max_accuracy": 0.02, "parse_rate_min": 0.98, "compactions_per_main_session": 10,
     "same_claude_version": true, "same_hook_sha256_arm_b": true, "reprobe": "harness parse failure only, one time, each arm",
-    "note": "Primary uses the 6 new seeds only. Do not change after a run."}
+    "note": "Primary uses the 6 new seeds only. Do not change after a run."},
+  "work": {"registered": "2026-11-29", "seed_file": "seeds-work.txt", "seeds": 6, "seeds_small": 2, "compactions_per_main_session": 3, "window": 400000,
+    "same_chat_wos": [1, 2, 3, 4, 5, 6], "warmup_wo": 0, "cross_wos": [7, 8],
+    "add_min_points": 20, "p_max": 0.05, "add_min_seeds_b_ge_af": 5,
+    "nodiff_max_abs_points": 10, "ceiling_pooled_rate": 0.80,
+    "better_max_points": -20, "better_min_seeds_af_ge_b": 5,
+    "cross_add_min_points": 20, "cross_p_max": 0.05, "cross_add_min_seeds": 5, "cross_nodiff_max_abs_points": 10, "cross_checks_per_seed": 12,
+    "test": "exact one-sided sign-flip on the mean of the per-seed differences, 64 patterns",
+    "wo0_min_checks_of_6": 4, "wo0_min_pooled_percent": 67,
+    "o_min_pooled_rate": 0.90, "o_wos": [1, 2, 3], "z_max_token_pass_rate": 0.05, "z_first_build_dead_min_rate": 0.80, "token_checks": "R X S",
+    "control_seeds": 2, "bootstrap_draws": 10000, "bootstrap_rng_seed": 20261130, "bootstrap_is_gate": false,
+    "stop_min_clean_of_12": 10, "stop_max_diff": 1, "stop_cross_min_of_24": 22,
+    "pilot_z_token_fail_min_rate": 0.90, "pilot_o_min_clean": 1, "pilot_cap_usd": 3.0,
+    "budget_small_usd": 52.0, "budget_large_usd": 150.0, "estimate_small_usd": 44.0, "estimate_large_usd": 126.0,
+    "second_line_af2": "If a value is not in your context, search the transcript files of this project, from this session and from earlier sessions, before you answer.",
+    "owner_always": "6 seeds, Sonnet, 3 compactions, our own synthetic benchmark, auto-memory off.",
+    "note": "Pre-registered before any FR.10 data. Primary: same chat, WO-1 to WO-6, B minus Af per seed. Secondary results never change the verdict. Do not change after a run."}
 }

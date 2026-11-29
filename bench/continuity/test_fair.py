@@ -821,7 +821,7 @@ class Fair6Presets(unittest.TestCase):
         spec = open(os.path.join(HERE, "SPEC.md"), encoding="utf-8").read()
         block = spec.split("## FR.8 ")[1].split("```json\n")[1].split("\n```")[0]
         self.assertEqual(json.loads("{" + block + "}")["fair6"], TH["fair6"])
-        self.assertEqual(TH["version"], 8)
+        self.assertEqual(TH["version"], 9)      # v9 adds the FR.10 work block (the fair6 block does not change)
         self.assertIn("v8 adds the fair6 block, committed before any fair6 data", TH["note"])
         self.assertEqual((TH["fair"]["min_seeds_b_ge_af"], TH["fair"]["seeds"], TH["fair"]["registered"]), (2, 2, "2026-11-26"))      # the fair block does not change
 

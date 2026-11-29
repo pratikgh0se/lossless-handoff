@@ -878,7 +878,8 @@ class RecallCommandAllowed(unittest.TestCase):
 
     def test_prepare_passes_the_arm_and_the_selfcheck_runs_the_printed_command_in_a_fork(self):
         import inspect
-        self.assertIn("deny_rules(work_base(self.ctx.cfg[\"work_base\"]), self.arm,", inspect.getsource(runner.Session.prepare))
+        self.assertIn("self.deny_list()", inspect.getsource(runner.Session.prepare))      # FR.10: prepare asks deny_list(), which holds the same call
+        self.assertIn("deny_rules(work_base(self.ctx.cfg[\"work_base\"]), self.arm,", inspect.getsource(runner.Session.deny_list))
         src = inspect.getsource(runner.selfcheck_core)
         self.assertIn("ss.hooks_dir()", src)
         self.assertIn('fork_of=sid', src)
