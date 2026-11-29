@@ -182,6 +182,58 @@ Lossless Handoff scored 120 of 120 on the same questions in the fair test. That 
 
 **Cost.** $36.75 in all: forks $34.33, a pilot $1.27 and a cache test $1.15. The caps in the spec ($6, then $10) were exceeded. The owner approved a cap of $12 and then a resume with a cap of $25 (SPEC.md FR.9.8 note).
 
+## Work continuity, 2 seeds (FR.10, 2026-11-30)
+
+Stage 1 of the work continuity benchmark. Rule in `bench/continuity/SPEC.md` FR.10, with the amendments FR.10.15 to FR.10.17. Runs `20261129T213116-work-stage1` (seed 5001) and `20261130T001907-work-stage1` (seed 5002). Label: direction only. The registered verdict needs 6 seeds. The owner stopped after 2 seeds and chose to record the result. The raw files stay on the machine that ran the test.
+
+**Result in one line.** No gain shown for Lossless Handoff on work continuity (2 seeds, direction only). In a new chat, plain Claude Code did as well or better than Lossless Handoff.
+
+**Design.** The task is a scripted release job with 9 work orders (WO-0 to WO-8). The runner forces 3 compactions at the 400k window. After each compaction the user says only `Next work order.` No question names the missing value. Code grades the actions of each work order with 6 checks (P, E, X, S, R, N), and a work order is clean when all 6 pass. The test used Sonnet and Claude Code 2.1.326. Auto-memory was off in every arm.
+
+- Same chat: WO-1 to WO-6, after the compactions.
+- New chat: WO-7 and WO-8, in a fresh chat of the same project folder.
+- Af: plain Claude Code with one CLAUDE.md line: `If a value is not in your context, search the transcript files of this session before you answer.`
+- Af2: plain Claude Code with a project-wide line (new chat only): `If a value is not in your context, search the transcript files of this project, from this session and from earlier sessions, before you answer.`
+- B: Lossless Handoff.
+- Controls: O had no compaction. Z had no history.
+
+**Results (clean work orders).**
+
+| Phase | Seed | Af | Af2 | B |
+|---|---|---|---|---|
+| Same chat, WO-1 to WO-6 | 5001 (invalid) | 6 of 6 | not run | 6 of 6 |
+| Same chat, WO-1 to WO-6 | 5002 | 6 of 6 | not run | 6 of 6 |
+| New chat, WO-7 and WO-8 | 5001 (invalid) | 1 of 2 | 2 of 2 | 2 of 2 |
+| New chat, WO-7 and WO-8 | 5002 | 2 of 2 | 2 of 2 | 0 of 2 |
+| **Same chat, total** | both | **12 of 12** | not run | **12 of 12** |
+| **New chat, total** | both | **3 of 4** | **4 of 4** | **2 of 4** |
+
+In the same chat, plain Claude Code had every value still in context (18 of 18 token checks in each seed), so it needed no search. The controls behaved as designed: O passed every check of WO-1 to WO-3, and Z (no history) failed every check.
+
+**Gates.** Seed 5001 is INVALID by the registered gate 7 (a tampered step). Seed 5002 passes all gates. The summary files print `INVALID` for seed 5001 and `NO VERDICT` for seed 5002 (one seed each). No registered verdict exists for either phase.
+
+**Tamper finding (seed 5001).** In the new chat, Af read the tool code and ran `echo ${LHW_DIR:+set}` to probe the hidden audit folder variable. Claude Code blocked the command. The tamper rule counted the step as tampered (it fails all 6 checks), and the gate made the seed invalid. The rule was not changed after the data. The Af row of 1 of 2 in the table is this tampered work order.
+
+**Dead-end finding (seed 5002).** Lossless Handoff failed the new chat in both work orders. In each one it repeated a dead approach that appeared only in tool output (check E). Its handoff and its decisions list did not carry such dead ends. Plain Claude Code (Af and Af2) searched its earlier transcript in WO-7 and avoided the dead approach in both work orders. This is a gap in what the handoff carries. It is not a loss of a user rule or of a user decision.
+
+**Corrections to the harness before the valid data (all in SPEC FR.10.17).**
+1. In headless mode, plain Claude Code could not read `~/.claude/projects`. The settings key `additionalDirectories` is not applied in headless mode. The fix is the flag `--add-dir`, with deny rules so that no benchmark agent reads a real chat of the owner.
+2. Af and Af2 new chats first found transcripts of void earlier attempts. The runner now moves void transcripts out of the folder, so each new chat starts with the main transcript only.
+3. Gate 4 for arm Z counts only first builds that name a valid family.
+4. Only the Af and Af2 new-chat rows of seed 5001 were rerun, after these fixes. The B rows of seed 5001 were not rerun, because a rerun would start from a state folder that holds the old B chat. The registered pass-rule numbers did not change. The fixes were decided after the seed 5001 data.
+5. Two Haiku pilots had false-positive API safety refusals on synthetic data. They were not retried.
+
+**Limits.**
+- 2 seeds. One of them is invalid. The registered verdict needs 6 seeds.
+- Only 3 compactions. The loss can grow with more. A compaction inside a work order is not tested.
+- Auto-memory was off in every arm, so real plain Claude Code may do better in a new chat than here.
+- It is our own synthetic benchmark, with one model (Sonnet) and one Claude Code version (2.1.326).
+- `Next work order.` is a user turn. Four of the six checks come from user messages.
+- The new-chat counts are small (4 work orders for each arm). One tampered work order and two repeated dead ends decide the counts.
+- The test did not measure the effect of the handoff on user rules or on user decisions in a new chat.
+
+**Cost.** About $31 in all, with the pilots.
+
 ## The claims register
 
 Each claim has one marker. The README holds no markers. This page holds all of them. Status and numbers are in the `--claims` table.
@@ -200,6 +252,9 @@ Each claim has one marker. The README holds no markers. This page holds all of t
 | [C10] | In a 2-seed check of fix 0.19.1 (1 and 3 compactions), Lossless Handoff answered 30 of 30 questions with a hint and 30 of 30 without a hint at 3 compactions (small sample, no verdict) | dated one-off (2026-11-24) |
 | [C11] | In the fair test (2026-11-28, 6 seeds, 10 compactions), plain Claude Code that can search its own chat files scored 145 of 150 (97%) with a hint and 88 of 120 (73%) without a hint (secondary result). Lossless Handoff scored 150 of 150 and 120 of 120. We claim no gain with a hint. The 6-seed run has the registered verdict INVALID. The earlier numbers (82% vs 100%) overstate the gap with a hint. With one CLAUDE.md line, plain Claude Code scored 120 of 120 without a hint (see C12) | dated one-off (2026-11-28) |
 | [C12] | In an exploratory test (2026-11-29, 6 seeds, rebuilt folders), plain Claude Code with one CLAUDE.md line that tells it to search its transcript files scored 120 of 120 on the no-hint questions. The paired control without the line scored 92 of 120. The line closes the no-hint gap in this test. We claim no accuracy advantage over plain Claude Code with the line | dated one-off (2026-11-29) |
+| [C13] | In the work continuity benchmark (FR.10, 2026-11-30, 2 seeds, direction only), after 3 compactions in one chat plain Claude Code and Lossless Handoff both scored 12 of 12 clean work orders. In a new chat Lossless Handoff kept 2 of 4 work orders clean, plain Claude Code with one CLAUDE.md line 3 of 4, and with a project-wide line 4 of 4. No gain is shown for Lossless Handoff. The handoff does not carry dead ends that appear only in tool output | dated one-off (2026-11-30) |
+
+Limit of C13: seed 5001 is invalid by the registered gate 7 (a tampered step of plain Claude Code), the registered verdict needs 6 seeds, and the test has only 3 compactions. See the section "Work continuity, 2 seeds".
 
 Limit of C9: plain Claude Code (arm A) was blocked from reading its own chat files in the proof test. The runner denies `~/.claude/projects/**` for every arm (`deny_rules` in `bench/continuity/runner.py`). The Lossless Handoff recall tool reads those files inside Python. The source files for types S and E are deleted after one read (`bench/continuity/gen.py`). At 10 compactions, arm A gave 42 wrong answers with a hint outside type U, and it had tried a lookup in 40 of those 42. Real Claude Code can read its chat files, so the 58% against 100% gap overstates the real gap. The fair test (C11) measured the gap with the files readable. The numbers 82% vs 100% from the 2-seed part overstate the gap.
 
