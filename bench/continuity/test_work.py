@@ -603,12 +603,17 @@ class OwnTranscripts(unittest.TestCase):
             af = self.session(tmp, "Af")
             own = af.own_transcripts()
             s = json.load(open(os.path.join(af.proj, ".claude", "settings.json")))["permissions"]
-            self.assertEqual(s["additionalDirectories"], [own])
-            self.assertEqual(sorted(s["allow"]), sorted("%s(//%s/**)" % (t, own.lstrip("/")) for t in ("Read", "Grep", "Glob")))
+            par = runner.PROJECTS
+            self.assertEqual(s["additionalDirectories"], [par])      # the parent, so that the agent can list it and find its own folder
+            self.assertEqual(sorted(s["allow"]), sorted("%s(//%s/**)" % (t, par.lstrip("/")) for t in ("Read", "Grep", "Glob")))
+            self.assertEqual(af.cli_extra(), ["--add-dir", par])      # the settings key alone was not applied in headless mode (seed 5001 rerun)
             self.assertEqual(s["deny"], af.deny_list())            # every deny rule stays
             self.assertTrue(any("-state" in r for r in s["deny"]) and any("lhaudit" in r for r in s["deny"]))
+            for t in ("Read", "Grep", "Glob"):                       # the real chats of the owner stay out
+                self.assertIn("%s(//%s/-Users-*/**)" % (t, par.lstrip("/")), s["deny"])
+            self.assertIn("Bash(*projects/-Users-*)", s["deny"])
             self.assertNotIn(own, " ".join(s["deny"]))
-            self.assertTrue(own.startswith(os.path.join(runner.PROJECTS, "")) and own != runner.PROJECTS)
+            self.assertTrue(own.startswith(os.path.join(par, "")) and own != par and not os.path.basename(own).startswith("-Users-"))
 
     def test_b_gets_nothing_extra(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -617,7 +622,7 @@ class OwnTranscripts(unittest.TestCase):
             self.assertNotIn("allow", s)
             self.assertNotIn("additionalDirectories", s)
             self.assertEqual(b.extra_permissions(), {})
-
+            self.assertEqual(b.cli_extra(), [])
     def test_stale_folder_gets_the_grant(self):
         with tempfile.TemporaryDirectory() as tmp:
             af = self.session(tmp, "Af")
