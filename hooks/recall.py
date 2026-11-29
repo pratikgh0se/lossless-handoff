@@ -9,6 +9,7 @@ import argparse
 import array
 import datetime
 import fcntl
+import filecmp
 import glob
 import hashlib
 import json
@@ -20,8 +21,10 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HOME = os.path.expanduser("~")
@@ -127,6 +130,65 @@ def project_root(cwd):
 def inside(path, root_real):
     p = os.path.realpath(path)
     return p == root_real or p.startswith(root_real.rstrip(os.sep) + os.sep)
+
+
+# ---------------------------------------------------------------- scratch sessions (F93)
+
+SCRATCH_NAME_RE = re.compile(r"^(lhbench|lhoo)-[0-9]{8}T[0-9]{6}-|^handoff-canary-")
+
+
+def scratch_roots():
+    """F93.a: HANDOFF_SCRATCH_ROOTS (colon-separated) when set and not empty, else the temp folders. Realpath, no duplicates."""
+    env = os.environ.get("HANDOFF_SCRATCH_ROOTS") or ""
+    if env.strip():
+        raw = [x for x in env.split(":") if x.strip()]
+    else:
+        raw = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders", os.environ.get("TMPDIR") or "",
+               tempfile.gettempdir()]
+    out = []
+    for r in raw:
+        if not r.strip():
+            continue
+        rp = os.path.realpath(os.path.expanduser(r))
+        if rp not in out:
+            out.append(rp)
+    return out
+
+
+def under_roots(path, roots):
+    p = os.path.realpath(path)
+    return any(p == r or p.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
+
+
+def scratch_cwd(cwd, roots=None):
+    """F93.a: R1 (under a scratch root) or R2 (benchmark or canary folder name). Ignores the state folder and the opt-in."""
+    if not isinstance(cwd, str) or not cwd.strip():
+        return False
+    if under_roots(cwd, scratch_roots() if roots is None else roots):
+        return True
+    return bool(SCRATCH_NAME_RE.match(os.path.basename(cwd.rstrip("/"))))
+
+
+def state_isolated():
+    """F93.a: the state folder is under a scratch root."""
+    return under_roots(STATE_DIR, scratch_roots())
+
+
+def scratch_active():
+    """False when the opt-in is set or the state folder is isolated: no session is skipped then."""
+    return os.environ.get("HANDOFF_INDEX_SCRATCH") != "1" and not state_isolated()
+
+
+def is_scratch(cwd, root=None):
+    """F93.a: True when the session is skipped. The one function of all callers in F93.b. The cwd is tested first;
+    the project root of the cwd (git, 5 s) only when the cwd itself is not scratch."""
+    if not scratch_active() or not isinstance(cwd, str) or not cwd.strip():
+        return False
+    if scratch_cwd(cwd):
+        return True
+    if root is None:
+        root = project_root(cwd)
+    return root != cwd and scratch_cwd(root)
 
 
 def secret_spans(text, kv=True):
@@ -911,6 +973,8 @@ def fmt_hit(h):
 def tag_nodes(shown, root):
     """F54.c: ` [node <id>]` / ` [node live]` on each hit. Syncs only the transcripts that have hits. Never raises."""
     try:
+        if is_scratch(root, root):  # F93.b(4)
+            return
         ldir = ledger_dir_for(root)
         for p in {h["path"] for h in shown}:
             try:
@@ -1449,6 +1513,8 @@ def discover_projects():
         top = git_toplevel(cwd)
         if not top:
             continue
+        if is_scratch(cwd, top):  # F93.b(3)
+            continue
         found[top] = max(found.get(top, 0), mt)
     return sorted(found.items(), key=lambda kv: kv[1], reverse=True)
 
@@ -1502,6 +1568,8 @@ def cmd_session_end():
         d = json.loads(raw) if raw.strip() else None
         cwd = d.get("cwd") if isinstance(d, dict) else None
         if not isinstance(cwd, str) or not cwd.strip() or not os.path.isdir(cwd):
+            return 0
+        if is_scratch(cwd):  # F93.b(2): no folder, no log, no process
             return 0
         rdir = os.path.join(STATE_DIR, "recall")
         os.makedirs(rdir, mode=0o700, exist_ok=True)
@@ -1675,6 +1743,10 @@ def sync_transcript(ldir, tpath, wait=10.0):
     rpath = os.path.realpath(tpath)
     if not os.path.isfile(rpath):
         return 0
+    if scratch_active():  # F93.b: a transcript of a skipped session makes no state
+        c = first_cwd(rpath)
+        if c and is_scratch(c):
+            return 0
     lf = open_nodes_lock(ldir, wait)
     if lf is None:
         return 0
@@ -1750,6 +1822,8 @@ def project_transcripts(root):
 
 def sync_project(root):
     """Sync every transcript of the project (main chats and subagents). -> nodes added."""
+    if is_scratch(root, root):  # F93.b(4)
+        return 0
     ldir = ledger_dir_for(root)
     added = 0
     for t in project_transcripts(root):
@@ -1899,6 +1973,231 @@ def cmd_describe(a, root):
            "prev: %s" % (n.get("prev") or "none"), "handoff: %s" % (n.get("handoff") or "none"),
            "open: python3 %s open %s:%d" % (_recall_cmd(), n["session"][:8], n["first_line"]), ""]
     out.append(redact(summary_of(n)) or "(no summary found in the transcript)")
+    return out
+
+
+# ---------------------------------------------------------------- scratch-check / clean-scratch (F93.c, F93.d)
+
+def cmd_scratch_check(a):
+    """F93.c: 3 lines, no file or folder is created."""
+    cwd = os.path.abspath(os.path.expanduser(a.target))
+    scratch = scratch_cwd(cwd)
+    if not scratch:
+        root = project_root(cwd)
+        scratch = root != cwd and scratch_cwd(root)
+    iso = state_isolated()
+    skipped = scratch and not iso and os.environ.get("HANDOFF_INDEX_SCRATCH") != "1"
+    yn = lambda b: "yes" if b else "no"
+    return ["scratch: " + yn(scratch), "isolated: " + yn(iso), "skipped: " + yn(skipped)]
+
+
+CLEAN_TMP_PREFIXES = ("-private-tmp-", "-private-var-folders-", "-tmp-", "-var-folders-")
+NODES_OWN = ("nodes.jsonl", "nodes.lock", "nodes.state.json")
+
+
+def _transcript_scratch(path, cache):
+    """True / False for the first cwd of the transcript (R1 or R2); None when there is no evidence."""
+    if path in cache:
+        return cache[path]
+    r = None
+    if os.path.isfile(path):
+        c = first_cwd(path)
+        r = scratch_cwd(c) if c else None
+    elif not (os.environ.get("HANDOFF_SCRATCH_ROOTS") or "").strip():
+        parts = path.split(os.sep)
+        if "projects" in parts:
+            i = len(parts) - 1 - parts[::-1].index("projects")
+            if i + 1 < len(parts) and parts[i + 1].startswith(CLEAN_TMP_PREFIXES):
+                r = True
+    cache[path] = r
+    return r
+
+
+def _verdict(paths, cache):
+    """-> 'none' | 'real' | 'mixed' | 'scratch'"""
+    ev = [_transcript_scratch(p, cache) for p in paths]
+    ev = [e for e in ev if e is not None]
+    if not ev:
+        return "none"
+    if all(ev):
+        return "scratch"
+    return "mixed" if any(ev) else "real"
+
+
+def _lock_busy(path):
+    """True when another process holds an flock on the file. A missing file is not busy. Never creates a file."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def _same_tree(a, b):
+    if os.path.isdir(a):
+        if not os.path.isdir(b):
+            return False
+        na, nb = sorted(os.listdir(a)), sorted(os.listdir(b))
+        return na == nb and all(_same_tree(os.path.join(a, x), os.path.join(b, x)) for x in na)
+    return os.path.isfile(b) and filecmp.cmp(a, b, shallow=False)
+
+
+def _move_path(src, dst):
+    """Rename; when that fails, copy, check that the copy is byte-equal, then remove the original. Never replaces dst."""
+    if os.path.lexists(dst):
+        raise OSError("target exists: " + dst)
+    try:
+        os.rename(src, dst)
+        return
+    except OSError:
+        pass
+    try:
+        if os.path.isdir(src):
+            shutil.copytree(src, dst, symlinks=True)
+        else:
+            shutil.copy2(src, dst)
+        if not _same_tree(src, dst):
+            raise OSError("copy is not byte-equal")
+    except BaseException:
+        if os.path.isdir(dst) and not os.path.islink(dst):
+            shutil.rmtree(dst, ignore_errors=True)
+        elif os.path.lexists(dst):
+            os.unlink(dst)
+        raise
+    if os.path.isdir(src) and not os.path.islink(src):
+        shutil.rmtree(src)
+    else:
+        os.unlink(src)
+
+
+def _free_suffix(dsts):
+    n = 0
+    while True:
+        suf = "" if n == 0 else ".%d" % n
+        if not any(os.path.lexists(d + suf) for d in dsts):
+            return suf
+        n += 1
+
+
+def _plan_clean():
+    """[(kind, name, srcs, reason)]: reason None means move. Order: projects/ in name order, then recall/ in key order."""
+    cache, plan = {}, []
+    pdir = os.path.join(STATE_DIR, "projects")
+    for name in sorted(os.listdir(pdir)) if os.path.isdir(pdir) else []:
+        d = os.path.join(pdir, name)
+        if not os.path.isdir(d) or os.path.islink(d):
+            continue
+        paths = []
+        try:
+            with open(os.path.join(d, NODES_STATE), encoding="utf-8") as f:
+                st = json.load(f)
+            paths = [k for k in st if isinstance(k, str)] if isinstance(st, dict) else []
+        except Exception:
+            pass
+        v = _verdict(paths, cache)
+        reason = None
+        if v == "none":
+            reason = "no cwd evidence"
+        elif v == "real":
+            reason = "real project"
+        elif v == "mixed":
+            reason = "mixed cwds"
+        else:
+            extra = [x for x in os.listdir(d) if x not in NODES_OWN and not re.fullmatch(r"nodes\.state\.json\.[0-9]+\.tmp", x)]
+            if extra:
+                reason = "holds files other than nodes.*"
+            elif _lock_busy(os.path.join(d, NODES_LOCK)):
+                reason = "busy"
+        plan.append(("projects", name, [d], reason))
+    rdir = os.path.join(STATE_DIR, "recall")
+    for fn in sorted(os.listdir(rdir)) if os.path.isdir(rdir) else []:
+        if not fn.endswith(".sqlite"):
+            continue
+        key = fn[:-len(".sqlite")]
+        base = os.path.join(rdir, key)
+        paths = []
+        try:
+            uri = "file:" + urllib.parse.quote(base + ".sqlite")
+            try:
+                db = sqlite3.connect(uri + "?mode=ro", uri=True, timeout=5)
+                rows = db.execute("SELECT path FROM files").fetchall()
+            except sqlite3.Error:
+                db = sqlite3.connect(uri + "?immutable=1", uri=True, timeout=5)
+                rows = db.execute("SELECT path FROM files").fetchall()
+            db.close()
+            paths = [r[0] for r in rows if isinstance(r[0], str) and r[0]]
+        except Exception:
+            pass
+        v = _verdict(paths, cache)
+        reason = None
+        if v == "none":
+            reason = "no cwd evidence"
+        elif v == "real":
+            reason = "real project"
+        elif v == "mixed":
+            reason = "mixed cwds"
+        elif _lock_busy(base + ".lock"):
+            reason = "busy"
+        srcs = [base + s for s in (".sqlite", ".lock", ".sqlite-wal", ".sqlite-shm") if os.path.lexists(base + s)]
+        plan.append(("recall", key, srcs, reason))
+    return plan
+
+
+def cmd_clean_scratch(a):
+    """F93.d. Moves scratch state to a target folder. Never deletes a file, never touches a kept item."""
+    if state_isolated():
+        return ["clean-scratch: state folder is under a scratch root; nothing done"]
+    plan = _plan_clean()
+    target = os.path.abspath(os.path.expanduser(a.to)) if a.to else os.path.join(
+        HOME, ".Trash", "lh-scratch-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d"))
+    dry = a.dry_run
+    pre = "would move" if dry else "move"
+    out, np_, nr, nk = [], 0, 0, 0
+    if not dry and any(p[3] is None for p in plan):
+        try:
+            for kind in sorted({p[0] for p in plan if p[3] is None}):
+                os.makedirs(os.path.join(target, kind), mode=0o700, exist_ok=True)
+        except OSError as e:
+            a.exit_code = 1
+            return ["clean-scratch: cannot create %s: %s" % (target, e)]
+    for kind, name, srcs, reason in plan:
+        if reason is not None:
+            nk += 1
+            out.append("kept %s/%s: %s" % (kind, name, reason))
+            continue
+        if not dry:
+            tdir = os.path.join(target, kind)
+            suf = _free_suffix([os.path.join(tdir, os.path.basename(s)) for s in srcs])
+            done = []
+            try:
+                for s in srcs:
+                    d = os.path.join(tdir, os.path.basename(s)) + suf
+                    _move_path(s, d)
+                    done.append((s, d))
+            except OSError as e:
+                for s, d in reversed(done):  # no item stays half moved
+                    try:
+                        _move_path(d, s)
+                    except OSError:
+                        pass
+                out.append("clean-scratch: cannot move %s: %s" % (srcs[len(done)] if len(done) < len(srcs) else name, e))
+                a.exit_code = 1
+                return out
+        out.append("%s %s/%s" % (pre, kind, name))
+        if kind == "projects":
+            np_ += 1
+        else:
+            nr += 1
+    out.append("clean-scratch: %d project folders and %d recall indexes %s to %s; %d kept"
+               % (np_, nr, "would move" if dry else "moved", target, nk))
     return out
 
 
@@ -2331,6 +2630,11 @@ def build_parser():
     p.add_argument("--closed", action="store_true")
     common(p)
     p = sub.add_parser("session-end")
+    p = sub.add_parser("scratch-check")  # F93.c
+    p.add_argument("target")
+    p = sub.add_parser("clean-scratch")  # F93.d
+    p.add_argument("--dry-run", dest="dry_run", action="store_true")
+    p.add_argument("--to", default=None)
     p = sub.add_parser("handoffs")
     common(p)
     return ap
@@ -2365,12 +2669,21 @@ def _main(argv):
         if a.cmd == "index" and a.all:
             emit(cmd_index_all(a))
             return 0
+        if a.cmd == "scratch-check":
+            emit(cmd_scratch_check(a))
+            return 0
+        if a.cmd == "clean-scratch":
+            emit(cmd_clean_scratch(a), 10 ** 9)
+            return getattr(a, "exit_code", 0)
         cwd = os.path.expanduser(a.cwd) if a.cwd else os.getcwd()
         if not a.cwd:  # F83.a: run from the folder that holds recall.py: the previous folder is the project
             here, old = os.path.realpath(os.path.dirname(os.path.abspath(__file__))), os.environ.get("OLDPWD") or ""
             if os.path.realpath(cwd) == here and old and os.path.isdir(old) and os.path.realpath(old) != here:
                 cwd = old
         root = project_root(cwd)
+        if a.cmd == "index" and is_scratch(cwd, root):  # F93.b(1): nothing is created
+            emit(["index skipped: scratch session (%s)" % cwd])
+            return 0
         home = home_project_root() if a.cmd in HOME_ONLY_CMDS else ""
         if home and os.path.realpath(root) != os.path.realpath(home):
             if a.cwd:  # F87.a: a chat reads only the project of its own session

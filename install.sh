@@ -2,7 +2,7 @@
 # Lossless Handoff installer (formerly claude-handoff): copies the hooks and merges them into ~/.claude/settings.json.
 set -euo pipefail
 
-VERSION="0.24.0"
+VERSION="0.25.0"
 usage() {
   cat <<EOF
 Lossless Handoff $VERSION (formerly claude-handoff)
@@ -1135,4 +1135,13 @@ if [ "$DRY" = 1 ]; then echo "Dry run only: nothing was changed."; else
   echo "Opt-in extras (not installed by default): --window N, --nightly, --semantic (add --save-defaults to keep them). Rerun with the flags you want."
   echo "Headless runs (claude -p, SDK) load these hooks too, except with --bare. To keep them under --setting-sources without user, run ./install.sh --managed-hooks."
   echo "Check: python3 ~/.claude/hooks/postcompact-inject.py --check --verbose"
+  # F93.d: a hint only. The dry run moves nothing, and nothing here runs the real clean-up.
+  SCR_LINE="$(python3 "$HOOKS_DIR/recall.py" clean-scratch --dry-run 2>/dev/null | tail -n 1 || true)"
+  SCR_NUMS="$(printf '%s\n' "$SCR_LINE" | sed -n 's/^clean-scratch: \([0-9][0-9]*\) project folders and \([0-9][0-9]*\) recall indexes would move.*/\1 \2/p')"
+  if [ -n "$SCR_NUMS" ]; then
+    SCR_A="${SCR_NUMS% *}"; SCR_B="${SCR_NUMS#* }"
+    if [ $((SCR_A + SCR_B)) -ge 1 ]; then
+      echo "scratch folders in the state: $SCR_A project folders, $SCR_B recall indexes. Run: python3 ~/.claude/hooks/recall.py clean-scratch --dry-run"
+    fi
+  fi
 fi

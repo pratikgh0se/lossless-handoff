@@ -78,7 +78,7 @@ HARD_MAX = 9900    # each part's total output (warning + header + content + cont
 INLINE_MAX = 9700  # content target per part
 NAMES_MAX = 150    # the section-name list in a continuation line is cut to this many chars
 MAX_PARTS = 3      # F37.6
-HOOK_VERSION = "1.26.0"
+HOOK_VERSION = "1.27.0"
 
 
 def hooks_home():
@@ -301,7 +301,10 @@ def sync_nodes(d):
         spec = importlib.util.spec_from_file_location("lh_recall", rp)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        ldir = mod.ledger_dir_for(mod.project_root(cwd))
+        root = mod.project_root(cwd)
+        if mod.is_scratch(cwd, root):  # F93.b(6): a skipped session makes no node state and no node line
+            return ""
+        ldir = mod.ledger_dir_for(root)
         mod.sync_transcript(ldir, tp, 3.0)
         rtp = os.path.realpath(tp)
         leaves = [n for n in mod.read_nodes(ldir) if os.path.realpath(n["transcript"]) == rtp]
