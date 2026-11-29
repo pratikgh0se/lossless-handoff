@@ -1709,3 +1709,124 @@ ACs (add to F92.j):
 - 329. The setup of AC 305, but `~/.claude/settings.json` has no `SessionStart` command that holds `--ledger`: the same result as AC 328. The same holds when `~/.claude/settings.json` is not valid JSON, and when it does not exist.
 
 Amended: the setup of ACs 305, 307 and 308 includes that settings file (with `--ledger` registered). Tests of earlier ACs that compare the injected handoff text with the stored file (for example AC 29 and AC 65) and that have no `--ledger` registered see the long recall line in the injected text in the place of the short stored line.
+
+## F93 Scratch sessions stay out of the live state, and the summary keeps "Exact next step" (2026-11-29)
+
+Why: a measurement of 2026-11-29 on the live data found 2 problems.
+- The benchmark, the canary, probes and end-to-end tests start `claude` with the live `HOME`. Their transcripts land in `~/.claude/projects/`. The nightly `recall.py index --all`, the SessionEnd hook and the nightly `--reconcile --prove` then made state for them in the live state folder: 252 of 276 folders in `projects/` and 328 of 372 indexes in `recall/`. No real project matched (19 real project keys checked).
+- The fresh summary (F38) has its own cap of 4,000 chars (F39.6). It cuts the tail. `## Exact next step` is the last heading. In the last 64 summaries, 14 were cut and 5 had lost `## Exact next step`; 11 of 18 cut summaries in the last 7 days kept only a part of it. The agent notes held the section in 64 of 64.
+
+The caps stay: file 14,000 (F39.6), summary 4,000. F93 changes which text is cut in the summary, and which sessions get state.
+
+**F93.a Scratch session.**
+- Roots: the scratch roots are the colon-separated paths in env `HANDOFF_SCRATCH_ROOTS` when it is set and not empty. Else they are `/tmp`, `/private/tmp`, `/var/folders`, `/private/var/folders`, the env `TMPDIR` and the Python temp folder. Paths are compared after `realpath`. A path is "under" a root when it equals the root or starts with the root and `/`. A path need not exist.
+- A cwd is a scratch cwd when it is under a scratch root (rule R1) OR the last part of its path (the folder name) matches `^(lhbench|lhoo)-[0-9]{8}T[0-9]{6}-` or `^handoff-canary-` (rule R2).
+- A state folder is isolated when it is under a scratch root. The state folder is env `HANDOFF_STATE_DIR` when set, else `$HOME/.local/state/claude-handoffs`.
+- A session is skipped when its cwd is a scratch cwd AND the state folder is not isolated AND env `HANDOFF_INDEX_SCRATCH` is not exactly `1`. The rule is tested on the cwd and on the project root of the cwd (F39.1). One of the 2 is enough.
+- Why the isolated exception: the benchmark and the canary write to their own temp state folder, and all tests use a temp `HOME`. Those runs behave as before.
+
+**F93.b No state for a skipped session.** For a skipped session no code writes to the state folder. In detail, no folder and no file is created in `projects/` or `recall/`, and no background process starts. Each caller prints or does as follows:
+1. `recall.py index --cwd <cwd>`: exit 0; prints exactly one line `index skipped: scratch session (<cwd>)`; creates nothing (no folder `recall/`, no lock file, no `.sqlite`).
+2. `recall.py session-end` (the SessionEnd hook): prints nothing, exits 0, starts no `index` process, creates nothing.
+3. `recall.py index --all`: `discover_projects` leaves out every project whose root or cwd is skipped. The count line `indexed <k> of <n> projects` counts only the others.
+4. `recall.py map`, `nodes --backfill`, `describe`, and the node tags on `search` hits: no `projects/<key>` folder is created. They exit 0. A search still finds words in the transcripts of a skipped session.
+5. The nightly nodes check (F54.e, `--reconcile --prove`): transcripts of a skipped session are not synced and not counted. The printed line `nodes: <b> boundaries, <n> leaves, <bad> bad` counts the others only.
+6. `postcompact-inject.py` at a compact SessionStart: `sync_nodes` does nothing for a skipped session. The output holds no `- summary node:` line. The rest of the output is as before.
+- All 6 use one function (`is_scratch`), so that the rule is the same everywhere.
+- Opt-in: with `HANDOFF_INDEX_SCRATCH=1` every caller works as in hooks 1.26.0.
+
+**F93.c Check command.** `recall.py scratch-check <cwd>` prints exactly 3 lines and exits 0:
+`scratch: yes` or `scratch: no`   (R1 or R2 only; it ignores the state folder and the opt-in)
+`isolated: yes` or `isolated: no` (F93.a)
+`skipped: yes` or `skipped: no`   (the F93.a verdict)
+It does not create any file or folder.
+
+**F93.d Clean-up command.** `recall.py clean-scratch [--dry-run] [--to DIR]`.
+- It looks at every folder in `<state>/projects/` and every index `<state>/recall/<key>.sqlite` (with its `.lock`, `.sqlite-wal`, `.sqlite-shm` files of the same key).
+- Evidence for a `projects/<key>` folder: the keys of `nodes.state.json` (transcript paths). Evidence for a `recall/<key>.sqlite`: the column `path` of its table `files`. For each transcript, the cwd is the first `cwd` field in the transcript file. When the file is gone, the Claude Code folder name in the path counts as a scratch cwd only when it starts with `-private-tmp-`, `-private-var-folders-`, `-tmp-` or `-var-folders-`, and only when `HANDOFF_SCRATCH_ROOTS` is not set.
+- An item is moved only when it has 1 or more evidence cwds AND every evidence cwd is scratch (R1 or R2, F93.a roots; the opt-in env is ignored). For a `projects/<key>` folder, it must also hold no file other than `nodes.jsonl`, `nodes.lock`, `nodes.state.json` and `nodes.state.json.<n>.tmp`, and its `nodes.lock` must not be held by another process.
+- Kept items and the reason: `real project` (no evidence cwd is scratch), `mixed cwds`, `no cwd evidence`, `holds files other than nodes.*`, `busy`.
+- If the state folder is isolated (F93.a), it prints `clean-scratch: state folder is under a scratch root; nothing done` and exits 0 with no change.
+- Target: `--to DIR`, else `$HOME/.Trash/lh-scratch-<YYYYMMDD>` (the UTC date of the run). Items go to `<target>/projects/<name>` and `<target>/recall/<file>`. A move is a rename, or a copy then a remove of the original only after the copy is byte-equal. An existing path in the target is never replaced: the new item gets the suffix `.1`, `.2`, and so on. The command never deletes a file. It never touches a kept item.
+- `--dry-run`: prints the same lines with `would move`, changes nothing, and does not create the target.
+- Output, one line per item, then one final line:
+  `move projects/<name>` or `would move projects/<name>`; `move recall/<key>` or `would move recall/<key>`;
+  `kept projects/<name>: <reason>`; `kept recall/<key>: <reason>`;
+  `clean-scratch: <a> project folders and <b> recall indexes moved to <target>; <c> kept` (dry-run: `would move to`).
+  Order: `projects/` items in name order, then `recall/` items in key order.
+- If the target cannot be created, or a move fails: it stops, prints `clean-scratch: cannot move <path>: <error>` and exits 1. Items already moved stay moved (no item is half moved).
+- Nothing runs this command by itself. `install.sh` prints, at its end, 1 line `scratch folders in the state: <a> project folders, <b> recall indexes. Run: python3 ~/.claude/hooks/recall.py clean-scratch --dry-run` when the dry run finds 1 or more items; it never moves.
+
+**F93.e Summary fit.** This replaces the tail cut `trunc(text, 4000)` of F39.6, and the tail cut in F38.5 (shorten the summary text), when the text has a heading `## Exact next step`.
+- Order of work in F38.4 stays: redact (F65) first, then fit.
+- `fit(text, limit)`:
+  1. The text is stripped. If its length is `limit` or less, it stays as it is.
+  2. Else, split it into sections. A section starts at a line that starts with `## ` and ends before the next such line. Text before the first such line is one more section with no heading. Each section is stripped. The sections are joined later with one blank line (`\n\n`).
+  3. If no section has the heading line `## Exact next step` (exactly, after strip), or `limit` is below 1,200: the old rule. The result is the first `limit - 3` chars of the stripped text, plus `...`.
+  4. K is the section `## Exact next step`. If K is longer than 1,000 chars, K becomes its first 997 chars plus `...`.
+  5. B = `limit` minus the length of K minus 2 for each blank-line join (number of sections minus 1, times 2).
+  6. The other sections keep their order. L is the largest integer, 60 or more, for which the sum of `min(length of section, L)` over the other sections is B or less. A section longer than L becomes its first `L - 3` chars (then stripped at the end) plus `...`, so its length is L or less. A section of L chars or less stays whole.
+  7. Result: all sections in the original order, K in its place, joined with `\n\n`. Its length is `limit` or less.
+- Use 1: `summary_handoff` calls `fit(redacted_text, 4000)`. The cut that already ends in `...` is the result of `fit`.
+- Use 2: in the F38.5 shortening, when `room` (F38.5) is 200 or more, the summary text becomes `fit(text, room)`. When `room` is below 200 the summary is removed, as before.
+- The prompt, the 3,500-char request, the model, the argv and the F38.4 heading are not changed.
+- The health row keeps its keys. `truncated` (F92.f) is true when the file cap shortened the summary, as before; it is not set by the own cap.
+
+**F93.f Docs.**
+- `README.md`: a short item "Scratch sessions" (what is skipped, `HANDOFF_SCRATCH_ROOTS`, `HANDOFF_INDEX_SCRATCH`, `scratch-check`, `clean-scratch --dry-run`); the item on the summary names the Exact next step rule; the version line names 0.25.0 and hooks 1.27.0.
+- `docs/hooks-in-detail.md`: F93.a to F93.e in short.
+- `docs/limitations.md`: the summary cap item says that `## Exact next step` is kept whole up to 1,000 chars and the other sections are shortened first.
+- `CHANGELOG.md`: an entry for 0.25.0.
+
+**F93.g Version.** VERSION `product=0.25.0`, `hooks=1.27.0`. Every `HOOK_VERSION` constant and `install.sh` match.
+
+**F93.h Acceptance (ACs 330-358).**
+
+Setup for A (temp `HOME` = `$H`; `$T` = a temp folder that holds `$H`; state folder `$H/.local/state/claude-handoffs` = `<state>`; `HANDOFF_SUMMARY=0`, `HANDOFF_LEDGER=0`; `RECALL_EMBED_URL=http://127.0.0.1:9` so that no embedding backend is reached; `HANDOFF_SCRATCH_ROOTS=$T/scr`). Transcripts are JSONL files at `$H/.claude/projects/<encoded cwd>/<sid>.jsonl`. Each has a few user and assistant entries with a `cwd` field (F35 shapes). Cwd folders are plain folders (no git) unless a test says so, so the root is the cwd. `<key>` is the key of the cwd (F93 findings: folder name cut to 40 chars with every char outside `A-Za-z0-9._-` changed to `_`, then `-`, then 8 hex chars of the sha1 of the cwd path). `S1` = `$T/scr/p1` (scratch by R1). `R1` = `$H/proj` (a real project: under `$H`, outside `$T/scr`). Each cwd has one transcript. "No state" means: no entry in `<state>/projects/` and none in `<state>/recall/` whose name starts with `<key>`.
+
+Skip:
+- 330. `recall.py index --cwd S1` exits 0, prints exactly `index skipped: scratch session (<S1 path>)`, and leaves no state for S1.
+- 331. `printf '{"cwd":"<S1>"}' | recall.py session-end` exits 0, prints nothing. After 3 seconds there is no state for S1 and `<state>/recall/index.log` does not exist or has the same size as before.
+- 332. The same as AC 330 with `HANDOFF_INDEX_SCRATCH=1`: `<state>/recall/<key>.sqlite` exists.
+- 333. R1 (real project, same env as AC 330): `recall.py index --cwd R1` creates `<state>/recall/<key>.sqlite`, and `recall.py search --cwd R1 <a word that is in its transcript>` finds the word. In the transcript of R1, put 1 `compact_boundary` entry (F54 shape): `recall.py map --cwd R1` creates `<state>/projects/<key>/nodes.jsonl` with 1 leaf.
+- 334. R2 by name. Cwds `$H/work/lhbench-20261118T203008-full-s1000-A` and `$H/work/handoff-canary-e2e1-00F2` are under `$H` (outside `$T/scr`): `index --cwd` for each prints the `index skipped` line and leaves no state. The cwds `$H/work/lhbench-notes`, `$H/work/proj` and `$H/work/canary-notes` are NOT skipped: `index --cwd` for each creates `recall/<key>.sqlite`.
+- 335. `recall.py index --all`. Two cwds are git repos made with `git init` that exist: `S1g` = `$T/scr/g1` and `R1g` = `$H/projg`. Each has one transcript. The output has a line for `R1g`, none for `S1g`, and ends with `indexed 1 of 1 projects`. `<state>/recall/` holds a `.sqlite` for `R1g` and nothing for `S1g`.
+- 336. In `S1` with a transcript that has 1 `compact_boundary`: `recall.py map --cwd S1`, `recall.py nodes --backfill --cwd S1` and `recall.py search --cwd S1 <word>` each exit 0 and leave no `<state>/projects/<key>` folder. The search finds the word.
+- 337. The nightly nodes check. Transcripts: one for `S1` and one for `R1`, each with 1 `compact_boundary` whose timestamp is inside the window. Run `precompact-handoff.py --reconcile --prove --days 30` with a stub state (as the F54.e ACs do). `<state>/projects/<key of R1>/nodes.jsonl` has 1 leaf. There is no `<state>/projects/<key of S1>`. The printed line is `nodes: 1 boundaries, 1 leaves, 0 bad`.
+- 338. `postcompact-inject.py` with a SessionStart event (`source` `compact`), `cwd` `S1`, and `transcript_path` of the S1 transcript (it has 1 boundary): the output holds no `- summary node:` line and there is no `<state>/projects/<key>` folder. The same event for `R1` holds a `- summary node:` line and creates `<state>/projects/<key of R1>/nodes.jsonl`.
+
+Isolated runs and the check command:
+- 339. `HANDOFF_STATE_DIR=$T/scr/state` (under a scratch root), cwd `S1`: `recall.py index --cwd S1` creates `$T/scr/state/recall/<key>.sqlite` (an isolated run is not skipped). The same holds for a cwd named `$T/scr/lhbench-20261118T203008-full-s1-A`.
+- 340. With `HANDOFF_SCRATCH_ROOTS` not set, `HOME` = `$H` under the temp folder: `recall.py index --cwd <a plain folder under $T>` creates `<state>/recall/<key>.sqlite` (the state is in a temp folder, so it is isolated). This keeps all earlier recall ACs valid.
+- 341. `recall.py scratch-check` prints exactly 3 lines in the F93.c form. With `HANDOFF_SCRATCH_ROOTS=$T/scr`, `HOME=$H`: for `$T/scr/p1`: `scratch: yes`, `isolated: no`, `skipped: yes`. For `$H/proj`: `scratch: no`, `isolated: no`, `skipped: no`. For `$H/work/lhoo-20261118T160603-18000232-A`: `scratch: yes`, `isolated: no`, `skipped: yes`. With `HANDOFF_STATE_DIR=$T/scr/state`: for `$T/scr/p1`: `scratch: yes`, `isolated: yes`, `skipped: no`. With `HANDOFF_INDEX_SCRATCH=1`: for `$T/scr/p1`: `scratch: yes`, `skipped: no`. No file or folder is created by any of these runs.
+- 342. Default roots (`HANDOFF_SCRATCH_ROOTS` not set): `scratch-check` prints `scratch: yes` for each of `/tmp/x`, `/private/tmp/claude-501/a/b`, `/var/folders/zz/T/foo`, `/private/var/folders/zz/T/foo` (the paths need not exist), and `scratch: no` for `/Users/someone/CodeBase/proj` and `/opt/tmp-like/proj`. Also: `scratch: yes` for a folder under the `TMPDIR` set for the run. The first 3 lines are in the F93.c form.
+
+Clean-up. Fixture state (with `HANDOFF_SCRATCH_ROOTS=$T/scr`, state not isolated): in `<state>/projects/`:
+- `s-a`, `s-b`, `s-c`: scratch. Each holds `nodes.jsonl`, `nodes.lock`, `nodes.state.json`; the state keys point to transcripts whose cwd is under `$T/scr` (2 of them), or named `lhbench-20261118T203008-full-s1-A` under `$H/work` (1 of them).
+- `real-a`: the same files; the transcript cwd is `$H/proj`.
+- `s-d`: scratch cwd, but it also holds `decisions.md`.
+- `s-e`: scratch cwd in one transcript and `$H/proj` in another (mixed).
+- `s-f`: holds only `nodes.jsonl`, no `nodes.state.json`.
+In `<state>/recall/`: `i-a.sqlite` + `i-a.lock` and `i-b.sqlite` + `i-b.lock` (tables as `open_db` makes them; the `files.path` rows point to scratch transcripts), `i-real.sqlite` + `i-real.lock` (rows point to the `$H/proj` transcript). Every transcript file exists.
+- 343. `clean-scratch --dry-run`: exits 0. It prints `would move projects/s-a`, `would move projects/s-b`, `would move projects/s-c`, `would move recall/i-a`, `would move recall/i-b`, `kept projects/real-a: real project`, `kept projects/s-d: holds files other than nodes.*`, `kept projects/s-e: mixed cwds`, `kept projects/s-f: no cwd evidence`, `kept recall/i-real: real project`, and the last line `clean-scratch: 3 project folders and 2 recall indexes would move to <HOME>/.Trash/lh-scratch-<8 digits>; 5 kept`. The file tree under `$H` is unchanged (same paths, sizes and bytes). `$H/.Trash` does not exist.
+- 344. `clean-scratch` (no flags) after the setup of AC 343: exit 0. The 3 project folders and the 2 index pairs are not in `<state>`. They are under `$H/.Trash/lh-scratch-<8 digits>/projects/<name>/` and `.../recall/i-a.sqlite`, `.../recall/i-a.lock`. Their bytes are equal to the bytes before. All kept items are in place with the same bytes. The number of files under `$H` is the same as before (nothing is deleted).
+- 345. A second `clean-scratch` run: exit 0, no `move` line, the last line says `0 project folders and 0 recall indexes moved`, and no new folder is made under `$H/.Trash`.
+- 346. Name collision: put a new scratch folder `projects/s-a` in `<state>` after AC 344 and run `clean-scratch` again: it goes to `<target>/projects/s-a.1`. The first `s-a` in the target is not changed.
+- 347. `clean-scratch --to $T/out`: the items go to `$T/out/projects/...` and `$T/out/recall/...`. `--to` with a path that is an existing file: exit 1, the line `clean-scratch: cannot move ...` or `cannot create`, and `<state>` is not changed.
+- 348. A scratch folder whose `nodes.lock` is held by `flock` in another process: the line `kept projects/<name>: busy`, the folder is not moved.
+- 349. With `HANDOFF_STATE_DIR=$T/scr/state` (isolated) the command prints `clean-scratch: state folder is under a scratch root; nothing done`, exits 0, and changes nothing. `HANDOFF_INDEX_SCRATCH=1` does not change AC 344 (the folders still move).
+
+Summary fit (temp `HOME`; a `claude` shim as in the F38 ACs that prints the text of the test; summary enabled; `HANDOFF_LEDGER=0`). A section in a fixture is a heading line `## <name>`, a newline, and filler with no spaces. The length of a section is the length of the whole text from `##` to its last char. The sections are joined with a blank line. The summary text in `latest.md` is the text between the line `## Fresh summary at compaction (...)` and the next line that is a facts heading or `Full transcript:`.
+- 350. The shim text is within 4,000 chars (7 sections, 3,900 chars). The summary text in `latest.md` is the shim text, stripped, byte for byte.
+- 351. The shim text has the 7 headings in the F38 order, with these section lengths: Goal 1,500; Parallel work running 1,000; Decisions and why 1,000; Done 800; In progress 300; Dead ends 200; Exact next step 600 (total 5,412 with the joins). The summary text is exactly 4,000 chars. Goal, Parallel work running, Decisions and why and Done are each exactly 722 chars and end with `...`. In progress, Dead ends and Exact next step are byte-equal to the shim text. The order of the headings is unchanged.
+- 352. Section lengths: Goal 1,200; Parallel work running 600; Decisions and why 600; Done 600; In progress 300; Dead ends 200; Exact next step 1,500. The summary text is exactly 4,000 chars. Exact next step is its first 997 chars plus `...` (1,000 chars). Goal is 688 chars and ends with `...`. The other 5 sections are byte-equal to the shim text.
+- 353. The shim text is 5,000 chars with the 6 headings Goal ... Dead ends and no `## Exact next step`: the summary text is the first 3,997 chars of the shim text (stripped) plus `...`.
+- 354. The shim text has `## Exact next step` as the FIRST section (600 chars) and the other 6 sections as in AC 351: the summary text is 4,000 chars, the Exact next step section is first and byte-equal to the shim text, and the other 6 follow the F93.e rule with the same L.
+- 355. A fake secret (F65 key shape) in the Exact next step section of the shim text: it is masked in `latest.md`, and the lengths follow the F93.e rule on the masked text.
+- 356. File cap path (F38.5). A fixture where the summary is 3,900 chars (all 7 headings, Exact next step 600 chars), every fact item except the user messages is cut by F92.d, and the file is still about 1,500 chars over the cap (pad the agent notes, which are never cut, to tune it). The summary text in `latest.md` is `room` chars or less (`room` is the summary length minus the overshoot), all 7 headings are present, `## Exact next step` is byte-equal to the shim text, and `truncated` is true in the health row. With an overshoot that leaves a `room` below 200, the summary section is absent (AC 90 still holds).
+- 357. The health row of AC 351 has the same keys as before F93. The `claude` argv and the prompt are byte-equal to F38.3 (AC 82 holds).
+
+Docs and version (checked by `tests/smoke.sh`, not numbered here): `README.md` holds `clean-scratch` and `HANDOFF_SCRATCH_ROOTS`; `docs/limitations.md` holds `1,000`; `VERSION` is `product=0.25.0`, `hooks=1.27.0`; every `HOOK_VERSION` and `install.sh` match `VERSION`; `install.sh` run in a temp `HOME` with a scratch folder fixture prints the `scratch folders in the state:` line and moves nothing.
+- 358. `tools/mutation/run.sh --list` still prints 20 or more faults and every diff applies with `git apply --check` on main (AC 7 of F91).
+
+Amended ACs: AC 103 holds ("summary capped at 4,000": the text is 4,000 or less). AC 90 holds. Earlier recall ACs run in a temp `HOME`, so their state folder is isolated and F93.a does not skip them. An earlier AC that makes a cwd named `lhbench-<stamp>-...` or `handoff-canary-...` under a state folder that is NOT in a temp folder must set `HANDOFF_INDEX_SCRATCH=1`.
