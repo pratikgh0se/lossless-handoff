@@ -1697,3 +1697,15 @@ Docs and version (checked by `tests/smoke.sh`, not numbered here): `README.md` a
 Amended ACs: AC 73 and AC 90 hold with "all items of a section removed" in the place of "section dropped", and their fixtures must count the cut note. AC 103 is not changed.
 - Existing ACs that expect the long recall line in a stored main-session handoff (F44.6, F83.c, F84.d and the ACs built on them) now expect the short line of F92.a in the stored file; the output follows F92.b.
 - The health-row key set of F36 and F37 gains `dropped_sections` and `dropped_items` (F92.f).
+
+**F92.b amendment (2026-11-29).** Condition C also needs both:
+1. the environment variable `HANDOFF_LEDGER` is not `0`;
+2. a `SessionStart` hook command that holds `--ledger` is registered in `~/.claude/settings.json`.
+
+If that settings file does not exist, or cannot be read or parsed, C is false. When C is false, the handoff output holds the long recall line in the place of the short line, with its usual additions (F92.b, second case). So the long line is never lost. It can appear 2 times, as with hooks 1.25.0.
+
+ACs (add to F92.j):
+- 328. The setup of AC 305 (in AC 305 to 307 the temp `HOME` has a `~/.claude/settings.json` with a `SessionStart` command that holds `--ledger`), plus `HANDOFF_LEDGER=0`: the `--part 1` output holds `Do not use cd` exactly 1 time and does not hold `The full recall rule is injected one time`.
+- 329. The setup of AC 305, but `~/.claude/settings.json` has no `SessionStart` command that holds `--ledger`: the same result as AC 328. The same holds when `~/.claude/settings.json` is not valid JSON, and when it does not exist.
+
+Amended: the setup of ACs 305, 307 and 308 includes that settings file (with `--ledger` registered). Tests of earlier ACs that compare the injected handoff text with the stored file (for example AC 29 and AC 65) and that have no `--ledger` registered see the long recall line in the injected text in the place of the short stored line.
