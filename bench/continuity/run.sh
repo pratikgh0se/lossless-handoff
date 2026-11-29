@@ -22,6 +22,7 @@
 #   run.sh retrieval-gate --trigger | --replay [--project DIR]            F79 ($0): F77 trigger gate with oracle replies; replay on real transcripts (counts only)
 #   run.sh retrieval-gate [--level L] [--seeds FILE] [--hooks-dir DIR]   offline retrieval gate (F76, $0): the hooks of a folder on synthetic transcripts
 #   run.sh estimate               print the pilot cost and the full cost of the lost-in-the-middle design (no model call)
+#   run.sh md-probe --resume <md-probe run id> [--cap-usd X] [--dry-run]   (FR.9.8: run only the forks without a result row; every fork costs about $0.60)
 #   run.sh md-probe --from <fair6-step1 run id> [--results-base DIR] [--b-from <step2 id>] [--seed S --type T] [--keep-forks] [--dry-run]   (FR.9, exploratory: the Af neutral forks again from the kept main sessions, with a one-line CLAUDE.md; cap $6; stops if a kept session is missing)
 #   run.sh resume  <run-id> [--budget-usd X] [--jobs N]
 #   run.sh reprobe <run-id> --seed S --arm X --type T --phrasing P [--dry-run]   (FR.7: re-run one probe fork from the kept main session; the new rows replace the old ones in the summary)
@@ -80,7 +81,7 @@ case "$cmd" in
     esac
     exit "$rc" ;;
   md-probe)
-    [ $# -ge 2 ] || { echo "usage: run.sh md-probe --from <fair6-step1 run id> [--results-base DIR] [--b-from <fair6-step2 id>] [--seed S --type T] [--keep-forks] [--dry-run]" >&2; exit 2; }
+    [ $# -ge 2 ] || { echo "usage: run.sh md-probe (--from <fair6-step1 run id> | --resume <md-probe run id>) [--cap-usd X] [--results-base DIR] [--b-from <fair6-step2 id>] [--seed S --type T] [--keep-forks] [--dry-run]" >&2; exit 2; }
     exec python3 "$D/runner.py" md-probe "$@" ;;
   regrade) exec python3 "$D/regrade.py" "$@" ;;
   aa)      exec python3 "$D/report.py" aa "$@" ;;
