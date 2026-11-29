@@ -2392,18 +2392,17 @@ def md_probe_rebuild(ss, src_st, cfg):
     return True
 
 
-def md_probe_estimate(src_rows, calls, n_forks, n_seeds):
+def md_probe_estimate(src_rows, calls, n_forks, n_seeds, cap=mdprobe.BUDGET_USD):
     """(estimate, text). Mean cost of the Af neutral forks of the source run, plus one cold-prefix extra for each seed (the changed CLAUDE.md breaks the cache of the first fork)."""
     forks = {}
     for r in src_rows:
         if r.get("arm") == "Af" and r.get("phrasing") == "neutral" and isinstance(r.get("fork_cost_usd"), (int, float)):
             forks[r.get("fork_sid")] = r["fork_cost_usd"]
     mean = sum(forks.values()) / len(forks) if forks else 0.1
-    allf = [c["delta_usd"] for c in calls if c.get("kind") == "fork" and str(c.get("name", "")).endswith("-Af") and isinstance(c.get("delta_usd"), (int, float))]
-    extra = max(0.0, (max(allf) - (sum(allf) / len(allf))) if allf else 0.1)
-    est = n_forks * mean + n_seeds * extra
-    return est, "%d forks x about $%.3f (mean of %d Af neutral forks in the source run) + %d cold-prefix extras of about $%.3f = about $%.2f (cap $%.0f)" % (
-        n_forks, mean, len(forks), n_seeds, extra, est, mdprobe.BUDGET_USD)
+    n_blocks = 2 * n_seeds          # each seed has an md block and a control block; the first fork of a block writes the whole prefix (the CLAUDE.md differs between the blocks, and the parents are cold)
+    est = (n_forks - n_blocks) * mean + n_blocks * mdprobe.COLD_FORK_USD
+    return est, "%d warm forks x about $%.3f (mean of %d Af neutral forks in the source run) + %d cold first forks x about $%.2f (pilot 2026-11-29: $0.70 and $0.57) = about $%.2f (cap $%.0f)" % (
+        n_forks - n_blocks, mean, len(forks), n_blocks, mdprobe.COLD_FORK_USD, est, cap)
 
 
 def cmd_md_probe(a):
@@ -2425,15 +2424,17 @@ def cmd_md_probe(a):
     n_blocks = len(seeds) * len(types)
     n_forks = 2 * n_blocks          # FR.9.7: a neutral_md fork and a neutral_re control fork for each (seed, type)
     calls = read_jsonl(os.path.join(base, a.src, "calls.jsonl"))
-    est, txt = md_probe_estimate(src_rows, calls, n_forks, len(seeds))
+    cap = a.cap_usd if a.cap_usd else mdprobe.BUDGET_USD
+    ctx.cfg["budget_usd"] = cap
+    est, txt = md_probe_estimate(src_rows, calls, n_forks, len(seeds), cap)
     missing = [s for s in seeds if not os.path.isdir(os.path.realpath(sess[s].proj))]
     print("md-probe %s: source run %s, preflight OK (%d Af main session transcripts exist; %d project folders are missing and %s)" % (
         "DRY RUN (no model call)" if a.dry_run else "starts", a.src, len(seeds), len(missing), "will be recreated with the Af settings, git init and the generated workspace files" if missing else "none to recreate"))
     for s in seeds:
         print("  seed %d: forks %s, N=%d, block order %s, md CLAUDE.md line: %s" % (s, ",".join(types), mdprobe.CKPT, " then ".join(mdprobe.block_order(s)), mdprobe.MD_LINE))
     print("fork count %d (%d neutral_md + %d neutral_re); estimate: %s" % (n_forks, n_blocks, n_blocks, txt))
-    if est > mdprobe.BUDGET_USD:
-        print("STOP: the estimate is above the cap.", file=sys.stderr)
+    if est > cap:
+        print("STOP: the estimate ($%.2f) is above the cap ($%.2f). Pass --cap-usd to set a higher cap." % (est, cap), file=sys.stderr)
         return 2
     if a.dry_run:
         return 0
@@ -2442,7 +2443,8 @@ def cmd_md_probe(a):
     os.makedirs(os.path.join(ctx.dir, "scripts"))
     for s in seeds:
         write_json(os.path.join(ctx.dir, "scripts", "%d.json" % s), ctx.script(s))
-    write_json(os.path.join(ctx.dir, "config.json"), dict(cfg, run_id=new_id, kind="md-probe", md_probe_of=a.src, budget_usd=mdprobe.BUDGET_USD, phrasing_label=mdprobe.LABEL, md_line=mdprobe.MD_LINE))
+    cfg_out = {k: v for k, v in cfg.items() if k != "seeds"}      # no "seeds" key: the "seeds must be new" check of the fair presets reads results/*/config.json
+    write_json(os.path.join(ctx.dir, "config.json"), dict(cfg_out, md_seeds=seeds, run_id=new_id, kind="md-probe", md_probe_of=a.src, budget_usd=cap, phrasing_label=mdprobe.LABEL, md_line=mdprobe.MD_LINE))
     open(os.path.join(RESULTS, ".last"), "w").write(new_id)
     rc = 0
     try:
@@ -2474,7 +2476,7 @@ def cmd_md_probe(a):
     b_dir = os.path.join(base, a.b_from) if a.b_from else None
     sm = mdprobe.summarize(rows, src_rows, gates.load_rows(b_dir) if b_dir and os.path.isdir(b_dir) else [], seeds)
     full = not (a.seed or a.type)
-    txt = mdprobe.render(sm, seeds, n_expected=n_forks * 4 if full else sm["md"][1])
+    txt = mdprobe.render(sm, seeds, n_expected=n_blocks * 4 if full else -1)      # a pilot (--seed or --type) never prints a verdict
     with open(os.path.join(ctx.dir, "summary.md"), "w", encoding="utf-8") as f:
         f.write(txt)
     print(txt)
@@ -2508,6 +2510,7 @@ def main():
     md.add_argument("--b-from", help="run id of fair6-step2 (arm B), for the B neutral counts in the summary")
     md.add_argument("--seed", type=int, help="pilot: one seed only")
     md.add_argument("--type", help="pilot: one probe type only (R D X S E)")
+    md.add_argument("--cap-usd", type=float, help="cost cap of the run (default 10)")
     md.add_argument("--keep-forks", action="store_true", help="keep a copy of each fork transcript in the run folder (evidence that the CLAUDE.md loaded)")
     md.add_argument("--dry-run", action="store_true", help="print the forks and the estimate, then stop. No model call")
     sp.add_parser("estimate")

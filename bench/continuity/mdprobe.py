@@ -13,7 +13,8 @@ TYPES = gen.NEUTRAL_TYPES                # R D X S E
 CKPT = 10                                # N=10, as in FR.8
 LABEL_RE = "neutral_re"                  # FR.9.7 control: the same forks in the recreated folders, without the CLAUDE.md
 DRIFT_POINTS = 10                        # FR.9.7: neutral_re vs the original 88/120, in percentage points
-BUDGET_USD = 10.0
+BUDGET_USD = 10.0                        # default cap (FR.9.7); `--cap-usd` sets another one
+COLD_FORK_USD = 0.65                     # the first fork of a block writes the whole prefix: $0.70 and $0.57 in the pilot of 2026-11-29
 VERDICT_CLOSE_MIN = 114                  # of 120
 VERDICT_NOT_MAX = 100
 VERDICT_CLOSE = "one CLAUDE.md line closes the no-hint gap in this test"
@@ -208,11 +209,13 @@ def render(sm, seeds, n_expected=120):
     complete = md_n == n_expected and sm["re"][1] == n_expected
     if sm["gate_other_reads"]:
         lines += ["RESULT INVALID: %d Af fork(s) read another arm's folder or a state folder (FR.4 gate)." % sm["gate_other_reads"], ""]
+    elif n_expected < 0:
+        lines += ["PILOT (a partial run): no verdict.", ""]
     elif not complete:
         lines += ["INCOMPLETE: %d of %d rows. No verdict." % (md_n, n_expected), ""]
     else:
         lines += ["Verdict: %s (Af neutral_md %d of %d)." % (verdict(md_c), md_c, md_n), ""]
-    if sm["re"][1] and drifted(sm["re"][0], sm["re"][1]):
+    if n_expected >= 0 and sm["re"][1] and drifted(sm["re"][0], sm["re"][1]):
         lines += [DRIFT_LINE, ""]
     lines += ["Af neutral_md: %s. Af neutral_re (control, recreated folders, no CLAUDE.md): %s. Af neutral (original, fair6-step1): %s. B neutral (original folders, fair6-step2): %s." % (
         _rate(*sm["md"]), _rate(*sm["re"]), _rate(*sm["af"]), _rate(*sm["b"])),

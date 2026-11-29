@@ -36,6 +36,16 @@ class Verdict(unittest.TestCase):
         self.assertIn("seeds with md >= re: 2 of 2", txt)
         self.assertIn("comes from the original folders", txt)
         self.assertIn("INCOMPLETE", mdprobe.render(sm, seeds, n_expected=120))
+        pilot = mdprobe.render(sm, seeds, n_expected=-1)
+        self.assertIn("PILOT", pilot)
+        self.assertNotIn("Verdict:", pilot)
+        self.assertNotIn(mdprobe.DRIFT_LINE, pilot)
+
+    def test_estimate_counts_cold_first_forks(self):
+        import runner
+        est, txt = runner.md_probe_estimate([], [], 60, 6, 10.0)
+        self.assertAlmostEqual(est, 48 * 0.1 + 12 * mdprobe.COLD_FORK_USD)
+        self.assertIn("cap $10", txt)
 
 
 class Phrasing(unittest.TestCase):
