@@ -78,7 +78,7 @@ HARD_MAX = 9900    # each part's total output (warning + header + content + cont
 INLINE_MAX = 9700  # content target per part
 NAMES_MAX = 150    # the section-name list in a continuation line is cut to this many chars
 MAX_PARTS = 3      # F37.6
-HOOK_VERSION = "1.25.0"
+HOOK_VERSION = "1.26.0"
 
 
 def hooks_home():
@@ -318,21 +318,45 @@ def sync_nodes(d):
         return ""
 
 
+SHORT_RECALL_MARK = "The full recall rule is injected one time"  # F92.a: the stored short recall line holds this text
+_CWD = [None]  # F92.b: the cwd of this SessionStart event
+
+
+def long_recall_follows():
+    """F92.b condition C: recall.py is found, and the decisions list of the project of cwd has 1 or more active entries
+    or the recall rules are on. Then `--ledger --part 1` prints the long recall line at this session start."""
+    try:
+        if not recall_path():
+            return False
+        if recall_rules_on():
+            return True
+        cwd = _CWD[0] if isinstance(_CWD[0], str) and _CWD[0].strip() else os.getcwd()
+        return len(parse_ledger_file(ledger_path_for(cwd), quiet=True)) >= 1
+    except Exception as e:
+        log_error(e)
+        return False
+
+
 def decorate(txt):
     """F54.d + F55.c on the handoff text: put the node line right after the recall line (adding the recall line after
     `- authority:` when the text has none, but only when a node line or the recall subagent file asks for it), and add the
-    recall subagent sentence to an existing recall line."""
+    recall subagent sentence to an existing recall line. F92.b: a stored short recall line stays under condition C; else
+    the long recall line (with its usual additions) takes its place."""
     try:
         txt = rpath(txt) if txt else txt  # F72: a stored recall line names the override path
         node = _NODE_LINE[0]
         agent = recall_agent_ours()
         mcp = recall_mcp_ours()
         rules = recall_rules_on()
-        if not txt or not (node or agent or mcp or rules):
+        short = bool(txt) and any(x.startswith("- recall:") and SHORT_RECALL_MARK in x for x in txt.split("\n"))
+        if not txt or not (node or agent or mcp or rules or short):
             return txt
         lines = txt.split("\n")
         ri = next((i for i, x in enumerate(lines) if x.startswith("- recall:")), None)
-        if ri is None:
+        if ri is not None and SHORT_RECALL_MARK in lines[ri]:
+            if not long_recall_follows() and recall_path():
+                lines[ri:ri + 1] = recall_line().rstrip("\n").split("\n")  # the long line, in the place of the short line
+        elif ri is None:
             if not recall_path():
                 ri = None
             else:
@@ -497,26 +521,31 @@ def grammar():
 KIND_ORDER = {"rule": 0, "decision": 1, "task": 2}
 
 
-def parse_ledger_file(path):
+def parse_ledger_file(path, quiet=False):
     """F42.1: active entries as dicts (id, kind rule|decision|task, line, text), in priority order: rules, then
-    decisions (untagged count as decision), then tasks, each newest id first. SUPERSEDED and RESOLVED lines are skipped."""
+    decisions (untagged count as decision), then tasks, each newest id first. SUPERSEDED and RESOLVED lines are skipped.
+    F92.g: a missing file (or folder) is an empty list. `quiet` skips the log line for an entry with no `| why:`."""
     act, other, nowhy = {}, set(), []
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for ln in f.read().splitlines():
-            d = grammar().parse_decision(ln)  # F90: G1; a malformed line gives None and is never injected
-            if not d or d["form"] == "skip":
-                continue
-            i = d["id"]
-            if d["form"] in ("sup", "res"):
-                other.add(i)
-                continue
-            if i in act or i in other:
-                continue
-            if d["form"] == "nowhy":  # F44.11(e): inject an active line that lacks `| why:`; log its id
-                nowhy.append(i)
-            text = d["text"][len(d["tag"]) + 3:] if d["tag"] else d["text"]
-            act[i] = {"id": i, "kind": d["tag"] or "decision", "line": d["line"], "text": text}
-    if nowhy and PART == 1:  # one log line per entry, from the part-1 call only (parts 2-3 re-read the same file)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            raw = f.read()
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    for ln in raw.splitlines():
+        d = grammar().parse_decision(ln)  # F90: G1; a malformed line gives None and is never injected
+        if not d or d["form"] == "skip":
+            continue
+        i = d["id"]
+        if d["form"] in ("sup", "res"):
+            other.add(i)
+            continue
+        if i in act or i in other:
+            continue
+        if d["form"] == "nowhy":  # F44.11(e): inject an active line that lacks `| why:`; log its id
+            nowhy.append(i)
+        text = d["text"][len(d["tag"]) + 3:] if d["tag"] else d["text"]
+        act[i] = {"id": i, "kind": d["tag"] or "decision", "line": d["line"], "text": text}
+    if nowhy and PART == 1 and not quiet:  # one log line per entry, from the part-1 call only (parts 2-3 re-read the same file)
         for i in nowhy:
             if i in act:
                 log_error(ValueError(f"active entry D{i} has no '| why:' (injected anyway)"))
@@ -1028,8 +1057,12 @@ def decisions_stats(path):
                 "active": len(ents), "unlisted": sum(1 for e in ents if e["id"] not in shown),
                 "index_only": len(rules) - full}
     except Exception as e:
+        _LEDGER_ERR[0] = True  # F92.g: --check logs an unreadable decisions list one time
         log_error(e)
         return None
+
+
+_LEDGER_ERR = [False]
 
 
 def check_mode(verbose=False):
@@ -1252,7 +1285,7 @@ def check_mode(verbose=False):
     bad_lines = []  # F90.c: malformed lines of the decisions list of this project (a data problem, F86.a)
     try:
         lp = ledger_path_for(os.getcwd())
-        if os.path.isfile(lp):
+        if os.path.isfile(lp) and not _LEDGER_ERR[0]:
             with open(lp, encoding="utf-8", errors="replace") as f:
                 bad_lines = grammar().malformed_decisions(f.read())
     except Exception as e:
@@ -1393,6 +1426,7 @@ try:
     if sid and isinstance(_aid, str) and _aid.strip():  # F46.c: a subagent reads and writes only its own <sid>-a-<id> files
         sid = f"{sid}-a-{_aid.strip().replace('/', '_')}"
     _SID[0] = sid or "unknown"
+    _CWD[0] = d.get("cwd")
     if sid:  # every part syncs (cheap, locked) so that all parts cut the same text
         _NODE_LINE[0] = sync_nodes(d)
     if sid:

@@ -133,10 +133,20 @@ def redact_tree(v):
     return v
 
 
-def write_handoff_files(sid, p, body):
-    """Write the dated handoff file and copy it to <sid>-latest.md, each atomically. F65: secrets are masked first."""
+def write_handoff_files(sid, p, body, facts=None):
+    """Write the dated handoff file and copy it to <sid>-latest.md, each atomically. F65: secrets are masked first.
+    F92.e: `facts` (text) is written to <sid>-facts.md; with no facts text an old <sid>-facts.md is deleted. A failure
+    here never costs the handoff."""
     # the key=value form is masked per field before lines are joined (see one_line, _f_users); a pass over the
     # finished body would mask a path that follows a key word once its line break is gone
     body = redact(body, kv=False)
     write_atomic(p, body)
     write_atomic(os.path.join(HANDOFFS_DIR, f"{sid}-latest.md"), body)
+    try:
+        fp = os.path.join(HANDOFFS_DIR, f"{sid}-facts.md")
+        if facts:
+            write_atomic(fp, redact(facts, kv=False))
+        elif os.path.lexists(fp):
+            os.unlink(fp)
+    except Exception:
+        pass

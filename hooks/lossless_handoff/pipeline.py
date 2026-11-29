@@ -69,9 +69,10 @@ def main():
         ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         p = os.path.join(HANDOFFS_DIR, f"{sid}-{ts}.md")
         try:
-            early = build(d, {"agent_file": "absent", "stale_sections": [], "fallback": "skipped", "errors": [],
-                              "truncated": False, "ledger": "skipped"}, mode="quick")
-            write_handoff_files(sid, p, early)
+            einfo = {"agent_file": "absent", "stale_sections": [], "fallback": "skipped", "errors": [],
+                     "truncated": False, "ledger": "skipped"}
+            early = build(d, einfo, mode="quick")
+            write_handoff_files(sid, p, early, einfo.get("facts"))
         except Exception:
             pass  # the main build below logs a failing build once (exactly one hooks-error line per failed run)
         try:
@@ -82,7 +83,7 @@ def main():
             log_error(sid, e)
             body = minimal_handoff(d, sid, type(e).__name__)
         try:
-            write_handoff_files(sid, p, body)
+            write_handoff_files(sid, p, body, info.get("facts"))
         except Exception:
             body = ""
     finally:
@@ -142,6 +143,8 @@ def write_health(d, sid, info, body, status_override=None, sidecar=True, reasons
         "duration_ms": int((time.monotonic() - _T0) * 1000),
         "output_chars": len(body),
         "truncated": bool(info["truncated"]),
+        "dropped_sections": info.get("dropped_sections", []),  # F92.f
+        "dropped_items": info.get("dropped_items", 0),
         "inline_cut": len(INJECT_PREFIX) + len(body.strip()) >= 10000,  # F37.4 prediction
         "errors": info["errors"],
         "status": status,
@@ -237,7 +240,7 @@ def recover():
         except Exception:
             pass
         ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        write_handoff_files(sid, os.path.join(HANDOFFS_DIR, f"{sid}-{ts}.md"), body)
+        write_handoff_files(sid, os.path.join(HANDOFFS_DIR, f"{sid}-{ts}.md"), body, info.get("facts"))
         write_health(d, sid, info, body, status_override="recovered")
         _out(json.dumps({"ok": True}))
     except BaseException as e:

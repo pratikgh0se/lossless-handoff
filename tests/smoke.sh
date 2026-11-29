@@ -4120,6 +4120,12 @@ printf 'product=%s\nhooks=9.9.9\n' "$PVER" > "$T/v90.txt"
 printf 'product=9.9.9\nhooks=%s\n' "$HVER" > "$T/v90.txt"
 ! f90_versions_ok "$ROOT" "$T/v90.txt" || fail "F90.7: a changed product= line did not fail the check"
 ok "F90.h, F90.7, F90.9: VERSION is the one source; a changed line fails the check"
+# F92.h: the cut-rate text in the README and the limits page
+for f92doc in "$ROOT/README.md" "$ROOT/docs/limitations.md"; do
+  grep -qF "56 of 63" "$f92doc" || fail "F92.h: $f92doc lacks '56 of 63'"
+  ! grep -qF "27% of handoffs" "$f92doc" || fail "F92.h: $f92doc still holds '27% of handoffs'"
+done
+ok "F92.h: README and limitations hold the new cut-rate text"
 
 # F91: live canary (proof failures in --check), failure samples, shape census, mutation gate
 D91="$T/f91"; mkdir -p "$D91"

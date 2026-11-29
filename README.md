@@ -6,7 +6,7 @@
 
 This documentation uses ASD-STE100 Simplified Technical English.
 
-Current versions: product 0.23.0 (`install.sh`), hooks 1.25.0 (`HOOK_VERSION` in `hooks/precompact-handoff.py`, `hooks/postcompact-inject.py`, `hooks/auto-recall.py`, `hooks/recall-mcp.py`, `hooks/reanchor.py`, `hooks/claim-guard.py`, `hooks/history-guard.py` and `hooks/action-guard.py`).
+Current versions: product 0.24.0 (`install.sh`), hooks 1.26.0 (`HOOK_VERSION` in `hooks/precompact-handoff.py`, `hooks/postcompact-inject.py`, `hooks/auto-recall.py`, `hooks/recall-mcp.py`, `hooks/reanchor.py`, `hooks/claim-guard.py`, `hooks/history-guard.py` and `hooks/action-guard.py`).
 
 ![fair test, 6 seeds, no hint: 100% vs 73%](https://img.shields.io/badge/no%20hint-100%25%20vs%2073%25%20(6%20seeds)-8197a0) ![fair test, 6 seeds, with a hint: no gain](https://img.shields.io/badge/hint-no%20gain-8197a0)
 
@@ -254,7 +254,7 @@ To run the proof test again, use `bench/continuity/run.sh proof`. Add `--dry-run
 ## Limitations
 
 - **One heavy user so far.** All numbers come from the author's machine. Nobody has tested whether it helps other workflows.
-- **Handoffs can be cut.** Main chats: 27% of handoffs (75 of 283, 2026-10-16 to 2026-11-25, `health.jsonl`) hit the 14,000-character size cap and were truncated. Subagents: 0 of 42 (2026-11-17 to 2026-11-24). Only the auto-extracted fact sections are cut first.
+- **Handoffs can be cut.** The cap is 14,000 characters. If a handoff is over the cap, the hook cuts single auto-extracted fact items, oldest first, in a fixed order (file names, then Bash commands, git, tasks, the last assistant message, background agents and open tasks). The summary is shortened next. Your own words go last. A cut handoff names what was cut and points to a facts file (`<session_id>-facts.md`) that holds all facts. With hooks 1.25.0, 56 of 63 main handoffs (88.9%, 2026-11-22 to 2026-11-29) were cut, and the mean from 2026-10-16 to 2026-11-25 was 27% (75 of 283, `health.jsonl`). Subagents: 0 of 42 (2026-11-17 to 2026-11-24). The current rate is on the newest page in `docs/proof/live/`.
 - **Misses still happen.** 4 of 192 main compactions in the 30-day reconcile had no handoff. The hooks make misses fewer and show them. They do not promise zero.
 - **Redaction is pattern-based.** A secret in a shape that the hooks do not know is not masked.
 - **Platform.** The nightly jobs (opt-in) are macOS LaunchAgents. On Linux you add the printed cron lines yourself. Windows is not supported.

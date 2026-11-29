@@ -21,19 +21,71 @@ def guard(name, info, fn, default=""):
         return Rep(f"(section {name} unavailable: {type(e).__name__})")
 
 
+class Sec:
+    """F92.d: one fact section as a list of items. `order` lists the item indexes in the order they are cut;
+    `cut` is the number of items cut so far; `render` builds the section text from the items that are left."""
+
+    def __init__(self, items, order, render):
+        self.items, self.order, self.render, self.cut = items, order, render, 0
+
+    def n(self):
+        return len(self.items)
+
+    def text(self, full=False):
+        gone = set() if full else set(self.order[:self.cut])
+        left = [x for i, x in enumerate(self.items) if i not in gone]
+        return self.render(left) if left else ""
+
+
+def _lines(head):
+    return lambda items: head + "\n".join(items) + "\n"
+
+
 def _f_users(P, cwd):
-    return ("## Last user messages (oldest first)\n" +
-            "\n".join("- " + trunc(redact(u), 600).replace("\n", " ") for u in P["users"][-8:]) + "\n") if P["users"] else ""
+    items = ["- " + trunc(redact(u), 600).replace("\n", " ") for u in P["users"][-8:]]
+    return Sec(items, list(range(len(items))), _lines("## Last user messages (oldest first)\n")) if items else ""
+
+
+def short_path(f, cwd):
+    """F92.c: a path under cwd is relative to cwd; else a path under the home folder starts with ~/; else as it is."""
+    c, h = (cwd or "").rstrip("/"), os.path.expanduser("~").rstrip("/")
+    if c and f.startswith(c + "/"):
+        return f[len(c) + 1:]
+    if h and f.startswith(h + "/"):
+        return "~/" + f[len(h) + 1:]
+    return f
+
+
+def _render_files(pairs):
+    """F92.c: one line for each folder (names in touch order); the lines are ordered by the newest file of the folder."""
+    folders, last = {}, {}
+    for i, (fo, nm) in enumerate(pairs):
+        folders.setdefault(fo, []).append(nm)
+        last[fo] = i
+    out = []
+    for fo in sorted(folders, key=lambda x: last[x]):
+        out.append("- " + (fo if fo.endswith("/") else fo + "/") + ": " + ", ".join(folders[fo]))
+    return "## Files touched (last 30)\n" + "\n".join(out) + "\n"
 
 
 def _f_files(P, cwd):
-    return "## Files touched (last 30)\n" + "\n".join(f"- {f}" for f in P["files"][-30:]) + "\n" if P["files"] else ""
+    pairs = []
+    for f in P["files"][-30:]:
+        sp = short_path(str(f), cwd)
+        fo, nm = os.path.split(sp)
+        pairs.append((fo or ".", nm))
+    return Sec(pairs, list(range(len(pairs))), _render_files) if pairs else ""
 
 
 def _f_tasks(P, cwd):
     tasks = P["tasks"]
-    return "## Task state\n" + "\n".join(
-        f"- [{v['status']}] {trunc(v['subject'], 150)}" for v in tasks.values()) + "\n" if tasks else ""
+    if not tasks:
+        return ""
+    vals = list(tasks.values())
+    items = [f"- [{v['status']}] {trunc(v['subject'], 150)}" for v in vals]
+    done = [i for i, v in enumerate(vals) if v["status"] == "completed"]
+    order = done + [i for i in range(len(vals)) if i not in set(done)]  # F92.d: completed first, then the rest, each from the top
+    return Sec(items, order, _lines("## Task state\n"))
 
 
 def _f_open(P, cwd):
@@ -45,27 +97,28 @@ def _f_open(P, cwd):
                 op.append(f"- [{st}] {one_line(x.get('content'), 150)}")
     if not op:
         return ""
-    return "## Open tasks\n" + "\n".join(op[:20] + ([f"- ... +{len(op) - 20} more"] if len(op) > 20 else [])) + "\n"
+    items = op[:20] + ([f"- ... +{len(op) - 20} more"] if len(op) > 20 else [])
+    return Sec(items, list(range(len(items))), _lines("## Open tasks\n"))
 
 
 def _f_bg(P, cwd):
     bg = [f"- {one_line(r['desc'], 100)} (model: {r['model'] if isinstance(r['model'], str) and r['model'] else 'default'})"
           for r in P["bg"] if not r["done"]][:10]
-    return "## Background agents\n" + "\n".join(bg) + "\n" if bg else ""
+    return Sec(bg, list(range(len(bg))), _lines("## Background agents\n")) if bg else ""
 
 
 def _f_git(P, cwd):
     g = git(cwd)
-    return f"## Git\n- branch: {redact(g[0])}\n```\n{trunc(redact(g[1]), 1500)}\n```\n" if g else ""
+    return Sec([f"## Git\n- branch: {redact(g[0])}\n```\n{trunc(redact(g[1]), 1500)}\n```\n"], [0], "".join) if g else ""
 
 
 def _f_cmds(P, cwd):
-    return "## Last Bash commands\n" + "\n".join(
-        "- `" + trunc(redact(c), 200).replace("\n", " ") + "`" for c in P["cmds"][-5:]) + "\n" if P["cmds"] else ""
+    items = ["- `" + trunc(redact(c), 200).replace("\n", " ") + "`" for c in P["cmds"][-5:]]
+    return Sec(items, list(range(len(items))), _lines("## Last Bash commands\n")) if items else ""
 
 
 def _f_asst(P, cwd):
-    return "## Last assistant message\n" + trunc(P["asst"], 1500) + "\n" if P["asst"] else ""
+    return Sec(["## Last assistant message\n" + trunc(P["asst"], 1500) + "\n"], [0], "".join) if P["asst"] else ""
 
 
 # internal key -> (section name, builder), in the F35.D display order
@@ -74,6 +127,12 @@ FACTS = [("users", "user_messages", _f_users), ("files", "files", _f_files),
          ("git", "git", _f_git), ("cmds", "bash", _f_cmds), ("asst", "assistant", _f_asst)]
 # F37.2: the user's own words (users) go last
 DROP_ORDER = ["files", "cmds", "git", "tasks", "asst", "bg", "open", "users"]  # F39.6: no more `qa`
+
+
+FACT_NAMES = {key: name for key, name, _ in FACTS}  # internal key -> F36.B section name
+CUT_TITLES = {"files": "Files touched", "cmds": "Last Bash commands", "git": "Git", "tasks": "Task state",
+              "asst": "Last assistant message", "bg": "Background agents", "open": "Open tasks", "users": "Last user messages"}
+FACTS_FILE_CAP = 30000  # F92.e
 
 
 RECOVER_CAP = 9300  # F45.b: a recovered handoff must fit inline in one SessionStart part
@@ -91,8 +150,9 @@ def build(d, info, mode=None):
     header = (f"# Handoff (pre-compaction)\n- session: {sid}\n- cwd: {cwd}\n- trigger: {'recovered' if mode == 'recover' else d.get('trigger')}\n"
               f"- time: {now}\n- transcript: {tp}\n"
               + (f"- agent: {d.get('agent_id')} ({d.get('agent_type') or 'unknown type'}), a subagent of this session\n"
-                 if agent_id_of(d) else "") + f"{AUTHORITY}{recall_line()}")
-    footer = f"\nFull transcript: {tp}. Read it for exact details before guessing.\n"
+                 if agent_id_of(d) else "") + f"{AUTHORITY}{recall_line(short=not agent_id_of(d))}")  # F92.a: a subagent keeps the long line
+    footer_tail = f"Full transcript: {tp}. Read it for exact details before guessing.\n"
+    stem = str(sid).replace("/", "_")
     P = redact_tree(parse(tp, before_last_boundary=(mode == "recover")))  # F65: every section reads masked text
     if "toplevel" in FAULTS:
         raise RuntimeError("injected")
@@ -191,35 +251,63 @@ def build(d, info, mode=None):
 
     attempted = bool(htext) or bool(hline)
 
+    def sec_text(v):
+        return v.text() if isinstance(v, Sec) else v
+
+    def cut_note():
+        """F92.e: the line before `Full transcript:`; empty when no item was cut. Sections are in the F37.2 order."""
+        got = [f"{CUT_TITLES[k]} {secs[k].cut} of {secs[k].n()}" for k in DROP_ORDER if isinstance(secs.get(k), Sec) and secs[k].cut]
+        return f"Cut to fit the size limit: {', '.join(got)}. All facts: {HANDOFFS_DIR}/{stem}-facts.md\n" if got else ""
+
     def total(hblock):
         lead = pre + hblock + hline
         if lead or attempted:
             lead += "## Facts (auto-extracted)\n"
-        return len(header) + len(lblock) + len(lead) + len(footer) + sum(len(v) + 1 for v in secs.values()), lead
+        texts = [t for t in (sec_text(v) for v in secs.values()) if t]
+        return (len(header) + len(lblock) + len(lead) + len("\n" + cut_note() + footer_tail)
+                + sum(len(t) + 1 for t in texts)), lead
 
-    # F38.5: facts (F37.2 order, all but the user's words) first, then shorten the summary, then the user's words
+    def cut_items(k, n, hblock):
+        """F92.d: cut the items of section k one at a time (the order of the section) until the file fits."""
+        s = secs.get(k)
+        if not isinstance(s, Sec):  # absent, or a fail-safe replacement line (never cut)
+            return n
+        while n > cap and s.cut < s.n():
+            s.cut += 1
+            n, _ = total(hblock)
+        return n
+
+    # F38.5 + F92.d: facts item by item (F37.2 order, all but the user's words) first, then shorten the summary, then the user's words
     hblock = SUMMARY_HEAD_FMT.format(model) + htext + "\n\n" if htext else ""
     n, lead = total(hblock)
     for k in DROP_ORDER:
-        if n <= cap or k == "users":
-            continue
-        if k in secs and k not in protected:
-            del secs[k]
-            info["truncated"] = True
-            n, lead = total(hblock)
+        if k != "users":
+            n = cut_items(k, n, hblock)
+    summary_cut = False
     if n > cap and htext:
-        info["truncated"] = True
+        summary_cut = True
         head = SUMMARY_HEAD_FMT.format(model)
         room = len(htext) - (n - cap)
         hblock = head + trunc(htext, room) + "\n\n" if room >= 200 else ""
         n, lead = total(hblock)
-    if n > cap and "users" in secs and "users" not in protected:
-        del secs["users"]
-        info["truncated"] = True
-        n, lead = total(hblock)
+    n = cut_items("users", n, hblock)
+    n, lead = total(hblock)
+    info["dropped_items"] = sum(s.cut for s in secs.values() if isinstance(s, Sec))
+    info["dropped_sections"] = [FACT_NAMES[k] for k in DROP_ORDER
+                                if isinstance(secs.get(k), Sec) and secs[k].cut and secs[k].cut >= secs[k].n()]
+    info["truncated"] = info["dropped_items"] > 0 or summary_cut  # F92.f
     order = [k for k, _, _ in FACTS]
+    facts = ""
+    if info["dropped_items"]:  # F92.e: the uncut facts go to <stem>-facts.md (the caller writes it)
+        full = "\n".join(t for t in ((v.text(full=True) if isinstance(v, Sec) else v) for v in (secs[k] for k in order if k in secs)) if t)
+        facts = f"# Facts (uncut) for session {sid}, {now}\n" + full
+        if len(facts) > FACTS_FILE_CAP:
+            facts = facts[:facts.rfind("\n", 0, FACTS_FILE_CAP) + 1]
+    info["facts"] = facts
     info["errors"] = [e for e in SECTION_NAMES if e in info["errors"]] + [e for e in info["errors"] if e not in SECTION_NAMES]
-    return header + "\n" + lblock + lead + "\n".join(secs[k] for k in order if k in secs) + footer
+    footer = "\n" + cut_note() + footer_tail
+    body_secs = [t for t in (sec_text(secs[k]) for k in order if k in secs) if t]
+    return header + "\n" + lblock + lead + "\n".join(body_secs) + footer
 
 
 def minimal_handoff(d, sid, exc_name):
