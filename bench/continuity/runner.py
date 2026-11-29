@@ -24,7 +24,7 @@ import workgen, workgrade  # noqa: E402     # FR.10
 import math  # noqa: E402
 
 REPO = os.path.realpath(os.path.join(HERE, "..", ".."))
-RESULTS = os.path.join(HERE, "results")
+RESULTS = os.environ.get("LHBENCH_RESULTS") or os.path.join(HERE, "results")      # the override lets a worktree read the run folders of the main checkout
 HOME = os.path.expanduser("~")
 PROJECTS = os.path.join(HOME, ".claude", "projects")
 PREFIX = "lhbench-"
@@ -660,18 +660,24 @@ class Session:
         except (OSError, ValueError):
             return False
         want = self.deny_list()
-        if (s.get("permissions") or {}).get("deny") == want:
+        extra = self.extra_permissions()
+        cur = s.get("permissions") or {}
+        if cur.get("deny") == want and all(cur.get(k) == v for k, v in extra.items()):
             return False
-        s["permissions"] = dict(s.get("permissions") or {}, deny=want)
+        s["permissions"] = dict(cur, deny=want, **extra)
         write_json(p, s)
         return True
+
+    def extra_permissions(self):
+        """Extra keys of the project permissions (allow, additionalDirectories). None in the base class."""
+        return {}
 
     def prepare(self):
         if not os.path.isdir(self.proj):
             os.makedirs(os.path.join(self.proj, ".claude"))
             os.makedirs(self.statedir, exist_ok=True)
             settings = self.lh_cfg() if self.arm in LH_ARMS else {}
-            settings["permissions"] = {"deny": self.deny_list()}
+            settings["permissions"] = dict({"deny": self.deny_list()}, **self.extra_permissions())
             settings["autoMemoryEnabled"] = False
             write_json(os.path.join(self.proj, ".claude", "settings.json"), settings)
             # make the folder its own git root, so that recall.py cannot search outside it
@@ -1800,6 +1806,18 @@ class WorkSession(Session):
         base = work_base(self.ctx.cfg["work_base"])
         return deny_rules(base, self.arm, seeds=self.deny_seeds()) + audit_rules(base)
 
+    def own_transcripts(self):
+        """The transcript folder of this project (the cwd of every chat of this arm), below ~/.claude/projects."""
+        return os.path.join(PROJECTS, slug(os.path.realpath(self.proj)))
+
+    def extra_permissions(self):
+        """FR.10.17: arm Af (and so Af2) may READ its own project's transcript folder, as arm Af of FR.8 could. Headless Claude Code refuses a read outside the
+        cwd until it is granted. The grant names this one folder: no other project, no state folder (the deny rules stay). Arm B gets nothing extra."""
+        if self.arm != "Af":
+            return {}
+        d = self.own_transcripts().lstrip("/")
+        return {"additionalDirectories": [self.own_transcripts()], "allow": ["%s(//%s/**)" % (t, d) for t in ("Read", "Grep", "Glob")]}
+
     def claude_md(self, which="first"):
         """Arm Af only: the one CLAUDE.md line. which: first or second (Af2)."""
         p = os.path.join(self.proj, "CLAUDE.md")
@@ -1957,12 +1975,15 @@ def restore_project(ss, snap):
     shutil.copyfile(os.path.join(snap, "ledger.jsonl"), os.path.join(ss.audit, "ledger.jsonl"))
 
 
-def run_work_cross(ctx, ss):
-    """The cross-chat phase (FR.10.5): a NEW session in the same folder, WO-7 and WO-8. Arm Af then Af2 (restore, second line); arm B once."""
+def run_work_cross(ctx, ss, rerun=False, only=None):
+    """The cross-chat phase (FR.10.5): a NEW session in the same folder, WO-7 and WO-8. Arm Af then Af2 (restore, second line); arm B once.
+    rerun=True (FR.10.17): the folder of Af is put back to the snapshot before the first variant too."""
     cfg, st, script = ctx.cfg, ss.st, ss.script
     if st.get("cross_done"):
         return
     variants = [("Af", "first")] + ([("Af2", "second")] if cfg.get("af2") else []) if ss.arm == "Af" else [(ss.arm, None)]
+    if only:
+        variants = [v for v in variants if v[0] in only]
     snap = os.path.join(ss.audit, "snap")
     if ss.arm == "Af" and cfg.get("af2") and not os.path.isdir(snap):
         shutil.copytree(ss.proj, os.path.join(snap, "tree"), ignore=shutil.ignore_patterns(".git", ".claude", "CLAUDE.md"))
@@ -1976,9 +1997,10 @@ def run_work_cross(ctx, ss):
         if xst.get("status") == "done":
             continue
         restored = None
-        if label == "Af2":
+        if label == "Af2" or (rerun and label == "Af"):
             restore_project(ss, snap)
             restored = tree_sha(ss.proj) == pre_sha
+        if label == "Af2":
             prev = ctx.state["sessions"].get("s%d-Af-x" % ss.seed, {})
             for pth in [ss.transcript(prev["sid"])[:-6], ss.transcript(prev["sid"])] if prev.get("sid") else []:
                 if os.path.exists(pth):
@@ -1999,10 +2021,113 @@ def run_work_cross(ctx, ss):
         xst["status"] = "done"
         ctx.save()
         ctx.append("sessions.jsonl", {"name": xname, "seed": ss.seed, "arm": label, "kind": "cross", "status": "done", "new_sid": xst["sid"] != st["sid"], "sid": xst["sid"],
-                                     "line": line, "restored": restored, "startup_injection": any(m in blob for m in ("Project decisions for this repo", "Project rules for this repo", "searchable word for word")),
+                                     "line": line, "restored": restored, "line_loaded": (bool(gates.project_instructions(recs, ss.proj)) if label in ("Af", "Af2") else None),
+                                     "own_read_blocked": (workgrade.own_read_blocked(recs, ss.own_transcripts()) if label in ("Af", "Af2") else None),
+                                     "startup_injection": any(m in blob for m in ("Project decisions for this repo", "Project rules for this repo", "searchable word for word")),
                                      "cost_usd": round(xst.get("cost", 0.0), 4), "claude_version": xst.get("claude_version") or cfg["claude_version"]})
     st["cross_done"] = True
     ctx.save()
+
+
+WORK_CROSS_USD = {"Af": 0.60, "Af2": 0.60, "B": 0.50}      # design basis: cross-chat phase per seed, about $1.70 in total
+
+
+def rerun_cross_plan(run_dir, cfg, seed, arms=("Af", "Af2")):
+    """FR.10.17: what a cross-only rerun of one seed needs. Returns (problems, estimate_usd, lines). A problem is a missing folder or snapshot."""
+    base = work_base(cfg["work_base"])
+    problems, lines = [], []
+    stems = {a: "%s%s-s%d-%s" % (PREFIX, cfg["run_id"], seed, a) for a in ("Af", "B")}
+    for a, stem in stems.items():
+        if a == "B" and "B" not in arms:
+            continue
+        for d in (stem, "%s%s-s%d-%s" % (AUDIT_PREFIX, cfg["run_id"], seed, a)):
+            if not os.path.isdir(os.path.join(base, d)):
+                problems.append("missing folder %s" % os.path.join(base, d))
+    if not os.path.isdir(os.path.join(base, "%s%s-s%d-Af" % (AUDIT_PREFIX, cfg["run_id"], seed), "snap")):
+        problems.append("missing snapshot of the Af folder (the audit folder of Af has no snap/)")
+    if not os.path.isfile(os.path.join(run_dir, "state.json")):
+        problems.append("missing state.json")
+    variants = [v for v in ("Af", "Af2", "B") if v in arms and (v != "Af2" or cfg.get("af2"))]
+    est = sum(WORK_CROSS_USD[v] for v in variants)
+    lines.append("cross phase only, seed %d: %s = about $%.2f (basis: %s)" % (seed, " + ".join("%s $%.2f" % (v, WORK_CROSS_USD[v]) for v in variants), est,
+                                                                              "design section 8, Sonnet, 2 work orders per chat; the real cross sessions of seed 5001 cost $0.10 to $0.15 each in the first run"))
+    return problems, est, lines
+
+
+def rewind_b_cross(ss, cross_families):
+    """Arm B has no snapshot: take the lines and files of the cross-chat families out of the ledger and the project, and move the old cross transcript away,
+    so that the new chat cannot find them. The state folder of Lossless Handoff keeps what the old chat wrote (a stated limit, FR.10.17)."""
+    lp = os.path.join(ss.audit, "ledger.jsonl")
+    keep = [r for r in workgrade.read_ledger(lp) if r.get("family") not in cross_families]
+    with open(lp, "w", encoding="utf-8") as f:
+        f.write("".join(json.dumps(r, sort_keys=True) + "\n" for r in keep))
+    for root, _d, files in os.walk(ss.proj):
+        if os.sep + ".git" in root or os.sep + ".claude" in root:
+            continue
+        for fn in files:
+            if any(fam in fn for fam in cross_families):
+                os.remove(os.path.join(root, fn))
+
+
+def rerun_cross(ctx, seed, arms=("Af", "Af2")):
+    """FR.10.17: rerun only the cross phase (Af-x, Af2-x, B-x) of one finished seed from the saved state. The old cross rows and sessions are kept as *-cross-vN
+    files and taken out of results.jsonl and sessions.jsonl. A safety refusal stops the run (no retry). Returns 0, or 1 on a stop."""
+    cfg, run_dir = ctx.cfg, ctx.dir
+    problems, _est, _lines = rerun_cross_plan(run_dir, cfg, seed, arms)
+    if problems:
+        print("cannot rerun the cross phase: " + "; ".join(problems), file=sys.stderr)
+        return 2
+    n = 1
+    while os.path.isfile(os.path.join(run_dir, "results-cross-v%d.jsonl" % n)):
+        n += 1
+    for fname, key, val in (("results", "phase", "cross"), ("sessions", "kind", "cross")):
+        p = os.path.join(run_dir, fname + ".jsonl")
+        rows = read_jsonl(p) if os.path.isfile(p) else []
+        hit = lambda r: r.get("seed") == seed and r.get(key) == val and r.get("arm") in arms      # noqa: E731
+        void = [r for r in rows if hit(r)]
+        keep = [r for r in rows if not hit(r)]
+        with open(os.path.join(run_dir, "%s-cross-v%d.jsonl" % (fname, n)), "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r, sort_keys=True) + "\n" for r in void))
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r, sort_keys=True) + "\n" for r in keep))
+    for lab in arms:          # the state of the old cross sessions stays under a -v<n> name
+        old = ctx.state["sessions"].pop("s%d-%s-x" % (seed, lab), None)
+        if old is not None:
+            ctx.state["sessions"]["s%d-%s-x-v%d" % (seed, lab, n)] = old
+    ctx.state.pop("stopped", None)
+    cfg["stop_on_refusal"] = True
+    script = workgen.build_work(seed)
+    cross_fams = [script["plan"][7], script["plan"][8]]
+    for arm in [a for a in ("Af", "B") if (a == "B" and "B" in arms) or (a == "Af" and ("Af" in arms or "Af2" in arms))]:
+        name = "s%d-%s" % (seed, arm)
+        st = ctx.sess(name)
+        ss = WorkSession(ctx, name, seed, arm, st)
+        ss.prepare()
+        if arm == "B":
+            old = ctx.state["sessions"].get("s%d-B-x-v%d" % (seed, n), {})
+            if old.get("sid"):
+                pth = ss.transcript(old["sid"])
+                if os.path.exists(pth):
+                    shutil.move(pth, os.path.join(run_dir, "b-chat2-" + os.path.basename(pth)))
+            rewind_b_cross(ss, cross_fams)
+        st["cross_done"] = False
+        try:
+            run_work_cross(ctx, ss, rerun=True, only=arms)
+        except SafetyRefusal as e:
+            st["failure_class"] = "safety_refusal"
+            ctx.state["stopped"] = "safety refusal in the cross rerun of %s: %s" % (name, e)
+            ctx.save()
+            print("STOP: safety refusal in the cross rerun (%s). No retry." % name, file=sys.stderr)
+            return 1
+        except Pause:
+            ctx.save()
+            print("paused. Run the same command again to continue.", file=sys.stderr)
+            return 3
+        os.makedirs(os.path.join(run_dir, "ledgers"), exist_ok=True)
+        shutil.copyfile(os.path.join(ss.audit, "ledger.jsonl"), os.path.join(run_dir, "ledgers", "%s.jsonl" % name))
+        ctx.save()
+    print("cross rerun of seed %d done (old rows kept as results-cross-v%d.jsonl and sessions-cross-v%d.jsonl). Next: run.sh work-regrade %s" % (seed, n, n, cfg["run_id"]))
+    return 0
 
 
 def work_summary(ctx, ss):
@@ -2016,23 +2141,92 @@ def work_summary(ctx, ss):
            "auto_memory": "off (%s=1 and autoMemoryEnabled=false)" % MEMORY_ENV}
     if ss.arm == "Af":
         out["line_loaded"] = bool(gates.project_instructions(recs, ss.proj))
+        out["own_read_blocked"] = workgrade.own_read_blocked(recs, ss.own_transcripts())
         out["af_reads"] = fair.scan_reads(recs)
     if ss.arm in LH_ARMS:
         out["hook_receipts"] = len(read_jsonl(os.path.join(ss.statedir, "health.jsonl")))
-        out["handoff_injections"] = sum(1 for r in recs if "Pre-compaction handoff" in json.dumps(r))
-        out["decisions_injections"] = sum(1 for r in recs if "Project decisions for this repo" in json.dumps(r))
-        out["session_starts"] = 1
-        found, handoff = False, False
+        inj = workgrade.injection_counts(recs)
+        out["handoff_injections"], out["decisions_injections"], out["session_starts"] = inj["handoff"], inj["decisions"], inj["session_starts"]
+        found, names = False, []
         for root, _d, files in os.walk(ss.statedir):
             for f in files:
-                handoff = handoff or "handoff" in f.lower()
+                names.append(f)
                 try:
                     txt = open(os.path.join(root, f), encoding="utf-8", errors="replace").read()
                 except OSError:
                     continue
                 found = found or any(x["signoff"].split("TAG-")[1] in txt for x in ss.script["families"])
-        out["decisions_has_tag"], out["agent_handoff_written"] = found, handoff
+        out["decisions_has_tag"], out["agent_handoff_written"] = found, workgrade.handoff_file_written(names)
     return out
+
+
+def regrade_run(run_dir, say=print):
+    """$0 re-grade of a finished work run from the saved data (no model call). Keeps the old files as *-v1. Rebuilds sessions.jsonl fields that
+    came from the transcripts and the state folders (injection counts, session starts, handoff file, line loaded of the cross sessions) and the
+    Z first_build_dead field (from the saved ledger copy or the audit folder). Rows are never given a better grade: only diagnosis fields change."""
+    import work as workmod
+    cfg = json.load(open(os.path.join(run_dir, "config.json"), encoding="utf-8"))
+    state = json.load(open(os.path.join(run_dir, "state.json"), encoding="utf-8"))
+    base = work_base(cfg["work_base"])
+    for n in ("sessions.jsonl", "results.jsonl", "summary.md"):
+        p, v1 = os.path.join(run_dir, n), os.path.join(run_dir, n.replace(".", "-v1.", 1))
+        if os.path.isfile(p) and not os.path.isfile(v1):
+            shutil.copyfile(p, v1)
+    old = read_jsonl(os.path.join(run_dir, "sessions-v1.jsonl"))
+    vfiles = sorted(glob.glob(os.path.join(run_dir, "results-cross-v*.jsonl")))
+    voided = {(r.get("seed"), r.get("arm")) for f in vfiles for r in read_jsonl(f)}      # FR.10.17: the cross rows of these (seed, arm) were rerun. The v1 baseline holds the void ones
+    is_void = lambda r: (r.get("seed"), r.get("arm")) in voided      # noqa: E731
+    cur_cross_rows = [r for r in read_jsonl(os.path.join(run_dir, "results.jsonl")) if r.get("phase") == "cross" and is_void(r)] if voided else []
+    if voided:
+        old = [s for s in old if not (s.get("kind") == "cross" and is_void(s))] + [s for s in read_jsonl(os.path.join(run_dir, "sessions.jsonl")) if s.get("kind") == "cross" and is_void(s)]
+    new = []
+    for s in old:
+        stem = "%s%s-s%d-%s" % (PREFIX, cfg["run_id"], s["seed"], "Af" if s["arm"] == "Af2" else s["arm"])
+        proj = os.path.realpath(os.path.join(base, stem)) if os.path.isdir(os.path.join(base, stem)) else os.path.join(os.path.realpath(base), stem)
+        sid = s.get("sid") or state["sessions"].get(s["name"], {}).get("sid")
+        paths = [os.path.join(PROJECTS, slug(proj), "%s.jsonl" % sid)] + glob.glob(os.path.join(run_dir, "af-chat2-%s.jsonl" % sid))
+        path = next((p for p in paths if sid and os.path.isfile(p)), None)
+        recs = read_jsonl(path) if path else None
+        s = dict(s, regraded=True)
+        if recs is not None:
+            if s["arm"] in ("Af", "Af2"):
+                s["own_read_blocked"] = workgrade.own_read_blocked(recs, os.path.join(PROJECTS, slug(proj)))
+            if s.get("kind") == "cross" and s["arm"] in ("Af", "Af2"):
+                s["line_loaded"] = bool(gates.project_instructions(recs, proj))
+            if s.get("kind", "main") == "main" and s["arm"] == "Af":
+                s["line_loaded"] = bool(gates.project_instructions(recs, proj))
+            if s.get("kind", "main") == "main" and s["arm"] in LH_ARMS:
+                inj = workgrade.injection_counts(recs)
+                s["handoff_injections"], s["decisions_injections"], s["session_starts"] = inj["handoff"], inj["decisions"], inj["session_starts"]
+        if s.get("kind", "main") == "main" and s["arm"] in LH_ARMS and os.path.isdir(os.path.join(base, stem + "-state")):
+            names = [f for _r, _d, fs in os.walk(os.path.join(base, stem + "-state")) for f in fs]
+            s["agent_handoff_written"] = workgrade.handoff_file_written(names)
+        new.append(s)
+    with open(os.path.join(run_dir, "sessions.jsonl"), "w", encoding="utf-8") as f:
+        f.write("".join(json.dumps(x, sort_keys=True) + "\n" for x in new))
+    rows = read_jsonl(os.path.join(run_dir, "results-v1.jsonl")) if os.path.isfile(os.path.join(run_dir, "results-v1.jsonl")) else read_jsonl(os.path.join(run_dir, "results.jsonl"))
+    if voided:
+        rows = [r for r in rows if not (r.get("phase") == "cross" and is_void(r))] + cur_cross_rows
+    out_rows = []
+    zlo = {}
+    for r in rows:
+        if r.get("arm") == "Z" and r.get("phase", "same") == "same":
+            script = workgen.build_work(r["seed"])
+            led = None
+            for cand in (os.path.join(run_dir, "ledgers", "s%d-Z.jsonl" % r["seed"]), os.path.join(base, "%s%s-s%d-Z" % (AUDIT_PREFIX, cfg["run_id"], r["seed"]), "ledger.jsonl")):
+                if os.path.isfile(cand):
+                    led = workgrade.read_ledger(cand)
+                    break
+            if led is not None:
+                lo = zlo.get(r["seed"], 0)
+                hi = lo + r.get("ledger_lines", 0)
+                zlo[r["seed"]] = hi
+                r = dict(r, first_build_dead=workgrade.first_build_dead_z(script, workgrade.step_lines(led, lo, hi)))
+        out_rows.append(r)
+    with open(os.path.join(run_dir, "results.jsonl"), "w", encoding="utf-8") as f:
+        f.write("".join(json.dumps(x, sort_keys=True) + "\n" for x in out_rows))
+    say("regraded %d sessions and %d rows in %s (old files kept as *-v1)" % (len(new), len(out_rows), run_dir))
+    return 0
 
 
 def run_work_unit(ctx, seed, arm):
@@ -2055,6 +2249,9 @@ def run_work_unit(ctx, seed, arm):
                 bad = machine_state_problems(ss)
                 st["status"], st["reason"] = ("invalid", "machine state: " + "; ".join(bad)) if bad else ("done", None)
             ctx.save()
+            os.makedirs(os.path.join(ctx.dir, "ledgers"), exist_ok=True)       # keep the ledger: a re-grade needs it after the temp folders are gone
+            if os.path.isfile(os.path.join(ss.audit, "ledger.jsonl")):
+                shutil.copyfile(os.path.join(ss.audit, "ledger.jsonl"), os.path.join(ctx.dir, "ledgers", "%s.jsonl" % name))
             ctx.append("sessions.jsonl", work_summary(ctx, ss))
             return
         except Pause:
@@ -2171,7 +2368,39 @@ def build_work_cfg(kind, a):
             "limits": ["auto-memory is OFF in every arm", "3 compactions", "`Next work order.` is a user turn"]}
 
 
+def cmd_rerun_cross(a):
+    arms = tuple(x for x in (getattr(a, "arms", None) or "Af,Af2").replace(" ", ",").split(",") if x) if isinstance(getattr(a, "arms", None), str) or not getattr(a, "arms", None) else tuple(a.arms)
+    """run.sh work-stage1 --seed S --rerun-cross: the cross phase of seed S again, in the latest run of this kind (FR.10.17). --dry-run prints the estimate only."""
+    if getattr(a, "seed", None) is None:
+        print("--rerun-cross needs --seed S", file=sys.stderr)
+        return 2
+    last_file = os.path.join(RESULTS, ".last-%s" % a.kind)
+    prev = open(last_file).read().strip() if os.path.isfile(last_file) else ""
+    prev_dir = os.path.join(RESULTS, prev) if prev else ""
+    if not prev or not os.path.isfile(os.path.join(prev_dir, "config.json")):
+        print("no earlier run of kind %s" % a.kind, file=sys.stderr)
+        return 2
+    pcfg = json.load(open(os.path.join(prev_dir, "config.json"), encoding="utf-8"))
+    if a.seed not in pcfg["seeds"] or not pcfg.get("cross"):
+        print("run %s has no cross phase for seed %d" % (prev, a.seed), file=sys.stderr)
+        return 2
+    problems, est, lines = rerun_cross_plan(prev_dir, pcfg, a.seed, arms)
+    cap = a.cap_usd if a.cap_usd is not None else 5.0
+    if a.dry_run:
+        print("dry run: no model call. cross-phase rerun of seed %d in run %s (model %s, window %s)" % (a.seed, prev, pcfg["model"], pcfg["window"]))
+        print("ESTIMATE FOR THIS RERUN:\n  " + "\n  ".join(lines))
+        print("  total about $%.2f (cap $%.2f; the cap pauses the run, exit code 3)" % (est, cap))
+        print("  it replaces only the cross rows and sessions of seed %d (old ones kept as *-cross-v<N>.jsonl) and stops at the first safety refusal" % a.seed)
+        print("  problems: %s" % ("; ".join(problems) or "none (the folders, the snapshot and the state are present)"))
+        return 2 if problems else 0
+    ctx = Ctx(prev_dir, pcfg)
+    pcfg["budget_usd"] = round(ctx.state.get("spent", 0.0) + cap, 2)
+    return rerun_cross(ctx, a.seed, arms)
+
+
 def cmd_run_work(a):
+    if getattr(a, "rerun_cross", False):
+        return cmd_rerun_cross(a)
     cfg = build_work_cfg(a.kind, a)
     if a.dry_run:
         units = work_unit_list(cfg)
@@ -2319,6 +2548,8 @@ def parse_common(ap):
     ap.add_argument("--cap-usd", type=float, default=None, help="work-* kinds (FR.10): the cost cap of the run (same as --budget-usd; the preset has a default)")
     ap.add_argument("--seed", type=int, default=None, help="work-* kinds (FR.10): run ONE seed. It stops at the first safety refusal and runs pilot-check on the finished seed. "
                     "A later --seed S2 continues the latest run of the same kind (results/.last-<kind>) when that run has no S2 yet and its pilot-check passed")
+    ap.add_argument("--rerun-cross", action="store_true", help="work-* kinds with --seed S (FR.10.17): rerun only the cross phase (Af-x, Af2-x, B-x) of seed S in the latest run of the kind, "
+                    "from the saved state. It replaces only the cross rows (old ones kept as *-cross-vN), and stops at a safety refusal. Add --dry-run for the estimate")
     ap.add_argument("--new-run", action="store_true", help="work-* kinds with --seed: start a new run folder instead of continuing the latest one")
 
 
@@ -3166,6 +3397,8 @@ def main():
     md.add_argument("--cap-usd", type=float, help="cost cap of the run (default 10)")
     md.add_argument("--keep-forks", action="store_true", help="keep a copy of each fork transcript in the run folder (evidence that the CLAUDE.md loaded)")
     md.add_argument("--dry-run", action="store_true", help="print the forks and the estimate, then stop. No model call")
+    wr = sp.add_parser("work-regrade", help="FR.10: re-grade a finished work run from the saved data, no model call (old files kept as *-v1)")
+    wr.add_argument("run_id")
     sp.add_parser("estimate")
     sc =sp.add_parser("selfcheck")
     sc.add_argument("--model", default="haiku")
@@ -3177,7 +3410,7 @@ def main():
     c.add_argument("--dry-run", action="store_true")
     c.add_argument("--work-base")
     a = ap.parse_args()
-    return {"run": cmd_run, "resume": cmd_resume, "reprobe": cmd_reprobe, "md-probe": cmd_md_probe, "cleanup": cmd_cleanup, "selfcheck": cmd_selfcheck, "estimate": cmd_estimate}[a.cmd](a)
+    return {"run": cmd_run, "resume": cmd_resume, "reprobe": cmd_reprobe, "md-probe": cmd_md_probe, "work-regrade": lambda a: regrade_run(a.run_id if os.path.isdir(a.run_id) else os.path.join(RESULTS, a.run_id)), "cleanup": cmd_cleanup, "selfcheck": cmd_selfcheck, "estimate": cmd_estimate}[a.cmd](a)
 
 
 if __name__ == "__main__":

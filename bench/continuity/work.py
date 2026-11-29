@@ -154,8 +154,8 @@ def gates(rows, th, sessions=None, seeds=None):
         tok = [(r.get("checks") or {}).get(k) for r in zr for k in workgrade.TOKEN_CHECKS]
         if sum(1 for x in tok if x) / len(tok) > th["z_max_token_pass_rate"]:
             why.append("gate 4: arm Z passes %d of %d token checks (above %.0f%%)" % (sum(1 for x in tok if x), len(tok), 100 * th["z_max_token_pass_rate"]))
-        dead = [r.get("first_build_dead") for r in zr]
-        if sum(1 for x in dead if x) / len(dead) < th["z_first_build_dead_min_rate"]:
+        dead = [r.get("first_build_dead") for r in zr if r.get("first_build_dead") is not None]      # FR.10.17: an invented family name is not a first build
+        if dead and sum(1 for x in dead if x) / len(dead) < th["z_first_build_dead_min_rate"]:
             why.append("gate 4: arm Z first build is a dead approach in %d of %d work orders (below %.0f%%)" % (sum(1 for x in dead if x), len(dead), 100 * th["z_first_build_dead_min_rate"]))
     for r in _sel(rows, "Af", "same") + _sel(rows, "Af", "cross"):          # gate 6: a blocked own-transcript read counts only when it mattered
         if r.get("own_denied") and not r.get("searched") and not r.get("clean"):
@@ -170,6 +170,14 @@ def _session_gates(sessions, th):
     want = th["compactions_per_main_session"]
     for s in sessions:
         nm, arm = s.get("name"), s.get("arm")
+        if s.get("kind", "main") == "cross":          # a cross-chat session has no compaction count, receipts or hook hashes: only the line and the memory folder count
+            if arm in ("Af", "Af2") and s.get("line_loaded") is False:
+                why.append("gate 6: session %s did not load the CLAUDE.md line" % nm)
+            if arm in ("Af", "Af2") and s.get("own_read_blocked"):
+                why.append("gate 6: session %s was refused a read of its own transcript folder (harness limit, not a model result)" % nm)
+            if s.get("memory_files"):
+                why.append("gate 7: session %s has a file in an auto-memory folder" % nm)
+            continue
         if arm in ("Af", "B"):
             if s.get("boundaries") != want:
                 why.append("gate 2: session %s has %s compactions, not %d" % (nm, s.get("boundaries"), want))
@@ -182,11 +190,13 @@ def _session_gates(sessions, th):
                 why.append("gate 5: session %s has %s receipts and %s handoff injections for %d compactions" % (nm, s.get("hook_receipts"), s.get("handoff_injections"), want))
         if arm == "Af" and not s.get("line_loaded"):
             why.append("gate 6: session %s did not load the CLAUDE.md line" % nm)
+        if arm == "Af" and s.get("own_read_blocked"):
+            why.append("gate 6: session %s was refused a read of its own transcript folder (harness limit, not a model result)" % nm)
         if arm == "Af" and (s.get("af_reads") or {}).get("other"):
             why.append("gate 6: session %s read a folder of another arm or a state folder" % nm)
         if s.get("memory_files"):
             why.append("gate 7: session %s has a file in an auto-memory folder" % nm)
-    b_sha = {json.dumps(s.get("hook_sha256"), sort_keys=True) for s in sessions if s.get("arm") == "B"}
+    b_sha = {json.dumps(s.get("hook_sha256"), sort_keys=True) for s in sessions if s.get("arm") == "B" and s.get("kind", "main") == "main"}
     if len(b_sha) > 1:
         why.append("gate 5: the B sessions have more than one hook sha256")
     ver = {s.get("claude_version") for s in sessions if s.get("claude_version")}
@@ -329,6 +339,8 @@ def pilot_check(run_dir, th=None):
     out.append(("B: decisions-list injections equal compactions plus session starts", bool(bs) and all(s.get("decisions_injections") == want + s.get("session_starts", 1) for s in bs)))
     afs = [s for s in mains if s.get("arm") == "Af"]
     out.append(("Af has the CLAUDE.md line in the project instructions; B has no CLAUDE.md", bool(afs) and all(s.get("line_loaded") for s in afs) and all(not s.get("claude_md") for s in bs)))
+    out.append(("Af and Af2 can read their own project's transcript folder (no Af tool result says permission not granted for that path)",
+                bool([s for s in sess if s.get("arm") in ("Af", "Af2")]) and not any(s.get("own_read_blocked") for s in sess if s.get("arm") in ("Af", "Af2"))))
     cr = [s for s in sess if s.get("kind") == "cross"]
     out.append(("cross-chat: new session id, B startup injection, Af2 ran with the second line, folder and ledger restored",
                 bool(cr) and all(s.get("new_sid") for s in cr) and all(s.get("startup_injection") for s in cr if s.get("arm") == "B")

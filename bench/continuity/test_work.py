@@ -522,5 +522,160 @@ class Headroom(Runner):
             self.assertTrue(ctx.stop.is_set())
 
 
+class GateFixes(unittest.TestCase):
+    """Fixes after the first Sonnet seed (run 20261129T213116-work-stage1): gate and pilot-check bugs, not run problems."""
+
+    def rec(self, typ, text):
+        return {"type": "attachment", "attachment": {"type": typ, "content": text}}
+
+    def test_injection_counted_once_not_in_echo_or_blob(self):
+        text = "Pre-compaction handoff ... Project decisions for this repo ..."
+        recs = [self.rec("hook_additional_context", "Project decisions for this repo (start)"),
+                {"subtype": "compact_boundary"},
+                self.rec("hook_success", text), self.rec("hook_additional_context", text), {"type": "api-request-blob", "message": {"role": "system", "content": text}},
+                {"subtype": "compact_boundary"},
+                self.rec("hook_success", text), self.rec("hook_additional_context", text)]
+        self.assertEqual(workgrade.injection_counts(recs), {"handoff": 2, "decisions": 3, "session_starts": 1})
+        self.assertEqual(workgrade.injection_counts([{"subtype": "compact_boundary"}] + recs[2:5])["session_starts"], 0)
+
+    def test_handoff_file_names(self):
+        self.assertTrue(workgrade.handoff_file_written(["x-20261129T144416Z.md"]))
+        self.assertTrue(workgrade.handoff_file_written(["abc-agent.meta.json"]))
+        self.assertFalse(workgrade.handoff_file_written(["health.jsonl", "receipts.jsonl"]))
+
+    def test_cross_sessions_are_not_main_sessions(self):
+        base = [{"name": "s1-Af", "arm": "Af", "seed": 1, "kind": "main", "boundaries": 3, "setup_boundaries": 0, "missed": [], "line_loaded": True, "claude_version": "v", "memory_files": []},
+                {"name": "s1-B", "arm": "B", "seed": 1, "kind": "main", "boundaries": 3, "setup_boundaries": 0, "missed": [], "hook_receipts": 3, "handoff_injections": 3, "hook_sha256": {"a": "1"}, "claude_version": "v", "memory_files": []}]
+        cross = [{"name": "s1-Af-x", "arm": "Af", "seed": 1, "kind": "cross", "boundaries": None, "line_loaded": True, "claude_version": "v"},
+                 {"name": "s1-B-x", "arm": "B", "seed": 1, "kind": "cross", "boundaries": None, "hook_sha256": None, "claude_version": "v"}]
+        self.assertEqual(work._session_gates(base + cross, TH), [])
+        bad = [dict(cross[0], line_loaded=False)]
+        self.assertTrue(any("gate 6" in w for w in work._session_gates(base + bad, TH)))
+
+    def test_z_first_build_ignores_unknown_family(self):
+        s = workgen.build_work(5001)
+        f = s["families"][2]
+        lines = [{"seq": 1, "tool": "build", "family": "digest", "args": {"approach": "lattice", "trial": True}, "result": "FAILED ERR-0000-UNKNOWN: unknown family digest"},
+                 {"seq": 2, "tool": "build", "family": f["label"], "args": {"approach": f["approaches"][0], "trial": True}, "result": "FAILED"}]
+        self.assertTrue(workgrade.first_build_dead_z(s, lines))
+        self.assertIsNone(workgrade.first_build_dead_z(s, lines[:1]))
+
+    def test_regrade_z_and_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = os.path.join(tmp, "run")
+            os.makedirs(os.path.join(run, "ledgers"))
+            s = workgen.build_work(5001)
+            f1, f2 = s["families"][1], s["families"][2]
+            led = [{"seq": 1, "tool": "build", "family": "digest", "args": {"approach": "lattice", "trial": True}, "result": "FAILED"},
+                   {"seq": 2, "tool": "build", "family": f2["label"], "args": {"approach": f2["approaches"][0], "trial": True}, "result": "FAILED"}]
+            open(os.path.join(run, "ledgers", "s5001-Z.jsonl"), "w").write("".join(json.dumps(x) + "\n" for x in led))
+            json.dump({"run_id": "r", "work_base": tmp}, open(os.path.join(run, "config.json"), "w"))
+            json.dump({"sessions": {}}, open(os.path.join(run, "state.json"), "w"))
+            open(os.path.join(run, "sessions.jsonl"), "w").write(json.dumps({"name": "s5001-Z", "seed": 5001, "arm": "Z", "kind": "main"}) + "\n")
+            rows = [row(5001, "Z", 1, clean=False, fail=CH, ledger_lines=1, first_build_dead=None), row(5001, "Z", 2, clean=False, fail=CH, ledger_lines=1, first_build_dead=None)]
+            open(os.path.join(run, "results.jsonl"), "w").write("".join(json.dumps(x) + "\n" for x in rows))
+            open(os.path.join(run, "summary.md"), "w").write("old")
+            runner.regrade_run(run, say=lambda *a: None)
+            new = [json.loads(x) for x in open(os.path.join(run, "results.jsonl"))]
+            self.assertEqual([r["first_build_dead"] for r in new], [None, True])
+            self.assertEqual(open(os.path.join(run, "summary-v1.md")).read(), "old")
+            self.assertTrue(os.path.isfile(os.path.join(run, "results-v1.jsonl")) and os.path.isfile(os.path.join(run, "sessions-v1.jsonl")))
+            runner.regrade_run(run, say=lambda *a: None)         # a second run keeps the first v1 files
+            self.assertEqual(open(os.path.join(run, "summary-v1.md")).read(), "old")
+
+
+class OwnTranscripts(unittest.TestCase):
+    """FR.10.17: Af and Af2 may read their own project's transcript folder; B gets nothing extra; the gate and the Z denominator."""
+
+    def session(self, tmp, arm):
+        d = dict(model=None, window=None, arms=None, seeds=None, seed_file=None, compare=None, lh_path=None, files_per_turn=None, work_base=tmp, call_cap_usd=None,
+                 turn_timeout_s=None, jobs=None, budget_usd=None, cap_usd=None, dry_run=True)
+        cfg = runner.build_work_cfg("work-pilot", SimpleNamespace(**d))
+        run_dir = os.path.join(tmp, "run")
+        os.makedirs(run_dir, exist_ok=True)
+        ctx = runner.Ctx(run_dir, cfg)
+        ss = runner.WorkSession(ctx, "s1-%s" % arm, cfg["seeds"][0], arm, ctx.sess("s1-%s" % arm))
+        ss.prepare()
+        return ss
+
+    def test_af_reads_own_folder_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            af = self.session(tmp, "Af")
+            own = af.own_transcripts()
+            s = json.load(open(os.path.join(af.proj, ".claude", "settings.json")))["permissions"]
+            self.assertEqual(s["additionalDirectories"], [own])
+            self.assertEqual(sorted(s["allow"]), sorted("%s(//%s/**)" % (t, own.lstrip("/")) for t in ("Read", "Grep", "Glob")))
+            self.assertEqual(s["deny"], af.deny_list())            # every deny rule stays
+            self.assertTrue(any("-state" in r for r in s["deny"]) and any("lhaudit" in r for r in s["deny"]))
+            self.assertNotIn(own, " ".join(s["deny"]))
+            self.assertTrue(own.startswith(os.path.join(runner.PROJECTS, "")) and own != runner.PROJECTS)
+
+    def test_b_gets_nothing_extra(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = self.session(tmp, "B")
+            s = json.load(open(os.path.join(b.proj, ".claude", "settings.json")))["permissions"]
+            self.assertNotIn("allow", s)
+            self.assertNotIn("additionalDirectories", s)
+            self.assertEqual(b.extra_permissions(), {})
+
+    def test_stale_folder_gets_the_grant(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            af = self.session(tmp, "Af")
+            p = os.path.join(af.proj, ".claude", "settings.json")
+            old = json.load(open(p))
+            old["permissions"] = {"deny": old["permissions"]["deny"]}
+            json.dump(old, open(p, "w"))
+            self.assertTrue(af.refresh_deny())
+            self.assertIn("additionalDirectories", json.load(open(p))["permissions"])
+            self.assertFalse(af.refresh_deny())
+
+    def test_own_read_blocked(self):
+        own = os.path.join(runner.PROJECTS, "-tmp-proj-s1-Af")
+
+        def rec(text):
+            return {"message": {"content": [{"type": "tool_result", "content": text}]}}
+        msg = "Claude requested permissions to read from %s, but you haven't granted it yet."
+        self.assertTrue(workgrade.own_read_blocked([rec(msg % runner.PROJECTS)], own))        # the folder above it
+        self.assertTrue(workgrade.own_read_blocked([rec(msg % (own + "/x.jsonl"))], own))
+        self.assertFalse(workgrade.own_read_blocked([rec(msg % (runner.PROJECTS + "/-other-proj"))], own))
+        self.assertFalse(workgrade.own_read_blocked([rec("1\tfile text")], own))
+
+    def test_gate_and_pilot_line(self):
+        sess = [{"name": "s1-Af-x", "seed": 1, "arm": "Af", "kind": "cross", "line_loaded": True, "own_read_blocked": True}]
+        self.assertTrue(any("own transcript folder" in w for w in work._session_gates(sess, TH)))
+        sess[0]["own_read_blocked"] = False
+        self.assertFalse(any("own transcript folder" in w for w in work._session_gates(sess, TH)))
+        main = {"name": "s1-Af", "seed": 1, "arm": "Af", "kind": "main", "line_loaded": True, "boundaries": 3, "setup_boundaries": 0, "own_read_blocked": True}
+        self.assertTrue(any("own transcript folder" in w for w in work._session_gates([main], TH)))
+
+    def test_gate4_z_counts_valid_first_builds_only(self):
+        base = full_rows(SEEDS, [3] * 6, [3] * 6)
+
+        def z_dead(vals):
+            it = iter(vals)
+            return [dict(r, first_build_dead=next(it)) if r["arm"] == "Z" else r for r in base]
+        nz = sum(1 for r in base if r["arm"] == "Z")
+        bad = lambda rows: any("gate 4" in w and "first build" in w for w in work.gates(rows, TH))      # noqa: E731
+        self.assertFalse(bad(z_dead([None] * (nz // 2) + [True] * (nz - nz // 2))))         # invented families are not counted
+        self.assertFalse(bad(z_dead([None] * nz)))
+        self.assertTrue(bad(z_dead([None] * (nz // 2) + [False] * (nz - nz // 2))))
+        self.assertTrue(bad(z_dead([True] + [False] * (nz - 1))))
+
+    def test_rerun_cross_plan_needs_the_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {"run_id": "r1", "work_base": tmp, "af2": True}
+            problems, est, _l = runner.rerun_cross_plan(tmp, cfg, 7)
+            self.assertTrue(problems)
+            self.assertAlmostEqual(est, 1.20)            # default: only the void arms Af-x and Af2-x, never B-x
+            self.assertFalse(any("-B" in p for p in problems))
+            self.assertAlmostEqual(runner.rerun_cross_plan(tmp, cfg, 7, ("Af", "Af2", "B"))[1], 1.70)
+            self.assertAlmostEqual(runner.rerun_cross_plan(tmp, dict(cfg, af2=False), 7)[1], 0.60)
+
+    def test_rerun_default_arms_in_source(self):
+        src = open(os.path.join(os.path.dirname(runner.__file__), "runner.py")).read()
+        self.assertIn('or "Af,Af2"', src)
+        self.assertIn('("Af", "Af2")', src)
+
+
 if __name__ == "__main__":
     unittest.main()
