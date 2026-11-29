@@ -1963,6 +1963,8 @@ def find_node(root, nid):
 
 
 def cmd_describe(a, root):
+    if is_scratch(root, root):  # F93.b(4): a skipped session has no nodes; exit 0, no output, no folder
+        return []
     n = find_node(root, a.id)
     pt = n.get("pre_tokens")
     out = ["id: %s" % n["id"], "session: %s" % n["session"], "agent: %s" % (n.get("agent") or "none"),
