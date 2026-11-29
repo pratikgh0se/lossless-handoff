@@ -4,6 +4,11 @@ Lossless Handoff, formerly claude-handoff.
 
 ## [Unreleased]
 
+### Docs
+
+- README, `docs/evidence.md` and `hooks/claims.json` (new claim C12) disclose an exploratory test (2026-11-29, 6 seeds): plain Claude Code with one line in CLAUDE.md scored 120 of 120 on the no-hint questions, and the paired control without the line scored 92 of 120. The badge and the headline now show this next to the no-hint gap (100% vs 73%). The text "no instruction to search is necessary" becomes "the user does not have to write the instruction to search". Claim C11 points to C12.
+- `bench/continuity/SPEC.md` has a FR.9.8 note on the cost of the test ($36.75) and the raised caps.
+
 ## [0.25.0] - 2026-11-29
 
 Scratch sessions stay out of the live state, and the summary keeps the exact next step (hooks 1.27.0). Spec: F93 in `docs/spec.md`.
