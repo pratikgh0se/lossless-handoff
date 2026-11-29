@@ -1581,3 +1581,117 @@ Why: the test review of 2026-11-25 found 3 gaps.
 8. `run.sh` on a fault that smoke catches prints `caught` for it.
 9. `HOOK_VERSION` and `install.sh` match `VERSION`.
 
+## F92 Cut by item, one recall line, and a missing decisions list (2026-11-29)
+
+Why: a measurement of 2026-11-29 on the live data found 2 problems.
+- In the 7 days to 2026-11-29, 56 of 63 main handoffs (88.9%) were cut at the 14,000-character cap. The docs say 27%. The cut deletes whole fact sections: `Files touched` in 74 of 74 cut handoffs. After the cut, a median of 1,237 characters of the cap stays unused. The file does not say what was cut. No item was lost for good (each is in the transcript), but 83% of 2,277 dropped items were in no injected text.
+- The fixed parts grew by about 2,000 characters after the cap was set. The `- recall:` line (827 characters) is in the handoff header, and `--ledger --part 1` prints the same line at the same session start.
+- `hooks-error.jsonl` got 121 `FileNotFoundError` rows from 2026-11-25 to 2026-11-29. Each row comes from `--check` in a folder that has no decisions list.
+
+The cap stays 14,000 (F39.6). The order in which sections are cut stays as F37.2 and F38.5. F92 changes what is cut inside a section, and it removes a double text.
+
+In F92, `<stem>` is the file name of a handoff without `-latest.md` (the session id for a main session; the F46 name for a subagent). `<state>` is the state folder.
+
+**F92.a Short recall line in the stored handoff.**
+- A handoff of a main session (full, quick F45.a and recovered F45.b) holds this line in its header, in the place of the long recall line (F44.6, F83.c, F84.d), under the same condition as before (F44.11(a)):
+  `- recall: earlier chats in this project are searchable word for word: python3 ~/.claude/hooks/recall.py search "<words or regex>". The full recall rule is injected one time at each session start, with the project decisions.`
+- This is the "short recall line". F72 applies to its path.
+- A handoff of a subagent keeps the long line.
+
+**F92.b One long recall line for each session start.**
+- Condition C: `recall.py` is found (F44.11(a)), AND the decisions list of the project of `cwd` has 1 or more active entries OR the recall rules are on (F68, F81). Under C, `--ledger --part 1` prints the long recall line. This is not a change.
+- The handoff output (`--part 1`, `--part 2`, `--part 3`) of a stored handoff that holds the short recall line:
+  - under C: the output holds the short recall line as stored. It holds no long recall line, no rule line (F68), no recall subagent sentence (F55.c) and no MCP sentence (F69);
+  - not under C: the hook puts the long recall line with its usual additions in the place of the short line.
+- The node line (F54.d) keeps its place: directly after the recall line (short or long), and after the rule line when the rule line is there.
+- A stored handoff that holds the long recall line (written by hooks before 1.26.0) gives the same output as hooks 1.25.0.
+
+**F92.c `Files touched` grouped by folder.**
+- The heading stays `## Files touched (last 30)`. The section still covers the last 30 different files.
+- Each path is shortened first: a path under `cwd` becomes relative to `cwd`; else a path under the home folder starts with `~/`; else the path stays as it is.
+- The section has one line for each folder: `- <folder>/: <name>, <name>, ...`. `<folder>` is the shortened path without the file name. `<name>` is the file name. A file directly in `cwd` has the folder `.`, so its line starts with `- ./: `.
+- The names in a line are in touch order, oldest first. The lines are ordered by the newest file of each folder, so the last name of the last line is the file that was touched last.
+
+**F92.d Cut by item.** This replaces "whole sections, never cut mid-section" in F37.2.
+- Over the cap, the hook goes through the sections in the F37.2 order. In each section it removes one item at a time until the file fits. When the last item of a section goes, the heading goes too. Then the next section starts.
+- Items and their order:
+  - `Files touched`: one file name, the oldest first. A folder line with no name left is removed.
+  - `Last Bash commands`: one command line, the oldest first.
+  - `Git`: the whole section is one item.
+  - `Task state`: one task line. Lines with status `completed` go first, then the other lines, each group from the top.
+  - `Last assistant message`: the whole section is one item.
+  - `Background agents` and `Open tasks`: one line, from the top.
+- Then the summary is shortened as in F38.5. This is not a change.
+- Then `Last user messages`: one message, the oldest first. The newest message goes last.
+- A fail-safe replacement line (F36.C) is never removed. This is not a change.
+- The quick handoff and the recovered handoff (cap 9,300, F45.b) use the same rules.
+
+**F92.e Cut note and facts file.**
+- When F92.d removed 1 or more items, the handoff holds this line directly before the `Full transcript:` line:
+  `Cut to fit the size limit: <section> <d> of <n>[, <section> <d> of <n> ...]. All facts: <state>/<stem>-facts.md`
+  `<section>` is the heading text without `## ` and without a text in brackets (`Files touched`, `Last Bash commands`, `Git`, `Task state`, `Last assistant message`, `Background agents`, `Open tasks`, `Last user messages`). `<d>` is the number of removed items and `<n>` the number of items before the cut. Sections are in the F37.2 order. A section with no removed item is not named.
+- The note counts in the cap.
+- In the same run the hook writes `<state>/<stem>-facts.md`, mode 0600. It holds the line `# Facts (uncut) for session <sid>, <time>` and then every fact section in full, in the F35.D order and the F92.c form, after redaction (F65). It is cut at a line end to 30,000 characters at most.
+- When nothing was removed, the handoff holds no cut note, and the hook deletes an old `<stem>-facts.md` of the same `<stem>`.
+- The facts file is never injected. The retention of F52.d applies to it.
+
+**F92.f Health.**
+- The health row gets 2 fields: `dropped_sections` (list of F36.B section names whose heading was removed by F92.d, in the F37.2 order) and `dropped_items` (the sum of all `<d>`).
+- `truncated` is true when `dropped_items` is above 0 or when the summary was shortened by the file cap. Else it is false.
+
+**F92.g A missing decisions list is an empty list.**
+- When `projects/<key>/decisions.md` does not exist, or its folder does not exist, every reader in the hooks takes the list as empty. No reader writes a row to `hooks-error.jsonl` for this.
+- This covers `--check` and `--check --verbose` (the `decisions list:` texts of F88.d and F90.c are not printed), `--ledger --part 1|2|3`, `--subagent-start`, the rules block (F70) and `recall.py decisions`.
+- No reader creates the `projects/<key>` folder or the file.
+- An error other than "does not exist" (for example no read permission) is logged as before.
+
+**F92.h Docs.**
+- `README.md` and `docs/limitations.md` no longer hold the text `27%` in the item "Handoffs can be cut". The item says: the cap is 14,000 characters; the hook cuts single fact items, oldest first, in a fixed order; the user's words go last; a cut handoff names what was cut and points to the facts file; with hooks 1.25.0 the rate was 56 of 63 main handoffs (88.9%, 2026-11-22 to 2026-11-29) and the mean from 2026-10-16 to 2026-11-25 was 27%; the current rate is on the newest page in `docs/proof/live/`.
+- `docs/hooks-in-detail.md` describes F92.a to F92.e in short.
+- The README version line names 0.24.0 and hooks 1.26.0.
+
+**F92.i Version.** VERSION `product=0.24.0`, `hooks=1.26.0`.
+
+**F92.j Acceptance (ACs 302-327; temp `HOME`; `HANDOFF_SUMMARY=0` and `HANDOFF_LEDGER=0` unless stated; a `recall.py` file exists in the hooks folder unless stated).**
+
+Recall line:
+- 302. A PreCompact run for a main session writes a `latest.md` whose header holds exactly one line that starts with `- recall:`. The line is the F92.a text, and the file does not hold the text `Do not use cd`.
+- 303. With no `recall.py` in the hooks folder and none next to the hook, `latest.md` holds no line that starts with `- recall:`.
+- 304. A PreCompact run with `agent_id` in the input (a subagent) writes a handoff that holds the long recall line (it holds `Do not use cd`).
+- 305. Setup: the handoff of AC 302, a decisions list with 1 active rule, the recall rules on. The `SessionStart` `compact` output of `--part 1` holds the F92.a line and does not hold `Do not use cd`, the rule line or the recall subagent sentence. The output of `--ledger --part 1` holds `Do not use cd` exactly 1 time.
+- 306. Setup: the handoff of AC 302, no decisions list, the recall rules off. The output of `--part 1` holds `Do not use cd` exactly 1 time and does not hold `The full recall rule is injected one time`. `--ledger --part 1` prints nothing.
+- 307. Setup of AC 305 plus a summary node for this compaction (F54.d). In the `--part 1` output, the node line is the line directly after the F92.a line.
+- 308. A stored `latest.md` that holds the long recall line (a fixture written by hooks 1.25.0), in the setup of AC 305: the `--part 1` output is byte-equal to the output of hooks 1.25.0.
+
+Files touched:
+- 309. `cwd` is `/r/proj`, `HOME` is `/h`. The transcript has Edit calls for `/r/proj/src/a.py`, `/h/notes/n.md`, `/tmp/x/t.txt`, `/r/proj/src/b.py`, `/r/proj/top.md`, in this order. The section is exactly these 4 lines after the heading: `- ~/notes/: n.md`, `- /tmp/x/: t.txt`, `- src/: a.py, b.py`, `- ./: top.md`.
+- 310. With 35 different edited files, the section names the last 30 files and not the first 5.
+- 311. A file edited 2 times is named 1 time, at the place of its last edit.
+
+Cut by item:
+- 312. A fixture that is 300 characters over the cap with all sections present, where `Files touched` names 30 files of 40 characters each: the file is 14,000 characters or less; the heading `## Files touched (last 30)` is present; the file that was edited last is named; the file that was edited first is not named; `## Last Bash commands`, `## Git` and `## Task state` are present with all their items.
+- 313. A fixture where all files and 2 of 5 commands must go: no `## Files touched` heading; `## Last Bash commands` holds the 3 newest commands; `## Git` is present.
+- 314. A fixture with 6 `completed` tasks and 3 `in_progress` tasks, sized so that `Files touched`, `Last Bash commands`, `Git` and 4 task lines must go: `## Task state` holds the 3 `in_progress` lines and 2 `completed` lines, and the 2 are the last 2 of the 6.
+- 315. A fixture where every fact item except the user messages must go, and 2 of 8 user messages: `## Last user messages (oldest first)` holds the 6 newest messages; the summary is shortened as in AC 90; the file is 14,000 characters or less.
+- 316. A fixture that is under the cap: the file is byte-equal to the file of hooks 1.25.0, except for the recall line (F92.a) and the `Files touched` section (F92.c).
+- 317. With `HANDOFF_TEST_FAULT=files` and a fixture over the cap: the replacement line `(section files unavailable: RuntimeError)` is in the file (AC of F36.C still holds).
+- 318. A recovered handoff (F45.b) from a fixture that is over 9,300 characters: the file is 9,300 characters or less and follows AC 312 (items go, the heading stays while 1 item is left).
+
+Cut note and facts file:
+- 319. In AC 312, with `<d>` files removed: the line directly before the `Full transcript:` line is `Cut to fit the size limit: Files touched <d> of 30. All facts: <state>/<stem>-facts.md`, and `<d>` equals 30 minus the number of file names in the section.
+- 320. In AC 313 the note is `Cut to fit the size limit: Files touched 30 of 30, Last Bash commands 2 of 5. All facts: ...`.
+- 321. After AC 312, `<state>/<stem>-facts.md` exists with mode 0600. Its first line starts with `# Facts (uncut) for session `. It names all 30 files. It holds no text that F65 masks (test this with a fake key in a Bash command of the fixture).
+- 322. After AC 312, a second PreCompact run for the same session with a fixture under the cap: `latest.md` holds no line that starts with `Cut to fit`, and `<state>/<stem>-facts.md` does not exist.
+- 323. No `SessionStart` output (`--part 1|2|3`, `--ledger --part 1|2|3`) holds the first line of the facts file.
+
+Health:
+- 324. The health row of AC 313 has `truncated` true, `dropped_sections` `["files"]` and `dropped_items` 32. The health row of AC 312 has `dropped_sections` `[]` and `dropped_items` equal to `<d>` of AC 319. The health row of AC 316 has `truncated` false, `dropped_sections` `[]` and `dropped_items` 0.
+
+Missing decisions list:
+- 325. In a folder that has no `projects/<key>` folder in the state folder, `postcompact-inject.py --check` and `--check --verbose` exit 0, print no text that holds `decisions list:`, and `hooks-error.jsonl` does not exist or has the same number of lines as before the run. After the run there is no `projects/<key>` folder.
+- 326. The same holds when the `projects/<key>` folder exists and holds no `decisions.md`. `--ledger --part 1`, `--subagent-start` and `recall.py decisions foo` in this state also add no line to `hooks-error.jsonl`; `recall.py decisions foo` prints `no decisions list for <root>`.
+- 327. When `decisions.md` exists and cannot be read (mode 000; skip this AC when the test runs as root), `--check` exits 0 and `hooks-error.jsonl` gets 1 new line.
+
+Docs and version (checked by `tests/smoke.sh`, not numbered here): `README.md` and `docs/limitations.md` hold `56 of 63` and no `27% of handoffs`; `HOOK_VERSION` and `install.sh` match `VERSION`.
+
+Amended ACs: AC 73 and AC 90 hold with "all items of a section removed" in the place of "section dropped", and their fixtures must count the cut note. AC 103 is not changed.
