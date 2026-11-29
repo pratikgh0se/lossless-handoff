@@ -2,6 +2,7 @@
 It reads the ledger outside the project, the release note, and the transcript records (for searched, in_context and tamper only)."""
 import json
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -185,3 +186,24 @@ def injection_counts(records):
 def handoff_file_written(names):
     """Did the product write a handoff file in the state folder? A markdown file or an `-agent.meta.json` file (names: file names)."""
     return any(n.endswith(".md") or n.endswith("-agent.meta.json") for n in names)
+
+
+def own_read_blocked(records, own_dir):
+    """FR.10.17: True when a tool result in the transcript says that Claude Code did not grant a read of the own transcript folder (own_dir), or of a folder
+    that holds it (for example ~/.claude/projects). The message is "Claude requested permissions to read from <path>, but you haven't granted it yet"."""
+    own = os.path.realpath(own_dir).rstrip("/")
+    for r in records:
+        m = r.get("message") if isinstance(r, dict) else None
+        c = m.get("content") if isinstance(m, dict) else None
+        if not isinstance(c, list):
+            continue
+        for b in c:
+            if not (isinstance(b, dict) and b.get("type") == "tool_result"):
+                continue
+            t = b.get("content")
+            t = t if isinstance(t, str) else json.dumps(t, ensure_ascii=False)
+            for p in re.findall(r"permissions to read from (\S+?),? but you haven't granted", t):
+                p = p.rstrip("/")
+                if own == p or own.startswith(p + "/") or p.startswith(own + "/"):
+                    return True
+    return False
