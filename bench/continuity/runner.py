@@ -1699,6 +1699,39 @@ WORK_COST = {"Af": 8.70, "Af_cross": 0.60, "Af2_cross": 0.60, "B": 9.20, "B_hook
 WORK_TURNS = {"setup": workgen.SETUP_TURNS, "filler": 10, "wo": 7, "cross": 2}      # about 10 filler turns at 400k for 3 compactions
 
 
+WORK_FILL_FRACTION = 0.18      # a filler turn adds about this share of the window. The old 0.4 let a filler turn compact twice (post-compaction context about 30k plus 0.4 of the window)
+WORK_RESERVE_FRACTION = 0.15   # a work-order turn needs this share of the window as headroom (the Haiku pilots: 12k to 48k per turn, 48k with transcript reads)
+WORK_THRESHOLD_SLACK = 1000    # auto-compact fires at about window minus this (pilot: preTokens 78983 at window 80000)
+
+
+def work_files_per_turn(window):
+    """Filler files per turn for the work benchmark: about 18% of the window (2 at 80000, 11 at 400000)."""
+    return max(1, min(12, round(window * WORK_FILL_FRACTION / TOKENS_PER_FILE)))
+
+
+def last_context(records):
+    """Tokens in the context at the last request of a transcript (input + cache read + cache write), or 0."""
+    for r in reversed(records):
+        if isinstance(r, dict) and r.get("subtype") == "compact_boundary":
+            return 0       # no request since the compaction: the context is the summary only
+        m = r.get("message") if isinstance(r, dict) else None
+        u = m.get("usage") if isinstance(m, dict) else None
+        if r.get("type") == "assistant" and isinstance(u, dict):
+            return sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+    return 0
+
+
+def work_headroom(window, ctx_tokens):
+    """(room, reserve, ok): the room left below the compaction threshold against the reserve one work-order turn needs."""
+    room = window - WORK_THRESHOLD_SLACK - ctx_tokens
+    reserve = int(window * WORK_RESERVE_FRACTION)
+    return room, reserve, room >= reserve
+
+
+class HeadroomError(CallError):
+    pass
+
+
 def audit_rules(base):
     """Deny rules for the audit folder of the tools, for every arm. `python3 tools/build.py` stays allowed: its command does not name the folder (it comes from LHW_DIR)."""
     rules = ["%s(/%s/%s*/**)" % (t, base, AUDIT_PREFIX) for t in ("Read", "Grep", "Glob")]
@@ -1807,6 +1840,10 @@ def work_step(ctx, ss, wo, prompt, phase="same", label=None, z_sid=None):
     t0, c0 = time.time(), st.get("cost", 0.0)
     sha0 = tools_sha(ss.proj)
     ctx.check_budget()
+    if not z_sid and n0:
+        room, reserve, ok = work_headroom(ss.window, last_context(read_jsonl(tpath)))
+        if not ok:          # stop before the turn: it could compact inside the work order (SPEC FR.10.4)
+            raise HeadroomError("no headroom before WO-%d: %d tokens left below the compaction threshold, a work-order turn needs %d" % (wo, room, reserve))
     if z_sid:
         ss.call(prompt, "z", sid=z_sid, first=True)
     else:
@@ -2026,6 +2063,13 @@ def run_work_unit(ctx, seed, arm):
             return
         except SafetyRefusal as e:         # FR.10.10 gate 8: a refused session is rerun once from the start, the same rule for each arm
             st["failure_class"] = "safety_refusal"
+            if cfg.get("stop_on_refusal"):         # D63 and the one-seed pilot: no retry, the run stops at the first refusal
+                st["status"], st["reason"] = "failed", str(e)
+                ctx.state["stopped"] = "safety refusal in session %s" % name
+                ctx.stop.set()
+                ctx.save()
+                ctx.append("sessions.jsonl", work_summary(ctx, ss))
+                return
             if attempt == 1:
                 for pth in (ss.proj, ss.audit, ss.statedir):
                     shutil.rmtree(pth, ignore_errors=True)
@@ -2094,6 +2138,11 @@ def build_work_cfg(kind, a):
     th = work_thresholds()
     seeds_all = [int(x) for x in open(os.path.join(HERE, k["seed_file"])).read().split() if x.strip()]
     seeds = seeds_all[k["seed_skip"]:k["seed_skip"] + (a.seeds or k["seeds"])]
+    one = getattr(a, "seed", None)
+    if one is not None:
+        if one not in seeds_all:
+            raise SystemExit("--seed %d is not in %s" % (one, k["seed_file"]))
+        seeds = [one]
     if kind != "work-pilot" and any(s not in range(5001, 5007) for s in seeds):
         raise SystemExit("FR.10: the seeds must be 5001 to 5006 (seeds-work.txt), got %s" % seeds)
     if kind == "work-stage2" and not getattr(a, "compare", None) and not a.dry_run:
@@ -2112,7 +2161,8 @@ def build_work_cfg(kind, a):
     return {"run_id": "%s-%s" % (datetime.datetime.now().strftime("%Y%m%dT%H%M%S"), kind), "kind": kind, "gen_version": gen.GEN_VERSION, "work_version": workgen.WORK_VERSION,
             "model": model, "window": window, "arms": arms, "seeds": seeds, "n": [3], "types": [], "conditions": ["compact"], "phrasings": [], "probe_design": 0,
             "compare": getattr(a, "compare", None), "lh_path": lh, "lh_commit": sh(["git", "rev-parse", "--short", "HEAD"], cwd=lh) + ("+dirty" if dirty else ""),
-            "bench_commit": sh(["git", "rev-parse", "--short", "HEAD"], cwd=REPO), "files_per_turn": a.files_per_turn or max(1, min(12, round(window * 0.4 / 6000))),
+            "bench_commit": sh(["git", "rev-parse", "--short", "HEAD"], cwd=REPO), "files_per_turn": a.files_per_turn or work_files_per_turn(window),
+            "single_seed": one is not None, "stop_on_refusal": one is not None,
             "cross": bool(k.get("cross")), "af2": bool(k.get("af2")), "cost_scale": k.get("cost_scale", 1.0), "budget_usd": cap, "budget_preset": a.cap_usd is None and a.budget_usd is None,
             "work_base": work_base(a.work_base), "call_cap_usd": a.call_cap_usd or 1.50, "turn_timeout_s": a.turn_timeout_s or (420 if "haiku" in model else 900),
             "jobs": a.jobs or 2, "claude_version": sh(["claude", "--version"]), "allowed_tools": ALLOWED_TOOLS, "started": now_iso(), "command": " ".join(sys.argv),
@@ -2135,12 +2185,51 @@ def cmd_run_work(a):
         print("  basis: design section 8 (Sonnet); the hook calls of B are in the estimate but not in calls.jsonl. Auto-memory is OFF in every arm (a stated limit).")
         print("  Af sessions finish before any other arm starts. Run `run.sh cleanup --all` first.")
         return 0
+    last_file = os.path.join(RESULTS, ".last-%s" % a.kind)
+    prev = open(last_file).read().strip() if os.path.isfile(last_file) else ""
+    prev_dir = os.path.join(RESULTS, prev) if prev else ""
+    if getattr(a, "seed", None) is not None and not getattr(a, "new_run", False) and prev and os.path.isfile(os.path.join(prev_dir, "config.json")):
+        pcfg = json.load(open(os.path.join(prev_dir, "config.json"), encoding="utf-8"))
+        pst = json.load(open(os.path.join(prev_dir, "state.json"), encoding="utf-8")) if os.path.isfile(os.path.join(prev_dir, "state.json")) else {}
+        if a.seed in pcfg["seeds"]:
+            print("run %s already has seed %d; use run.sh resume %s, or --new-run" % (prev, a.seed, prev), file=sys.stderr)
+            return 2
+        if pst.get("pilot_check") and not all(pst["pilot_check"].values()):
+            print("run %s: the pilot-check of an earlier seed failed (%s). Not continuing. Fix the cause, or use --new-run" % (prev, pst["pilot_check"]), file=sys.stderr)
+            return 2
+        if pst.get("stopped"):
+            print("run %s stopped: %s. Not continuing. Use --new-run" % (prev, pst["stopped"]), file=sys.stderr)
+            return 2
+        pcfg["seeds"] = pcfg["seeds"] + [a.seed]
+        if a.cap_usd is not None:
+            pcfg["budget_usd"] = a.cap_usd
+        write_json(os.path.join(prev_dir, "config.json"), pcfg)
+        open(os.path.join(RESULTS, ".last"), "w").write(prev)
+        print("run", prev, "continues with seed", a.seed, "(same run folder; the summary covers all its seeds)")
+        ctx = Ctx(prev_dir, pcfg)
+        ctx.state.pop("stopped", None)
+        ctx.save()
+        return execute(ctx)
     run_dir = os.path.join(RESULTS, cfg["run_id"])
     os.makedirs(run_dir)
     write_json(os.path.join(run_dir, "config.json"), cfg)
     open(os.path.join(RESULTS, ".last"), "w").write(cfg["run_id"])
+    open(last_file, "w").write(cfg["run_id"])
     print("run", cfg["run_id"], "model", cfg["model"], "window", cfg["window"], "arms", cfg["arms"], "seeds", cfg["seeds"], "(auto-memory OFF in every arm)")
     return execute(Ctx(run_dir, cfg))
+
+
+def seed_pilot_check(ctx, seed):
+    """pilot_check on the rows and sessions of one finished seed. Returns [(line, ok)]."""
+    import work as workmod
+    rows = [r for r in workmod.dedupe_rows(read_jsonl(os.path.join(ctx.dir, "results.jsonl"))) if r.get("seed") == seed]
+    sess = [s for s in read_jsonl(os.path.join(ctx.dir, "sessions.jsonl")) if s.get("seed") == seed]
+    tmp = os.path.join(ctx.dir, "pilot-%d" % seed)
+    os.makedirs(tmp, exist_ok=True)
+    for name, items in (("results.jsonl", rows), ("sessions.jsonl", sess)):
+        with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(x) + "\n" for x in items))
+    return workmod.pilot_check(tmp, workmod.load_th())
 
 
 def execute_work(ctx):
@@ -2180,6 +2269,15 @@ def execute_work(ctx):
     else:
         ctx.state["status"] = "done"
     ctx.state["ended"] = now_iso()
+    if cfg.get("single_seed") and ctx.state["status"] == "done" and not ctx.state.get("stopped"):
+        seed = cfg["seeds"][-1]
+        res = seed_pilot_check(ctx, seed)
+        for line, ok in res:
+            print("%s  %s" % ("PASS" if ok else "FAIL", line))
+        ctx.state.setdefault("pilot_check", {})[str(seed)] = all(ok for _l, ok in res)
+        if not all(ok for _l, ok in res):
+            ctx.state["stopped"] = "pilot-check failed for seed %d" % seed
+            code = code or 1
     ctx.save()
     print("run %s: %s, spent $%.4f (hook calls of B are not counted), sessions not finished: %s" % (cfg["run_id"], ctx.state["status"], ctx.state["spent"], [n for n, s in ctx.state["sessions"].items() if s["status"] != "done"] or "none"))
     if code == 3:
@@ -2219,6 +2317,9 @@ def parse_common(ap):
     ap.add_argument("--jobs", type=int, default=None, help="sessions in parallel (default 2)")
     ap.add_argument("--budget-usd", type=float, default=None, help="pause cleanly when the total reaches this value")
     ap.add_argument("--cap-usd", type=float, default=None, help="work-* kinds (FR.10): the cost cap of the run (same as --budget-usd; the preset has a default)")
+    ap.add_argument("--seed", type=int, default=None, help="work-* kinds (FR.10): run ONE seed. It stops at the first safety refusal and runs pilot-check on the finished seed. "
+                    "A later --seed S2 continues the latest run of the same kind (results/.last-<kind>) when that run has no S2 yet and its pilot-check passed")
+    ap.add_argument("--new-run", action="store_true", help="work-* kinds with --seed: start a new run folder instead of continuing the latest one")
 
 
 # Arm O size model. Arm O never compacts, so its whole context must fit in its own window.

@@ -454,5 +454,73 @@ class Runner(unittest.TestCase):
             self.assertFalse(r1["nudged"])
 
 
+class Headroom(Runner):
+    def test_filler_sizing(self):
+        self.assertEqual(runner.work_files_per_turn(80000), 2)
+        self.assertEqual(runner.work_files_per_turn(400000), 11)
+        for w in (80000, 400000):       # a filler turn is about 18% of the window, never the old 40%
+            self.assertLess(runner.work_files_per_turn(w) * runner.TOKENS_PER_FILE / w, 0.25)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(runner.build_work_cfg("work-stage1", self.ns(tmp))["files_per_turn"], 11)
+
+    def test_headroom_numbers(self):
+        room, reserve, ok = runner.work_headroom(400000, 60000)       # context after a compaction at 400k
+        self.assertEqual((room, reserve, ok), (339000, 60000, True))
+        self.assertFalse(runner.work_headroom(400000, 340000)[2])
+        self.assertTrue(runner.work_headroom(80000, 60000)[2])
+        self.assertFalse(runner.work_headroom(80000, 70000)[2])
+
+    def test_last_context_stops_at_boundary(self):
+        a = {"type": "assistant", "message": {"usage": {"input_tokens": 5, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 20}}}
+        self.assertEqual(runner.last_context([a]), 1025)
+        self.assertEqual(runner.last_context([a, {"subtype": "compact_boundary"}]), 0)
+        self.assertEqual(runner.last_context([]), 0)
+
+    def test_work_step_stops_before_a_turn_without_headroom(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, ss = self.make_session(tmp, "Af")
+            tp = os.path.join(tmp, "t.jsonl")
+            with open(tp, "w") as f:
+                f.write(json.dumps({"type": "assistant", "message": {"usage": {"input_tokens": 1, "cache_read_input_tokens": ss.window - 100, "cache_creation_input_tokens": 0}}}) + "\n")
+            ss.transcript = lambda sid: tp
+            called = []
+            ss.turn = lambda p: called.append(p) or {}
+            with self.assertRaises(runner.HeadroomError):
+                runner.work_step(ctx, ss, 1, workgen.NEXT_PROMPT)
+            self.assertEqual(called, [])
+
+    def test_one_seed_cfg_and_stop_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c = runner.build_work_cfg("work-stage1", self.ns(tmp, seed=5002))
+            self.assertEqual(c["seeds"], [5002])
+            self.assertTrue(c["single_seed"] and c["stop_on_refusal"])
+            self.assertFalse(runner.build_work_cfg("work-stage1", self.ns(tmp))["stop_on_refusal"])
+            with self.assertRaises(SystemExit):
+                runner.build_work_cfg("work-stage1", self.ns(tmp, seed=4001))
+            tot, _ = runner.work_estimate(runner.build_work_cfg("work-stage1", self.ns(tmp, seed=5001, cap_usd=25.0)))
+            self.assertAlmostEqual(tot, 21.95, places=2)
+
+    def test_refusal_stops_the_run_without_a_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, ss = self.make_session(tmp, "Af")
+            ctx.cfg["stop_on_refusal"] = True
+            ctx.sess("s1-Af")["status"] = "new"
+            calls = []
+
+            def boom(c, s):
+                calls.append(1)
+                raise runner.SafetyRefusal("refused")
+            old = runner.run_work_session
+            runner.run_work_session = boom
+            try:
+                runner.run_work_unit(ctx, ctx.cfg["seeds"][0], "Af")
+            finally:
+                runner.run_work_session = old
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(ctx.state["sessions"]["s1-Af"]["status"], "failed")
+            self.assertIn("safety refusal", ctx.state["stopped"])
+            self.assertTrue(ctx.stop.is_set())
+
+
 if __name__ == "__main__":
     unittest.main()
