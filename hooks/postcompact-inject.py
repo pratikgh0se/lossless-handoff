@@ -322,11 +322,29 @@ SHORT_RECALL_MARK = "The full recall rule is injected one time"  # F92.a: the st
 _CWD = [None]  # F92.b: the cwd of this SessionStart event
 
 
+def ledger_hook_registered():
+    """F92.b amendment: a SessionStart hook command that holds `--ledger` is in ~/.claude/settings.json (HOME from the
+    environment). A missing, unreadable or unparsable file, or an unexpected shape, gives False."""
+    try:
+        with open(os.path.join(os.path.expanduser("~"), ".claude", "settings.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+        for grp in (cfg.get("hooks") or {}).get("SessionStart") or []:
+            for h in (grp.get("hooks") or []) if isinstance(grp, dict) else []:
+                if isinstance(h, dict) and isinstance(h.get("command"), str) and "--ledger" in h["command"]:
+                    return True
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return False
+
+
 def long_recall_follows():
-    """F92.b condition C: recall.py is found, and the decisions list of the project of cwd has 1 or more active entries
-    or the recall rules are on. Then `--ledger --part 1` prints the long recall line at this session start."""
+    """F92.b condition C: recall.py is found, HANDOFF_LEDGER is not 0, a SessionStart hook with `--ledger` is registered,
+    and the decisions list of the project of cwd has 1 or more active entries or the recall rules are on. Then
+    `--ledger --part 1` prints the long recall line at this session start."""
     try:
         if not recall_path():
+            return False
+        if (os.environ.get("HANDOFF_LEDGER") or "").strip() == "0" or not ledger_hook_registered():
             return False
         if recall_rules_on():
             return True
