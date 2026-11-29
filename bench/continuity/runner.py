@@ -2345,7 +2345,7 @@ def selfcheck_core(model, lh_path, work_base_arg, echo=False, fair=False):
     return ok_all, out
 
 
-def md_probe_sessions(src_id, base, seeds):
+def md_probe_sessions(src_id, base, seeds, run_dir=None):
     """FR.9: load the source run and build the Ctx (a new run folder, the source run id for the paths of the kept sessions) and one Af Session for each seed.
     Returns (cfg, state, ctx, sessions {seed: Session}, src_rows, seeds)."""
     src_dir = os.path.join(base, src_id)
@@ -2359,7 +2359,7 @@ def md_probe_sessions(src_id, base, seeds):
     use = ids if seeds is None else [x for x in ids if x in seeds]
     if not use:
         raise mdprobe.MdProbeError("md-probe: no seed to run (source seeds %s)" % ids)
-    ctx = Ctx(os.path.join(RESULTS, "%s-md-probe" % datetime.datetime.now().strftime("%Y%m%dT%H%M%S")), dict(cfg, budget_usd=mdprobe.BUDGET_USD))
+    ctx = Ctx(run_dir or os.path.join(RESULTS, "%s-md-probe" % datetime.datetime.now().strftime("%Y%m%dT%H%M%S")), dict(cfg, budget_usd=mdprobe.BUDGET_USD))
     ctx.script = lambda seed: ctx.scripts.setdefault(seed, gen.build(seed, cfg["gen_version"]))      # no scripts/ folder write: a dry run and a preflight stop create no results folder
     sess = {}
     for s in use:
@@ -2368,7 +2368,7 @@ def md_probe_sessions(src_id, base, seeds):
         st = copy.deepcopy(st0)
         st["done_forks"] = []        # the source forks are done; this run asks the neutral forks again
         sess[s] = Session(ctx, "s%d-Af" % s, s, "Af", st, "compact")
-        sess[s].cache_guard = lambda parent, u: None      # the CLAUDE.md line changes the prefix: the first fork of a parent writes it. This is expected, not a cold cache
+        sess[s].cache_guard = lambda parent, u: None      # every fork writes the whole prefix here (cold parents, new prompt per fork). This is expected, not a cold-cache fault
     return cfg, state, ctx, sess, gates.load_rows(src_dir), use
 
 
@@ -2393,26 +2393,36 @@ def md_probe_rebuild(ss, src_st, cfg):
 
 
 def md_probe_estimate(src_rows, calls, n_forks, n_seeds, cap=mdprobe.BUDGET_USD):
-    """(estimate, text). Mean cost of the Af neutral forks of the source run, plus one cold-prefix extra for each seed (the changed CLAUDE.md breaks the cache of the first fork)."""
-    forks = {}
-    for r in src_rows:
-        if r.get("arm") == "Af" and r.get("phrasing") == "neutral" and isinstance(r.get("fork_cost_usd"), (int, float)):
-            forks[r.get("fork_sid")] = r["fork_cost_usd"]
-    mean = sum(forks.values()) / len(forks) if forks else 0.1
-    n_blocks = 2 * n_seeds          # each seed has an md block and a control block; the first fork of a block writes the whole prefix (the CLAUDE.md differs between the blocks, and the parents are cold)
-    est = (n_forks - n_blocks) * mean + n_blocks * mdprobe.COLD_FORK_USD
-    return est, "%d warm forks x about $%.3f (mean of %d Af neutral forks in the source run) + %d cold first forks x about $%.2f (pilot 2026-11-29: $0.70 and $0.57) = about $%.2f (cap $%.0f)" % (
-        n_forks - n_blocks, mean, len(forks), n_blocks, mdprobe.COLD_FORK_USD, est, cap)
+    """(estimate, text). Every fork is cold: the kept main sessions are old, so no cache entry ends at the end of the parent history, and a fork with a new prompt cannot
+    read the prefix that an earlier fork wrote (that entry ends at the prompt of the earlier fork). So each fork writes the whole prefix, about $0.60."""
+    est = n_forks * mdprobe.COLD_FORK_USD
+    return est, "%d forks x about $%.2f (each fork writes the whole session prefix, about 130k tokens: mean of 20 forks in the run of 2026-11-29; the $0.06 of the FR.8 forks needed a warm parent cache) = about $%.2f (cap $%.0f)" % (
+        n_forks, mdprobe.COLD_FORK_USD, est, cap)
 
 
 def cmd_md_probe(a):
     """FR.9: rerun the Af neutral forks from the kept step-1 main sessions with a one-line CLAUDE.md in the Af project folder. Never reruns a main session."""
     base = os.path.realpath(a.results_base or RESULTS)
     types = [a.type] if a.type else list(mdprobe.TYPES)
+    resume = getattr(a, "resume", None)
+    run_dir, done, only_seeds = None, set(), ([a.seed] if a.seed else None)
     try:
         if a.type and a.type not in mdprobe.TYPES:
             raise mdprobe.MdProbeError("md-probe: --type must be one of %s" % ", ".join(mdprobe.TYPES))
-        cfg, state, ctx, sess, src_rows, seeds = md_probe_sessions(a.src, base, [a.seed] if a.seed else None)
+        if resume:       # a run that stopped (cap, error): run only the forks that have no result row. A finished row is never changed.
+            run_dir = os.path.join(RESULTS, resume)
+            try:
+                rcfg = json.load(open(os.path.join(run_dir, "config.json"), encoding="utf-8"))
+            except (OSError, ValueError):
+                raise mdprobe.MdProbeError("md-probe: no md-probe run to resume: %s" % run_dir)
+            if rcfg.get("kind") != "md-probe":
+                raise mdprobe.MdProbeError("md-probe: %s is not an md-probe run" % resume)
+            a.src = a.src or rcfg.get("md_probe_of")
+            only_seeds = only_seeds or [int(x) for x in rcfg.get("md_seeds") or []] or None
+            done = mdprobe.done_forks(read_jsonl(os.path.join(run_dir, "results.jsonl")))
+        if not a.src:
+            raise mdprobe.MdProbeError("md-probe: --from <fair6-step1 run id> is required (or --resume <md-probe run id>)")
+        cfg, state, ctx, sess, src_rows, seeds = md_probe_sessions(a.src, base, only_seeds, run_dir)
         bad = mdprobe.preflight(seeds, state.get("sessions", {}), lambda s: os.path.realpath(sess[s].proj), lambda s, sid: sess[s].transcript(sid),
                                 lambda tr: count_boundaries(tr)[0], src_rows, types=types)
     except mdprobe.MdProbeError as e:
@@ -2422,33 +2432,55 @@ def cmd_md_probe(a):
         print(mdprobe.preflight_message(bad), file=sys.stderr)
         return 2
     n_blocks = len(seeds) * len(types)
-    n_forks = 2 * n_blocks          # FR.9.7: a neutral_md fork and a neutral_re control fork for each (seed, type)
+    todo = mdprobe.missing_forks(seeds, types, done)      # FR.9.7: a neutral_md fork and a neutral_re control fork for each (seed, type); the forks with a row are not run again
+    todo_set = set(todo)
+    n_forks = len(todo)
     calls = read_jsonl(os.path.join(base, a.src, "calls.jsonl"))
     cap = a.cap_usd if a.cap_usd else mdprobe.BUDGET_USD
     ctx.cfg["budget_usd"] = cap
     est, txt = md_probe_estimate(src_rows, calls, n_forks, len(seeds), cap)
+    if resume:
+        print("md-probe RESUME of %s: %d forks have result rows and are kept, %d forks are missing and %s" % (
+            resume, 2 * n_blocks - n_forks, n_forks, "would run (dry run)" if a.dry_run else "run now"))
+        for s, label, t in todo:
+            print("  missing: seed %d %s %s" % (s, label, t))
     missing = [s for s in seeds if not os.path.isdir(os.path.realpath(sess[s].proj))]
     print("md-probe %s: source run %s, preflight OK (%d Af main session transcripts exist; %d project folders are missing and %s)" % (
         "DRY RUN (no model call)" if a.dry_run else "starts", a.src, len(seeds), len(missing), "will be recreated with the Af settings, git init and the generated workspace files" if missing else "none to recreate"))
     for s in seeds:
         print("  seed %d: forks %s, N=%d, block order %s, md CLAUDE.md line: %s" % (s, ",".join(types), mdprobe.CKPT, " then ".join(mdprobe.block_order(s)), mdprobe.MD_LINE))
-    print("fork count %d (%d neutral_md + %d neutral_re); estimate: %s" % (n_forks, n_blocks, n_blocks, txt))
+    print("fork count %d (%d neutral_md + %d neutral_re); estimate: %s" % (n_forks, sum(1 for k in todo if k[1] == mdprobe.LABEL), sum(1 for k in todo if k[1] == mdprobe.LABEL_RE), txt))
+    if resume:
+        print("the cap of this resume is $%.2f of new spend (the spend of the earlier part is kept in state.json as spent_before)" % cap)
     if est > cap:
         print("STOP: the estimate ($%.2f) is above the cap ($%.2f). Pass --cap-usd to set a higher cap." % (est, cap), file=sys.stderr)
         return 2
     if a.dry_run:
         return 0
+    if not todo:
+        print("md-probe: nothing to run, every fork has a result row")
+        return 0
     new_id = os.path.basename(ctx.dir)
-    os.makedirs(ctx.dir)
-    os.makedirs(os.path.join(ctx.dir, "scripts"))
-    for s in seeds:
-        write_json(os.path.join(ctx.dir, "scripts", "%d.json" % s), ctx.script(s))
-    cfg_out = {k: v for k, v in cfg.items() if k != "seeds"}      # no "seeds" key: the "seeds must be new" check of the fair presets reads results/*/config.json
-    write_json(os.path.join(ctx.dir, "config.json"), dict(cfg_out, md_seeds=seeds, run_id=new_id, kind="md-probe", md_probe_of=a.src, budget_usd=cap, phrasing_label=mdprobe.LABEL, md_line=mdprobe.MD_LINE))
+    if resume:
+        ctx.state["spent_before"] = ctx.state.get("spent_before", 0.0) + ctx.state.get("spent", 0.0)
+        ctx.state["spent"] = 0.0
+        ctx.state["status"] = "running"
+        ctx.save()
+        rcfg["resumes"] = (rcfg.get("resumes") or []) + [{"at": datetime.datetime.now().strftime("%Y%m%dT%H%M%S"), "cap_usd": cap, "missing_forks": n_forks}]
+        write_json(os.path.join(ctx.dir, "config.json"), rcfg)
+    else:
+        os.makedirs(ctx.dir)
+        os.makedirs(os.path.join(ctx.dir, "scripts"))
+        for s in seeds:
+            write_json(os.path.join(ctx.dir, "scripts", "%d.json" % s), ctx.script(s))
+        cfg_out = {k: v for k, v in cfg.items() if k != "seeds"}      # no "seeds" key: the "seeds must be new" check of the fair presets reads results/*/config.json
+        write_json(os.path.join(ctx.dir, "config.json"), dict(cfg_out, md_seeds=seeds, run_id=new_id, kind="md-probe", md_probe_of=a.src, budget_usd=cap, phrasing_label=mdprobe.LABEL, md_line=mdprobe.MD_LINE))
     open(os.path.join(RESULTS, ".last"), "w").write(new_id)
     rc = 0
     try:
         for s in seeds:
+            if not any(k[0] == s for k in todo):
+                continue
             ss = sess[s]
             ss.proj = os.path.realpath(ss.proj)
             sid = ss.st["sid"]
@@ -2458,16 +2490,19 @@ def cmd_md_probe(a):
             if a.keep_forks:
                 ss.keep_fork_dir = os.path.join(ctx.dir, "fork-transcripts")
             for label in mdprobe.block_order(s):        # FR.9.7: even seeds control first, odd seeds md first; the CLAUDE.md exists only in the md block
+                block = [t for t in types if (s, label, t) in todo_set]       # a resume skips the forks that have rows
+                if not block:
+                    continue
                 ss.row_extra = {"phrasing": label, "run": new_id, "md_probe": True, "md_probe_of": a.src}
                 ss.st["done_forks"] = []        # probe() skips a fork that is done: the block of the other label used the same keys
                 if label == mdprobe.LABEL:
                     with mdprobe.md_line(ss.proj):          # the CLAUDE.md is removed after the block, also after an error; the folder of another arm is never touched
-                        for t in types:
+                        for t in block:
                             ss.probe(t, mdprobe.CKPT, fork_of=sid, phrasing=mdprobe.prompt_phrasing(label))
                 else:
                     if os.path.lexists(mdprobe.md_path(ss.proj)):
                         raise mdprobe.MdProbeError("md-probe: a CLAUDE.md is in %s during the control block" % ss.proj)
-                    for t in types:
+                    for t in block:
                         ss.probe(t, mdprobe.CKPT, fork_of=sid, phrasing=mdprobe.prompt_phrasing(label))
     except (Fatal, CallError, Pause, SafetyRefusal, mdprobe.MdProbeError) as e:
         print("md-probe stopped: %s" % e, file=sys.stderr)
@@ -2505,7 +2540,8 @@ def main():
     rp.add_argument("--n", type=int, default=None, help="checkpoint (only when the rows come from several checkpoints)")
     rp.add_argument("--dry-run", action="store_true", help="print the estimate, then stop. No model call")
     md = sp.add_parser("md-probe", help="FR.9: rerun the Af neutral forks from the kept step-1 sessions with a one-line CLAUDE.md (label neutral_md)")
-    md.add_argument("--from", dest="src", required=True, help="the fair6-step1 run id (kept Af main sessions)")
+    md.add_argument("--from", dest="src", help="the fair6-step1 run id (kept Af main sessions). Optional with --resume (the run config holds it)")
+    md.add_argument("--resume", help="md-probe run id that stopped: run only the forks without a result row; keeps every finished row. --cap-usd is the cap of the new spend")
     md.add_argument("--results-base", help="folder that holds the source run (default: this checkout's results folder)")
     md.add_argument("--b-from", help="run id of fair6-step2 (arm B), for the B neutral counts in the summary")
     md.add_argument("--seed", type=int, help="pilot: one seed only")

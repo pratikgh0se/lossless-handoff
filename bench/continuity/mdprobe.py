@@ -14,7 +14,7 @@ CKPT = 10                                # N=10, as in FR.8
 LABEL_RE = "neutral_re"                  # FR.9.7 control: the same forks in the recreated folders, without the CLAUDE.md
 DRIFT_POINTS = 10                        # FR.9.7: neutral_re vs the original 88/120, in percentage points
 BUDGET_USD = 10.0                        # default cap (FR.9.7); `--cap-usd` sets another one
-COLD_FORK_USD = 0.65                     # the first fork of a block writes the whole prefix: $0.70 and $0.57 in the pilot of 2026-11-29
+COLD_FORK_USD = 0.60                     # EVERY fork writes the whole prefix (about 130k tokens): mean $0.604 of 20 cold forks in the run of 2026-11-29 (range $0.51 to $0.77)
 VERDICT_CLOSE_MIN = 114                  # of 120
 VERDICT_NOT_MAX = 100
 VERDICT_CLOSE = "one CLAUDE.md line closes the no-hint gap in this test"
@@ -37,6 +37,21 @@ def prompt_phrasing(label):
 def block_order(seed):
     """FR.9.7: even seeds run the control block first, odd seeds run the md block first."""
     return [LABEL_RE, LABEL] if seed % 2 == 0 else [LABEL, LABEL_RE]
+
+
+def all_forks(seeds, types):
+    """Every fork of the run in run order: [(seed, label, type)]. The order of the blocks follows block_order."""
+    return [(s, label, t) for s in seeds for label in block_order(s) for t in types]
+
+
+def done_forks(rows):
+    """{(seed, label, type)} of the forks that have a result row in a run (the label is the `phrasing` field of the row)."""
+    return {(r.get("seed"), r.get("phrasing"), r.get("type")) for r in rows if r.get("fork_sid") and r.get("phrasing") in (LABEL, LABEL_RE)}
+
+
+def missing_forks(seeds, types, done):
+    """The forks of the run that are not done yet, in run order."""
+    return [k for k in all_forks(seeds, types) if k not in done]
 
 
 def drifted(re_correct, re_n, ref=None):

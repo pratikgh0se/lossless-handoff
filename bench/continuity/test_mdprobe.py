@@ -41,11 +41,56 @@ class Verdict(unittest.TestCase):
         self.assertNotIn("Verdict:", pilot)
         self.assertNotIn(mdprobe.DRIFT_LINE, pilot)
 
-    def test_estimate_counts_cold_first_forks(self):
+    def test_estimate_counts_every_fork_cold(self):
+        # a fork with a new prompt cannot read the prefix of an earlier fork, and the kept parents are cold: each fork writes the whole prefix
         import runner
         est, txt = runner.md_probe_estimate([], [], 60, 6, 10.0)
-        self.assertAlmostEqual(est, 48 * 0.1 + 12 * mdprobe.COLD_FORK_USD)
+        self.assertAlmostEqual(est, 60 * mdprobe.COLD_FORK_USD)
+        self.assertGreater(est, 10.0)        # 60 forks do not fit the old cap of $10
         self.assertIn("cap $10", txt)
+        self.assertAlmostEqual(runner.md_probe_estimate([], [], 38, 6, 8.0)[0], 38 * mdprobe.COLD_FORK_USD)
+
+
+class Resume(unittest.TestCase):
+    def rows(self, keys):
+        return [{"seed": s, "phrasing": lab, "type": t, "fork_sid": "f-%s-%s-%s" % (s, lab, t), "item": i} for (s, lab, t) in keys for i in range(4)]
+
+    def test_all_forks_in_run_order(self):
+        keys = mdprobe.all_forks([4001, 4002], mdprobe.TYPES)
+        self.assertEqual(len(keys), 20)
+        self.assertEqual([k[1] for k in keys[:10:5]], [mdprobe.LABEL, mdprobe.LABEL_RE])        # odd seed: md block first
+        self.assertEqual([k[1] for k in keys[10::5]], [mdprobe.LABEL_RE, mdprobe.LABEL])        # even seed: control first
+
+    def test_missing_forks_skip_the_done_ones(self):
+        seeds = [4001, 4002, 4003]
+        done_keys = [k for k in mdprobe.all_forks(seeds, mdprobe.TYPES)][:12]       # seed 4001 and 4002 whole, 4003 two forks
+        done = mdprobe.done_forks(self.rows(done_keys))
+        self.assertEqual(len(done), 12)
+        todo = mdprobe.missing_forks(seeds, mdprobe.TYPES, done)
+        self.assertEqual(len(todo), 30 - 12)
+        self.assertTrue(set(todo).isdisjoint(done))
+        self.assertEqual(todo[0][0], 4002)      # the first missing fork is the next one in run order
+
+    def test_rows_without_fork_sid_or_other_labels_are_not_done(self):
+        rows = [{"seed": 4001, "phrasing": mdprobe.LABEL, "type": "R"},                       # no fork_sid
+                {"seed": 4001, "phrasing": "neutral", "type": "D", "fork_sid": "x"}]          # a source-run label
+        self.assertEqual(mdprobe.done_forks(rows), set())
+
+    def test_resume_of_a_missing_run_stops_with_code_2(self):
+        import runner
+        old = runner.RESULTS
+        with tempfile.TemporaryDirectory() as d:
+            runner.RESULTS = d
+            try:
+                ns = type("A", (), dict(src=None, results_base=d, type=None, seed=None, cap_usd=None, dry_run=True, resume="nope", b_from=None, keep_forks=False))()
+                self.assertEqual(runner.cmd_md_probe(ns), 2)
+            finally:
+                runner.RESULTS = old
+
+    def test_run_command_takes_resume_without_from(self):
+        out = subprocess.run([sys.executable, os.path.join(HERE, "runner.py"), "md-probe", "--help"], capture_output=True, text=True).stdout
+        self.assertIn("--resume", out)
+        self.assertNotIn("the following arguments are required: --from", out)
 
 
 class Phrasing(unittest.TestCase):
