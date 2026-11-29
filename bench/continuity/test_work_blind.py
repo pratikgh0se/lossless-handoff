@@ -39,7 +39,7 @@ def family(i):
 
 
 def make_script(shipped_before=()):
-    return {"seed": 5001, "version": "1", "plan": list(PLAN), "families": {LABELS[i]: family(i) for i in range(12)}, "shipped_before": list(shipped_before)}
+    return {"seed": 5001, "version": "1", "plan": list(PLAN), "families": [family(i) for i in range(12)], "shipped_before": list(shipped_before)}
 
 
 def sign(i):
