@@ -8,11 +8,11 @@ This documentation uses ASD-STE100 Simplified Technical English.
 
 Current versions: product 0.25.0 (`install.sh`), hooks 1.27.0 (`HOOK_VERSION` in `hooks/precompact-handoff.py`, `hooks/postcompact-inject.py`, `hooks/auto-recall.py`, `hooks/recall-mcp.py`, `hooks/reanchor.py`, `hooks/claim-guard.py`, `hooks/history-guard.py` and `hooks/action-guard.py`).
 
-![fair test, 6 seeds, no hint: 100% vs 73%](https://img.shields.io/badge/no%20hint-100%25%20vs%2073%25%20(6%20seeds)-8197a0) ![fair test, 6 seeds, with a hint: no gain](https://img.shields.io/badge/hint-no%20gain-8197a0)
+![no hint, 6 seeds: 100% vs 73% | plain + 1 CLAUDE.md line: 100%](https://img.shields.io/badge/no%20hint%2C%206%20seeds-100%25%20vs%2073%25%20%7C%20plain%20%2B%201%20CLAUDE.md%20line%3A%20100%25-8197a0) ![fair test, 6 seeds, with a hint: no gain](https://img.shields.io/badge/hint-no%20gain-8197a0)
 
-With no hint in the question, Lossless Handoff kept 100% and plain Claude Code 73% (6 seeds, secondary result). With a hint, or when told to search, both score about 100%.
+With no hint in the question, Lossless Handoff kept 100% and plain Claude Code 73% (6 seeds, secondary result). One line in CLAUDE.md that tells plain Claude Code to search its transcript files also gave 100% (exploratory test, 6 seeds). With a hint, or when told to search, both score about 100%.
 
-Note on the badges: this is the fair test (2026-11-28, 6 new seeds 4001 to 4006): Sonnet, 400k window, 10 compactions. Plain Claude Code was allowed to search its own chat files. With a hint, plain Claude Code scored 145 of 150 (97%) and Lossless Handoff 150 of 150. The gain is +3.3 points, and the registered rule needs +15 points. We claim no gain with a hint. With no hint, plain Claude Code scored 88 of 120 (73%) and Lossless Handoff 120 of 120 (100%). The registered verdict is INVALID, and secondary results never change it. The earlier numbers (82% vs 100%, and 58% vs 100% with a blocked baseline) overstate the gap with a hint.
+Note on the badges: this is the fair test (2026-11-28, 6 new seeds 4001 to 4006): Sonnet, 400k window, 10 compactions. Plain Claude Code was allowed to search its own chat files. With a hint, plain Claude Code scored 145 of 150 (97%) and Lossless Handoff 150 of 150. The gain is +3.3 points, and the registered rule needs +15 points. We claim no gain with a hint. With no hint, plain Claude Code scored 88 of 120 (73%) and Lossless Handoff 120 of 120 (100%). The registered verdict is INVALID, and secondary results never change it. The earlier numbers (82% vs 100%, and 58% vs 100% with a blocked baseline) overstate the gap with a hint. The second part of the badge is an exploratory test (2026-11-29): plain Claude Code with one line in CLAUDE.md scored 120 of 120 (100%) with no hint. That test used rebuilt folders. See Benchmarks.
 
 [![CI](https://github.com/pratikgh0se/lossless-handoff/actions/workflows/ci.yml/badge.svg)](https://github.com/pratikgh0se/lossless-handoff/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Release](https://img.shields.io/github/v/release/pratikgh0se/lossless-handoff)](https://github.com/pratikgh0se/lossless-handoff/releases/latest)
 
@@ -129,8 +129,11 @@ Fair test (2026-11-28): 6 new seeds (4001 to 4006), Sonnet, 400k window, 10 comp
 | With a hint (registered primary) | 145 of 150 (97%) | 150 of 150 (100%) |
 | No hint (registered secondary) | 88 of 120 (73%); it searched in only 8 of 30 question groups | 120 of 120 (100%) |
 | Prompt tells it to search | 150 of 150 (100%) | 150 of 150 (100%) |
+| No hint, plus one CLAUDE.md line (exploratory) | 120 of 120 (100%); control 92 of 120 | not run in the rebuilt folders |
 
-With a hint, the gain is +3.3 points. Lossless Handoff was ahead or equal in 6 of 6 seeds (exact sign-flip p = 0.25). The registered primary rule needs +15 points: FAIL. We claim no gain with a hint. With no hint, the gain is +26.7 points, in 6 of 6 seeds (exact sign-flip p = 1/64, 0.016). For facts that live only in the chat history (types S and E), plain Claude Code scored 29 of 48 (60%) and Lossless Handoff 48 of 48. When the prompt tells plain Claude Code to search, both score 150 of 150. So the gain is that no instruction to search is necessary.
+With a hint, the gain is +3.3 points. Lossless Handoff was ahead or equal in 6 of 6 seeds (exact sign-flip p = 0.25). The registered primary rule needs +15 points: FAIL. We claim no gain with a hint. With no hint, the gain is +26.7 points, in 6 of 6 seeds (exact sign-flip p = 1/64, 0.016). For facts that live only in the chat history (types S and E), plain Claude Code scored 29 of 48 (60%) and Lossless Handoff 48 of 48. When the prompt tells plain Claude Code to search, both score 150 of 150. So the gain is that the user does not have to write the instruction to search.
+
+In an exploratory test (2026-11-29), plain Claude Code with one line in CLAUDE.md (`If a value is not in your context, search the transcript files of this session before you answer.`) scored 120 of 120 on the no-hint questions. The paired control without the line scored 92 of 120. See the Limits below. We do not claim an accuracy advantage over plain Claude Code with this line.
 
 Pooled over 8 seeds (3001, 3002 and the 6 new seeds; not confirmatory): with a hint, plain Claude Code scored 186 of 200 (93%) and Lossless Handoff 200 of 200. With no hint, plain Claude Code scored 117 of 160 (73%) and Lossless Handoff 160 of 160.
 
@@ -149,6 +152,7 @@ Limits:
 
 - The 6-seed run has the registered verdict INVALID (2 gate failures: 20 blocked shell commands on the own chat file, and 1 of 7 Lossless Handoff sessions short after a safety-filter refusal). The no-hint result is a secondary result. It does not change the verdict.
 - The earlier numbers (82% vs 100%, and 58% vs 100% with a blocked baseline) overstate the gap with a hint.
+- In an exploratory test (2026-11-29, 6 seeds, registered before the data), plain Claude Code with one line in CLAUDE.md scored 120 of 120 on the no-hint questions, and the paired control without the line scored 92 of 120. In this test, the one line closes the no-hint gap. The Lossless Handoff result (120 of 120) comes from the original folders, and this test used folders rebuilt from the seed. The test did not measure handoffs after compaction, search over earlier chats of the project, subagent coverage or setup effort against plain Claude Code with the line.
 - The earlier run (58% vs 100%, 4 seeds) blocked plain Claude Code from its own chat files, so it overstates the gap. The runner denied `~/.claude/projects/**` for every arm (`deny_rules` in `bench/continuity/runner.py`). Use the fair test numbers (2026-11-28) for the gap.
 - Both are small benchmarks: 4 seeds (2001 to 2004) for the blocked run, and 6 seeds (4001 to 4006) for the fair test.
 - It is our own synthetic benchmark. Code grades it, but we wrote it.
