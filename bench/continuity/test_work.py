@@ -1,6 +1,7 @@
 """Unit tests for the FR.10 work continuity benchmark ($0, no model call). SPEC.md FR.10."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -652,6 +653,54 @@ class OwnTranscripts(unittest.TestCase):
         self.assertFalse(any("own transcript folder" in w for w in work._session_gates(sess, TH)))
         main = {"name": "s1-Af", "seed": 1, "arm": "Af", "kind": "main", "line_loaded": True, "boundaries": 3, "setup_boundaries": 0, "own_read_blocked": True}
         self.assertTrue(any("own transcript folder" in w for w in work._session_gates([main], TH)))
+
+    def test_void_transcripts_leave_the_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            af = self.session(tmp, "Af")
+            d = af.own_transcripts()
+            os.makedirs(d, exist_ok=True)
+            main = "m-main"
+            for n in (main + ".jsonl", "void-a.jsonl", "void-b.jsonl"):
+                open(os.path.join(d, n), "w").write("{}\n")
+            os.makedirs(os.path.join(d, "void-c"), exist_ok=True)
+            dest = os.path.join(tmp, "void-transcripts")
+            try:
+                self.assertEqual(sorted(runner.transcript_listing(af)), ["m-main", "void-a", "void-b", "void-c"])
+                moved = runner.quarantine_transcripts(af, main, dest)
+                self.assertEqual(sorted(moved), ["void-a", "void-b", "void-c"])
+                self.assertEqual(runner.transcript_listing(af), [main])        # exactly the main session transcript
+                self.assertEqual(sorted(os.listdir(dest)), ["void-a.jsonl", "void-b.jsonl", "void-c"])
+                self.assertEqual(runner.quarantine_transcripts(af, main, dest), [])
+            finally:
+                shutil.rmtree(d, ignore_errors=True)
+
+    def test_gate_folder_at_start(self):
+        s = {"name": "s1-Af2-x", "seed": 1, "arm": "Af2", "kind": "cross", "line_loaded": True, "own_read_blocked": False, "folder_at_start": ["a", "b", "c"]}
+        self.assertTrue(any("started with 3 transcripts" in w for w in work._session_gates([s], TH)))
+        self.assertFalse(any("started with" in w for w in work._session_gates([dict(s, folder_at_start=["a"])], TH)))
+        self.assertFalse(any("started with" in w for w in work._session_gates([{k: v for k, v in s.items() if k != "folder_at_start"}], TH)))
+
+    def test_refusal_is_the_whole_result_not_a_quote(self):
+        own = os.path.join(runner.PROJECTS, "-tmp-proj-s1-Af")
+        quote = "Claude requested permissions to read from %s, but you haven't granted it yet." % runner.PROJECTS
+
+        def rec(content):
+            return {"message": {"content": [{"type": "tool_result", "content": content}]}}
+        self.assertFalse(workgrade.own_read_blocked([rec("x.jsonl:4:" + quote + " (a grep line of an earlier chat)")], own))
+        self.assertFalse(workgrade.own_read_blocked([rec([{"type": "text", "text": "line 1\\n" + quote}])], own))
+        self.assertTrue(workgrade.own_read_blocked([rec([{"type": "text", "text": quote}])], own))
+        wrong_user = "Claude requested permissions to read from /Users/pratikghose/.claude/projects, but you haven't granted it yet."
+        self.assertFalse(workgrade.own_read_blocked([rec(wrong_user)], own))         # a model error (wrong user name), not our folder
+
+    def test_other_folders_denied_and_cd_allowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            af, b = self.session(tmp, "Af"), self.session(tmp, "B")
+            par = runner.PROJECTS.lstrip("/")
+            for pat in ("-Users-*", "-private-tmp*"):
+                self.assertIn("Read(//%s/%s/**)" % (par, pat), af.deny_list())
+            self.assertIn("Bash(cd:*)", af.allowed_tools())
+            self.assertNotIn("Bash(cd:*)", b.allowed_tools())
+            self.assertFalse(any("-private-var-folders" in r and "projects" in r and "Read(" in r and "lhbench-*-s*-Af" in r for r in af.deny_list()))      # the own folder is never denied
 
     def test_gate4_z_counts_valid_first_builds_only(self):
         base = full_rows(SEEDS, [3] * 6, [3] * 6)

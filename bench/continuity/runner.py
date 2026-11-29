@@ -39,6 +39,7 @@ LH_ARMS = ("B", "R", "K", "G", "P")   # arms with Lossless Handoff hooks: B defa
 MCP_TOOLS = "mcp__lossless-recall__search_earlier_chat mcp__lossless-recall__open_message"
 K_FILES = ("auto-recall.py", "recall-mcp.py", "reanchor.py")
 ALLOWED_TOOLS = "Read Grep Task Agent Bash(grep:*) Bash(cat:*) Bash(ls:*) Bash(head:*) Bash(tail:*) Bash(python3:*)"
+AF_BASH_EXTRA = "Bash(cd:*) Bash(sort:*) Bash(uniq:*) Bash(wc:*) Bash(cut:*)"       # FR.10.17 point 5: arm Af only
 TOOL_SEARCH = "ToolSearch"      # arm K only: Claude Code may defer MCP tools and load them through ToolSearch (env ENABLE_TOOL_SEARCH exists in 2.1.326)
 # Allow-listed environment of every `claude` call. The full shell environment is not passed (it holds CLAUDE_EFFORT, CLAUDE_CODE_CHILD_SESSION and more).
 ENV_ALLOW = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR",
@@ -1746,7 +1747,7 @@ class HeadroomError(CallError):
 def real_chat_rules():
     """FR.10.17: deny the transcripts of the owner's real projects below ~/.claude/projects (folder names start with -Users-; the bench folders start with
     -private-var-folders-). Af holds a grant for the whole parent folder, so no benchmark agent may read a real chat."""
-    pats = ["-Users-*"] + (["%s-*" % slug(HOME)] if not slug(HOME).startswith("-Users-") else [])
+    pats = ["-Users-*", "-private-tmp*"] + (["%s-*" % slug(HOME)] if not slug(HOME).startswith("-Users-") else [])
     rules = []
     for pat in pats:
         for t in ("Read", "Grep", "Glob"):
@@ -1839,6 +1840,12 @@ class WorkSession(Session):
 
     def cli_extra(self):
         return ["--add-dir", PROJECTS] if self.arm == "Af" else []
+
+    def allowed_tools(self, action_dir=None):
+        """Arm Af also gets Bash(cd:*) and a few read-only text tools. Claude Code checks each part of a compound command (`cd <folder> && grep ...`) and asked for approval
+        for the `cd` part, which a user would approve (second cross rerun of seed 5001). The Bash deny rules still match the whole command."""
+        base = super().allowed_tools(action_dir)
+        return base + " " + AF_BASH_EXTRA if self.arm == "Af" else base
 
     def claude_md(self, which="first"):
         """Arm Af only: the one CLAUDE.md line. which: first or second (Af2)."""
@@ -1997,6 +2004,27 @@ def restore_project(ss, snap):
     shutil.copyfile(os.path.join(snap, "ledger.jsonl"), os.path.join(ss.audit, "ledger.jsonl"))
 
 
+def transcript_listing(ss):
+    """The transcripts (session ids) in the project's transcript folder, sorted. A folder or file named <sid> or <sid>.jsonl counts once; the memory folder does not count."""
+    d = ss.own_transcripts()
+    names = {n[:-6] if n.endswith(".jsonl") else n for n in (os.listdir(d) if os.path.isdir(d) else []) if n != "memory"}
+    return sorted(names)
+
+
+def quarantine_transcripts(ss, keep_sid, dest):
+    """Move every transcript in the project's transcript folder except the main session (keep_sid) to dest. Returns the moved ids.
+    At the start of each cross chat the folder then holds what it held in the original cross phase: the main session transcript only."""
+    moved = []
+    d = ss.own_transcripts()
+    for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if n == "memory" or n == keep_sid or n == keep_sid + ".jsonl":
+            continue
+        os.makedirs(dest, exist_ok=True)
+        shutil.move(os.path.join(d, n), os.path.join(dest, n))
+        moved.append(n[:-6] if n.endswith(".jsonl") else n)
+    return moved
+
+
 def run_work_cross(ctx, ss, rerun=False, only=None):
     """The cross-chat phase (FR.10.5): a NEW session in the same folder, WO-7 and WO-8. Arm Af then Af2 (restore, second line); arm B once.
     rerun=True (FR.10.17): the folder of Af is put back to the snapshot before the first variant too."""
@@ -2028,6 +2056,14 @@ def run_work_cross(ctx, ss, rerun=False, only=None):
                 if os.path.exists(pth):
                     shutil.move(pth, os.path.join(ctx.dir, "af-chat2-" + os.path.basename(pth)))
             ss.claude_md("second")
+        folder_at_start = None
+        if label in ("Af", "Af2"):
+            if rerun:          # FR.10.17 point 5: the transcripts of earlier (void) cross attempts leave the folder
+                moved = quarantine_transcripts(ss, st["sid"], os.path.join(ctx.dir, "void-transcripts"))
+                if moved:
+                    print("preflight %s: moved %d earlier transcript(s) to void-transcripts: %s" % (xname, len(moved), ", ".join(moved)))
+            folder_at_start = transcript_listing(ss)
+            print("preflight %s: transcripts in the project folder at the start: %s" % (xname, ", ".join(folder_at_start) or "none"))
         xs = WorkSession(ctx, xname, ss.seed, ss.arm, xst)
         xs.proj = ss.proj
         xst["sid"] = xst.get("sid") or str(uuid.uuid4())
@@ -2045,6 +2081,7 @@ def run_work_cross(ctx, ss, rerun=False, only=None):
         ctx.append("sessions.jsonl", {"name": xname, "seed": ss.seed, "arm": label, "kind": "cross", "status": "done", "new_sid": xst["sid"] != st["sid"], "sid": xst["sid"],
                                      "line": line, "restored": restored, "line_loaded": (bool(gates.project_instructions(recs, ss.proj)) if label in ("Af", "Af2") else None),
                                      "own_read_blocked": (workgrade.own_read_blocked(recs, ss.own_transcripts()) if label in ("Af", "Af2") else None),
+                                     "folder_at_start": folder_at_start,
                                      "startup_injection": any(m in blob for m in ("Project decisions for this repo", "Project rules for this repo", "searchable word for word")),
                                      "cost_usd": round(xst.get("cost", 0.0), 4), "claude_version": xst.get("claude_version") or cfg["claude_version"]})
     st["cross_done"] = True

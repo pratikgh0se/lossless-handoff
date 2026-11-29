@@ -201,8 +201,13 @@ def own_read_blocked(records, own_dir):
             if not (isinstance(b, dict) and b.get("type") == "tool_result"):
                 continue
             t = b.get("content")
-            t = t if isinstance(t, str) else json.dumps(t, ensure_ascii=False)
-            for p in re.findall(r"permissions to read from (\S+?),? but you haven't granted", t):
+            texts = [t] if isinstance(t, str) else [x.get("text", "") for x in (t or []) if isinstance(x, dict)]
+            found = []
+            for x in texts:          # FR.10.17: the refusal is the WHOLE result. A grep result that quotes the text of an earlier refusal is not a refusal
+                m = re.match(r"\s*Claude requested permissions to read from (\S+?),? but you haven't granted", x)
+                if m:
+                    found.append(m.group(1))
+            for p in found:
                 p = p.rstrip("/")
                 if own == p or own.startswith(p + "/") or p.startswith(own + "/"):
                     return True

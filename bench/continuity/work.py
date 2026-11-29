@@ -175,6 +175,8 @@ def _session_gates(sessions, th):
                 why.append("gate 6: session %s did not load the CLAUDE.md line" % nm)
             if arm in ("Af", "Af2") and s.get("own_read_blocked"):
                 why.append("gate 6: session %s was refused a read of its own transcript folder (harness limit, not a model result)" % nm)
+            if arm in ("Af", "Af2") and s.get("folder_at_start") is not None and len(s["folder_at_start"]) != 1:
+                why.append("gate 6: session %s started with %d transcripts in its project folder (%s), not the main session only" % (nm, len(s["folder_at_start"]), ", ".join(s["folder_at_start"])))
             if s.get("memory_files"):
                 why.append("gate 7: session %s has a file in an auto-memory folder" % nm)
             continue
