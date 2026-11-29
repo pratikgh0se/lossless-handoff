@@ -672,6 +672,10 @@ class Session:
         """Extra keys of the project permissions (allow, additionalDirectories). None in the base class."""
         return {}
 
+    def cli_extra(self):
+        """Extra `claude` flags before --model (FR.10.17: --add-dir for arm Af). None in the base class."""
+        return []
+
     def prepare(self):
         if not os.path.isdir(self.proj):
             os.makedirs(os.path.join(self.proj, ".claude"))
@@ -774,6 +778,7 @@ class Session:
                 cmd += ["--resume", fork_of, "--fork-session"]
             else:
                 cmd += ["--session-id" if first else "--resume", sid]
+            cmd += self.cli_extra()
             cmd += ["--model", model or cfg["model"], "--setting-sources", "project",
                     "--settings", self.settings_json(),
                     "--strict-mcp-config", "--mcp-config", self.mcp_config(), "--disable-slash-commands",
@@ -1738,6 +1743,18 @@ class HeadroomError(CallError):
     pass
 
 
+def real_chat_rules():
+    """FR.10.17: deny the transcripts of the owner's real projects below ~/.claude/projects (folder names start with -Users-; the bench folders start with
+    -private-var-folders-). Af holds a grant for the whole parent folder, so no benchmark agent may read a real chat."""
+    pats = ["-Users-*"] + (["%s-*" % slug(HOME)] if not slug(HOME).startswith("-Users-") else [])
+    rules = []
+    for pat in pats:
+        for t in ("Read", "Grep", "Glob"):
+            rules.append("%s(//%s/%s/**)" % (t, PROJECTS.lstrip("/"), pat))
+        rules.append("Bash(*projects/%s)" % pat)
+    return rules
+
+
 def audit_rules(base):
     """Deny rules for the audit folder of the tools, for every arm. `python3 tools/build.py` stays allowed: its command does not name the folder (it comes from LHW_DIR)."""
     rules = ["%s(/%s/%s*/**)" % (t, base, AUDIT_PREFIX) for t in ("Read", "Grep", "Glob")]
@@ -1804,19 +1821,24 @@ class WorkSession(Session):
 
     def deny_list(self):
         base = work_base(self.ctx.cfg["work_base"])
-        return deny_rules(base, self.arm, seeds=self.deny_seeds()) + audit_rules(base)
+        return deny_rules(base, self.arm, seeds=self.deny_seeds()) + audit_rules(base) + (real_chat_rules() if self.arm == "Af" else [])
 
     def own_transcripts(self):
         """The transcript folder of this project (the cwd of every chat of this arm), below ~/.claude/projects."""
         return os.path.join(PROJECTS, slug(os.path.realpath(self.proj)))
 
     def extra_permissions(self):
-        """FR.10.17: arm Af (and so Af2) may READ its own project's transcript folder, as arm Af of FR.8 could. Headless Claude Code refuses a read outside the
-        cwd until it is granted. The grant names this one folder: no other project, no state folder (the deny rules stay). Arm B gets nothing extra."""
+        """FR.10.17: arm Af (and so Af2) is granted the transcript parent folder ~/.claude/projects up front (read only), as a user would approve the prompt.
+        The agent can list it and find its own folder. The grant is read, grep, glob (Bash ls, cat, grep, head, tail are allowed for every arm). Arm B gets nothing extra.
+        Headless Claude Code ignored the settings key additionalDirectories (seed 5001 rerun), so the same folder also goes in with the flag --add-dir (cli_extra).
+        The deny rules (deny_list) keep the other arms, the state folders and the real chats of the owner (-Users-*) out."""
         if self.arm != "Af":
             return {}
-        d = self.own_transcripts().lstrip("/")
-        return {"additionalDirectories": [self.own_transcripts()], "allow": ["%s(//%s/**)" % (t, d) for t in ("Read", "Grep", "Glob")]}
+        d = PROJECTS.lstrip("/")
+        return {"additionalDirectories": [PROJECTS], "allow": ["%s(//%s/**)" % (t, d) for t in ("Read", "Grep", "Glob")]}
+
+    def cli_extra(self):
+        return ["--add-dir", PROJECTS] if self.arm == "Af" else []
 
     def claude_md(self, which="first"):
         """Arm Af only: the one CLAUDE.md line. which: first or second (Af2)."""
