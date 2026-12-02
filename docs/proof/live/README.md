@@ -8,4 +8,4 @@ Newest first. Each date links to its page.
 
 | Date | Hooks | Real compactions (7d) | Missed (7d) | Lossless recall (7d) | Hook errors (7d) | Problems | Worst verdict |
 |---|---|---|---|---|---|---|---|
-| [2026-12-01](2026-12-01.md) | 1.27.0 | 68 | 0 | 96.8% | 125 | 10 | problem |
+| [2026-12-02](2026-12-02.md) | 1.27.0 | 67 | 1 | 100.0% | 125 | 9 | problem |
