@@ -15,6 +15,7 @@ Every setting and every file that the hooks write. This page is part of the [doc
 | `HANDOFF_LEDGER_TIMEOUT` | Seconds to wait for the decisions update (1-300). Default 100. The PreCompact hook timeout is 150. |
 | `HANDOFF_HAIKU_FALLBACK=0` | Legacy switch from 0.1.x; still honoured and also disables the fresh summary. |
 | `RECALL_EMBED_URL`, `RECALL_EMBED_MODEL`, `RECALL_EMBED_BACKEND`, `RECALL_EMBED_KEY` | Meaning search backend. Defaults: Ollama at `http://localhost:11434`, model `bge-m3`. Backend `openai` works with any `/v1/embeddings` server; the key is an optional Bearer token. |
+| `RECALL_TIMEOUT` | Wall-clock limit in seconds of one `recall.py` read command (`search`, `open`, `user`, `handoffs`, `map`, `describe`, `nodes`, `history`, `decisions`). Default 90, below the 120-second default of the Claude Code Bash tool. At the limit the command stops, prints the reason on stderr and exits 124. `0` turns the limit off. A value that is not a number counts as 90. `index` and `session-end` have no limit. |
 | `HANDOFF_RETENTION_DAYS` | Days to keep handoff `*.md` files. Default 365. `0` keeps them forever. A value that is not a whole number counts as 365. The `*-degraded.json`, `*-last-health.json` and `*-pending.json` files always use 14 days. |
 | `HANDOFF_REANCHOR=0` | Switch off the re-anchor hook at run time (see [Re-anchor](recall.md#re-anchor-and-claim-guard)). It then prints nothing. |
 | `HANDOFF_REANCHOR_TOKENS=N` | Tokens of context growth between two re-anchors. A whole number from 10,000 to 500,000. Any other value means 50,000. |

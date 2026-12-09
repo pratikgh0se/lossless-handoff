@@ -18,6 +18,7 @@ import operator
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -2642,6 +2643,44 @@ def build_parser():
     return ap
 
 
+class RecallTimeout(BaseException):
+    """F94: the wall-clock limit of one read command ended. BaseException, so no `except Exception` hides it."""
+
+
+DEFAULT_TIMEOUT = 90  # F94: below the 120 s default of the Claude Code Bash tool, so the model sees why
+TIMED_CMDS = {"search", "open", "user", "handoffs", "map", "describe", "nodes", "history", "decisions"}
+
+
+def recall_timeout():
+    """F94: seconds from RECALL_TIMEOUT (0 = off); a bad or empty value gives the default."""
+    raw = (os.environ.get("RECALL_TIMEOUT") or "").strip()
+    try:
+        v = float(raw) if raw else DEFAULT_TIMEOUT
+    except ValueError:
+        v = DEFAULT_TIMEOUT
+    if v != v:  # nan
+        v = DEFAULT_TIMEOUT
+    return min(v, 604800.0) if v > 0 else 0.0  # cap 7 days: setitimer refuses inf and huge values
+
+
+def _on_alarm(signum, frame):
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.alarm(5)  # F94: hard stop: if the clean-up hangs, the OS ends the process 5 s later
+    raise RecallTimeout()
+
+
+def arm_timeout(seconds):
+    if seconds > 0 and hasattr(signal, "setitimer"):
+        signal.signal(signal.SIGALRM, _on_alarm)
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+
+
+def disarm_timeout():
+    if hasattr(signal, "setitimer"):
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.alarm(0)
+
+
 def emit(lines, cap=OUT_CAP):
     text = "\n".join(lines)
     if len(text) > cap:
@@ -2654,6 +2693,7 @@ def main(argv):
     try:
         return _main(argv)
     finally:
+        disarm_timeout()
         if os.environ.get("RECALL_STATS"):  # F85.d: the last line on stderr
             sys.stderr.write("recall stats: transcripts_opened=%d lines_parsed=%d rg_calls=%d ms=%d\n"
                              % (len(STATS["opened"]), STATS["lines_parsed"], STATS["rg_calls"],
@@ -2666,6 +2706,8 @@ def _main(argv):
         a = build_parser().parse_args(argv)
         if a.cmd == "search":
             a.subagents = not a.no_subagents  # F57.a: subagent transcripts are in scope by default
+        limit = recall_timeout() if a.cmd in TIMED_CMDS else 0.0
+        arm_timeout(limit)
         if a.cmd == "session-end":
             return cmd_session_end()
         if a.cmd == "index" and a.all:
@@ -2709,6 +2751,12 @@ def _main(argv):
         return 1
     except BrokenPipeError:
         return 0
+    except RecallTimeout:  # F94: a runaway search ends with a reason, not hours of CPU
+        disarm_timeout()
+        sys.stderr.write("recall.py: %s stopped after %g s (limit RECALL_TIMEOUT, 0 = off). The pattern is too slow "
+                         "or the scope is too large. Use fewer or plainer words, --fixed, or narrow it with "
+                         "--session or --node.\n" % (a.cmd, limit))
+        return 124
 
 
 if __name__ == "__main__":
