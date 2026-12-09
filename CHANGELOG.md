@@ -7,6 +7,7 @@ Lossless Handoff, formerly claude-handoff.
 ### Fixed
 
 - A `recall.py` read command now stops at a wall-clock limit (`RECALL_TIMEOUT`, default 90 s, `0` = off) with exit 124 and a reason on stderr. Before, a pattern with nested repeats such as `(x+x+)+y` made Python's regex engine run with no end on a line that holds `recall.py`: 3 searches ran for 17 to 19 hours at about 100% CPU. The limit is a `BaseException`, so no `except Exception` hides it, and the OS ends the process 5 s later if the clean-up hangs. Spec: F94 in `docs/spec.md`.
+- The transcript list of `recall.py` is sorted by path. A record copied into a second session file is now shown under the same session on every file system. Before, the order came from the file system, and the F73 smoke test failed at random on Linux.
 
 ### Docs
 

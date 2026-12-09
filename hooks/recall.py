@@ -470,9 +470,9 @@ def in_scope_transcripts(root, include_sub):
     root_real = os.path.realpath(root)
     idx = load_index()
     dirty = False
-    files = [(p, False) for p in glob.glob(os.path.join(PROJECTS_DIR, "*", "*.jsonl"))]
+    files = [(p, False) for p in sorted(glob.glob(os.path.join(PROJECTS_DIR, "*", "*.jsonl")))]  # F94.e: stable order
     if include_sub:
-        files += [(p, True) for p in glob.glob(os.path.join(PROJECTS_DIR, "*", "*", "subagents", "*.jsonl"))]
+        files += [(p, True) for p in sorted(glob.glob(os.path.join(PROJECTS_DIR, "*", "*", "subagents", "*.jsonl")))]
     res = []
     for p, sub in files:
         try:

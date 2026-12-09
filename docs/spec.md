@@ -1838,6 +1838,7 @@ Why: 3 `recall.py search` processes ran for 17 to 19 hours at about 100% CPU. A 
 - F94.a: the read commands `search`, `open`, `user`, `handoffs`, `map`, `describe`, `nodes`, `history` and `decisions` run under a wall-clock limit of `RECALL_TIMEOUT` seconds. Default 90. `0` or a negative number turns the limit off. An empty value, or a value that is not a number (also `nan`), gives 90. A value above 604,800 (7 days, also `inf`) counts as 604,800. `index`, `index --all`, `session-end`, `scratch-check` and `clean-scratch` have no limit.
 - F94.b: at the limit the command writes one line to stderr that starts with `recall.py: <command> stopped after <seconds> s (limit RECALL_TIMEOUT, 0 = off)` and exits 124. A child `rg` process is ended too.
 - F94.c: the stop cannot be caught by an `except Exception` block. If the clean-up does not end within 5 s, the process ends by `SIGALRM`.
+- F94.e: the transcript list is sorted by path, so the owner of a copied record (same uuid in two files) is the same on every file system. Before, the `glob` order of ext4 made F73 entry 1 flaky on Linux CI.
 - F94.d: a module that loads `recall.py` (auto-recall, the guards, the post-compaction inject) gets no limit, because only the command line entry sets it.
 
 Acceptance:
