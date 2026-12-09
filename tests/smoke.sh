@@ -4222,6 +4222,25 @@ ok "F91.7, F91.8: 20 or more faults, the 10 named types, each diff applies, a fa
 f90_versions_ok "$ROOT" "$ROOT/VERSION" && [ "$(grep -c -- '--shape-census' "$ROOT/install.sh")" -ge 2 ] || fail "F91.9: versions, or the nightly census, differ"
 ok "F91.9: HOOK_VERSION and install.sh match VERSION; the nightly job runs the census"
 
+# F94: a read command stops at its wall-clock limit (RECALL_TIMEOUT), with exit 124 and a reason
+D94="$T/f94"; mkdir -p "$D94/home/.claude/projects/-f94-proj" "$D94/proj"
+python3 - "$D94" <<'PY'
+import json, sys
+d = sys.argv[1]
+rec = {"type": "user", "message": {"role": "user", "content": "python3 recall.py search " + "x" * 40},
+       "timestamp": "2026-12-08T00:00:00Z", "sessionId": "f94s", "cwd": d + "/proj"}
+open(d + "/home/.claude/projects/-f94-proj/f94s.jsonl", "w").write(json.dumps(rec) + "\n")
+PY
+t94=$(date +%s); rc=0
+o="$(HOME="$D94/home" RECALL_TIMEOUT=2 python3 "$H/recall.py" search '(x+x+)+y' --keyword --cwd "$D94/proj" 2>&1)" || rc=$?
+[ "$rc" = 124 ] || fail "F94.1: exit $rc, not 124: $o"
+[ $(( $(date +%s) - t94 )) -le 8 ] || fail "F94.1: the stop took more than 8 s"
+grep -q '^recall.py: search stopped after 2 s (limit RECALL_TIMEOUT, 0 = off)' <<<"$o" || fail "F94.1: message: $o"
+! pgrep -f "$H/recall.py search (x+x+)" >/dev/null || fail "F94.1: a recall.py process is left"
+rc=0; o="$(HOME="$D94/home" RECALL_TIMEOUT=0 python3 "$H/recall.py" search 'xxxx' --keyword --fixed --cwd "$D94/proj" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q '1 hits shown of 1' <<<"$o" || fail "F94.2: RECALL_TIMEOUT=0 search: exit $rc: $o"
+ok "F94.1, F94.2: a slow search stops at RECALL_TIMEOUT with exit 124 and leaves no process; 0 turns the limit off"
+
 "$ROOT/uninstall.sh" >"$T/un.out"
 python3 - "$S" "$T/original.json" <<'PY'
 import json, sys

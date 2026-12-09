@@ -1830,3 +1830,17 @@ Docs and version (checked by `tests/smoke.sh`, not numbered here): `README.md` h
 - 358. `tools/mutation/run.sh --list` still prints 20 or more faults and every diff applies with `git apply --check` on main (AC 7 of F91).
 
 Amended ACs: AC 103 holds ("summary capped at 4,000": the text is 4,000 or less). AC 90 holds. Earlier recall ACs run in a temp `HOME`, so their state folder is isolated and F93.a does not skip them. An earlier AC that makes a cwd named `lhbench-<stamp>-...` or `handoff-canary-...` under a state folder that is NOT in a temp folder must set `HANDOFF_INDEX_SCRATCH=1`.
+
+## F94 A wall-clock limit for recall read commands (2026-12-09)
+
+Why: 3 `recall.py search` processes ran for 17 to 19 hours at about 100% CPU. A pattern with nested repeats, such as `(x+x+)+y`, makes Python's `re` engine backtrack with no end on a candidate line that holds `recall.py`. The Claude Code Bash tool stopped waiting, but the process kept running.
+
+- F94.a: the read commands `search`, `open`, `user`, `handoffs`, `map`, `describe`, `nodes`, `history` and `decisions` run under a wall-clock limit of `RECALL_TIMEOUT` seconds. Default 90. `0` or a negative number turns the limit off. An empty value, or a value that is not a number (also `nan`), gives 90. A value above 604,800 (7 days, also `inf`) counts as 604,800. `index`, `index --all`, `session-end`, `scratch-check` and `clean-scratch` have no limit.
+- F94.b: at the limit the command writes one line to stderr that starts with `recall.py: <command> stopped after <seconds> s (limit RECALL_TIMEOUT, 0 = off)` and exits 124. A child `rg` process is ended too.
+- F94.c: the stop cannot be caught by an `except Exception` block. If the clean-up does not end within 5 s, the process ends by `SIGALRM`.
+- F94.e: the transcript list is sorted by path, so the owner of a copied record (same uuid in two files) is the same on every file system. Before, the `glob` order of ext4 made F73 entry 1 flaky on Linux CI.
+- F94.d: a module that loads `recall.py` (auto-recall, the guards, the post-compaction inject) gets no limit, because only the command line entry sets it.
+
+Acceptance:
+- 359. With a transcript line `python3 recall.py search ` + 40 `x` in the project, `RECALL_TIMEOUT=2 recall.py search '(x+x+)+y' --keyword` exits 124 within 8 s, prints the F94.b line, and leaves no `recall.py` process.
+- 360. `RECALL_TIMEOUT=0 recall.py search xxxx --keyword --fixed` on the same project exits 0 and prints `1 hits shown of 1`.
