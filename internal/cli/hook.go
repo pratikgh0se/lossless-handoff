@@ -12,13 +12,14 @@ import (
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
+	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
 const (
-	hookWait       = time.Second // then the run goes to the spool
-	hookSpoolLimit = 5           // 2.1
-	heartbeat      = time.Hour   // post-tool refreshes last_hook_at after this (1.2 rule 5)
+	hookWait       = 40 * time.Millisecond // then the run goes to the spool
+	hookSpoolLimit = 5                     // 2.1
+	heartbeat      = time.Hour             // post-tool refreshes last_hook_at after this (1.2 rule 5)
 )
 
 // hookInput is the stdin of a hook event (J.2).
@@ -64,6 +65,10 @@ func (a *app) hook(args []string) error {
 	}
 	if in.SessionID == "" || in.Transcript == "" || !filepath.IsAbs(in.Cwd) {
 		return errors.New("hook stdin: session_id, transcript_path or cwd is missing")
+	}
+	if !paths.InClaudeProjects(in.Transcript) {
+		a.logEvent("transcript_outside", nil)
+		in.Transcript = "" // missing (4.3)
 	}
 	result, err = a.record(args[0], in)
 	if err != nil {
@@ -176,7 +181,7 @@ func (a *app) record(event string, in hookInput) (result string, err error) {
 
 // session reads the row of sid. A session without one starts its own chain (R3).
 func (a *app) session(sid string) (chain string, interactive sql.NullInt64, lastHook sql.NullString, known bool, err error) {
-	db, err := store.OpenRead(store.Path(a.home, "common"))
+	db, err := store.OpenReadWait(store.Path(a.home, "common"), hookWait)
 	if err != nil {
 		return "", interactive, lastHook, false, err
 	}

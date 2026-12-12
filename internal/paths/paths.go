@@ -18,6 +18,29 @@ func Home() (string, error) {
 	return filepath.Join(h, ".local", "state", "plot-armor"), err
 }
 
+// ClaudeHome is PA_CLAUDE_HOME, or ~/.claude.
+func ClaudeHome() (string, error) {
+	if h := os.Getenv("PA_CLAUDE_HOME"); h != "" {
+		return filepath.Abs(h)
+	}
+	h, err := os.UserHomeDir()
+	return filepath.Join(h, ".claude"), err
+}
+
+// InClaudeProjects reports a path inside $PA_CLAUDE_HOME/projects/ (J.1). Links
+// are resolved when the file exists.
+func InClaudeProjects(path string) bool {
+	home, err := ClaudeHome()
+	if err != nil || !filepath.IsAbs(path) {
+		return false
+	}
+	path = filepath.Clean(path)
+	if _, err := os.Lstat(path); err != nil { // not written yet: resolve its folder
+		path = filepath.Join(realPath(filepath.Dir(path)), filepath.Base(path))
+	}
+	return strings.HasPrefix(realPath(path), realPath(filepath.Join(home, "projects"))+string(filepath.Separator))
+}
+
 // Ensure creates what is missing of the PA_HOME folders and sets them to 0700.
 func Ensure(home string) error {
 	for _, sub := range []string{"", "stores", "spool", "logs", "migrate", "tmp"} {

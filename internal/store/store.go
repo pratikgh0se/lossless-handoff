@@ -41,7 +41,12 @@ func open(path string, wait time.Duration, params string) (*sql.DB, error) {
 }
 
 // OpenRead opens an existing store file read-only.
-func OpenRead(path string) (*sql.DB, error) { return open(path, Wait, "mode=ro") }
+func OpenRead(path string) (*sql.DB, error) { return OpenReadWait(path, Wait) }
+
+// OpenReadWait is OpenRead for a caller that cannot wait long for the lock.
+func OpenReadWait(path string, wait time.Duration) (*sql.DB, error) {
+	return open(path, wait, "mode=ro")
+}
 
 func userVersion(q interface{ QueryRow(string, ...any) *sql.Row }) (v int, err error) {
 	err = q.QueryRow("PRAGMA user_version").Scan(&v)
