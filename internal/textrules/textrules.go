@@ -86,19 +86,19 @@ func Negative(s string) bool {
 	return slices.ContainsFunc(words(s), func(w string) bool { return negations[w] })
 }
 
-// hasWord is has_word of the Terms table.
-func hasWord(s, item string) bool {
-	s, item = owner.Norm(s), owner.Norm(item)
+// wordAt is where has_word of the Terms table finds item in s, or -1. Both are
+// normalised already.
+func wordAt(s, item string) int {
 	inWord := func(b byte) bool { return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' }
 	for from := 0; ; {
 		i := strings.Index(s[from:], item)
 		if i < 0 {
-			return false
+			return -1
 		}
 		start := from + i
 		end := start + len(item)
 		if (start == 0 || !inWord(s[start-1])) && (end == len(s) || !inWord(s[end])) {
-			return true
+			return start
 		}
 		from = start + 1
 	}
@@ -106,7 +106,7 @@ func hasWord(s, item string) bool {
 
 // Hard reports a hard word (A.2) in s.
 func Hard(s string) bool {
-	return slices.ContainsFunc(hardWords, func(w string) bool { return hasWord(s, w) })
+	return slices.ContainsFunc(hardWords, func(w string) bool { return wordAt(owner.Norm(s), owner.Norm(w)) >= 0 })
 }
 
 // Jaccard is A.5 for two sets of content tokens.

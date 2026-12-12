@@ -175,6 +175,20 @@ type askQuestion struct {
 	Options     []askOption `json:"options"`
 }
 
+// isOpen reports a question that is still pending. oldID is the old entry of
+// its conflict, which can be in another file and closes the question before its
+// own file says so (4.10 Moot).
+func (a *app) isOpen(status, oldID any) (bool, error) {
+	if status != "pending" || oldID == nil {
+		return status == "pending", nil
+	}
+	old, err := a.queryAll("SELECT status FROM entries WHERE id = ?", oldID)
+	if err != nil {
+		return false, err
+	}
+	return len(old) == 0 || old[0]["status"] == "active" || old[0]["status"] == "proposed", nil
+}
+
 // ask prints the AskUserQuestion input of a pending question (G.1).
 func (a *app) ask(args []string) error {
 	rest, err := parse(flag.NewFlagSet("ask", flag.ContinueOnError), args)
@@ -193,15 +207,9 @@ func (a *app) ask(args []string) error {
 		return usageError("unknown_id: " + rest[0])
 	}
 	r := rows[0]
-	open := r["status"] == "pending"
-	// The old entry of a conflict can be in another file, which closes the
-	// question before its own file says so (4.10 Moot).
-	if open && r["old_id"] != nil {
-		old, err := a.queryAll("SELECT status FROM entries WHERE id = ?", r["old_id"])
-		if err != nil {
-			return err
-		}
-		open = len(old) == 0 || old[0]["status"] == "active" || old[0]["status"] == "proposed"
+	open, err := a.isOpen(r["status"], r["old_id"])
+	if err != nil {
+		return err
 	}
 	if !open {
 		if err := a.printJSON(map[string]string{"status": "refused", "reason": "question_closed"}); err != nil {

@@ -2,7 +2,6 @@ package cli
 
 import (
 	"cmp"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -36,12 +35,6 @@ type conflict struct {
 	OldText string `json:"old_text"`
 	OldWhy  string `json:"old_why"`
 	Type    string `json:"type"`
-}
-
-// content is the content_hash of an entry that this command writes.
-func content(kind, text, why, priority string, hold int) string {
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%s|%s|proposed|%d|1", kind, text, why, priority, hold))
-	return fmt.Sprintf("%x", sum)
 }
 
 // store runs V5 and V6 and writes the result of 4.8 into res. A refusal reason
@@ -210,23 +203,9 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		}
 	}
 
-	flags := res.Verifier.Flags
-	details := map[string]string{} // what a flag question shows beside a flag name
-	near := nearest(cands, s.kind, in.tokens, vec)
-	if near != nil && !isDup(near.candidate) && near.cosine >= nearCosine {
-		if owner.HasReserved(near.text) {
-			return "reserved_text", nil
-		}
-		flag := "near_duplicate:" + near.id
-		flags = append(flags, flag)
-		details[flag] = fmt.Sprintf("near_duplicate %s \"%s\"", near.id, cut(near.text, partCut))
-	}
-	for _, m := range []*mdLine{mdDup, mdConflict} {
-		if m != nil {
-			flag := fmt.Sprintf("%s:%s:%d", m.flag, m.file, m.line)
-			flags = append(flags, flag)
-			details[flag] = fmt.Sprintf("%s %s line %d \"%s\"", m.flag, m.file, m.line, cut(m.text, partCut))
-		}
+	flags, details, ok := textFlags(in, res.Verifier.Flags, cands, vec, mdDup, mdConflict)
+	if !ok {
+		return "reserved_text", nil
 	}
 	res.Verifier.Flags = flags
 	if old != nil && (owner.HasReserved(old.text) || owner.HasReserved(old.why)) {
@@ -263,7 +242,7 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, 'pa_save', ?, ?, ?, ?, ?, ?, ?)`,
 		id, in.target.ID, num, s.kind, s.text, s.why, strings.Join(in.tokens, " "), textrules.Negative(s.text), res.Priority,
 		hold, in.trust, strings.Join(s.labels, ","), now, in.sid, in.chain, now, in.chain,
-		content(s.kind, s.text, s.why, res.Priority, hold)); err != nil {
+		store.ContentHash(s.kind, s.text, s.why, res.Priority, "proposed", hold, 1)); err != nil {
 		return "", err
 	}
 	if s.quote != "" {
@@ -315,11 +294,7 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		}
 		q = &question{ID: store.ULIDAfter(a.now, asked.newest), Tag: newTag(asked.tags), Reasons: reasons}
 		q.Text, q.Options, q.Strict = p.build(reasons, q.Tag)
-		encodedReasons, _ := json.Marshal(q.Reasons) // strings always encode
-		encodedOptions, _ := json.Marshal(q.Options)
-		if _, err := exec.Exec(`INSERT INTO questions (id, tag, entry_id, conflict_id, chain, reasons, strict, text, options,
-			status, asked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`, q.ID, q.Tag, id, conflictID, in.chain,
-			string(encodedReasons), q.Strict, q.Text, string(encodedOptions), now); err != nil {
+		if err := insertQuestion(exec, q, id, conflictID, in.chain, now); err != nil {
 			return "", err
 		}
 		res.Ask = q
@@ -337,6 +312,40 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 			"entry_id": id, "reasons": q.Reasons})
 	}
 	return "", nil
+}
+
+// textFlags adds the flags of 4.7 (near_duplicate, md_duplicate, md_conflict)
+// to flags. details is what a flag question shows beside a flag name. ok is
+// false when a text to be shown holds a reserved string.
+func textFlags(in *stored, flags []string, cands []candidate, vec []float32, mdDup, mdConflict *mdLine) (
+	out []string, details map[string]string, ok bool) {
+	details = map[string]string{}
+	near := nearest(cands, in.args.kind, in.tokens, vec)
+	if near != nil && !textrules.Duplicate(in.args.text, in.tokens, near.text, near.tokens) && near.cosine >= nearCosine {
+		if owner.HasReserved(near.text) {
+			return nil, nil, false
+		}
+		flag := "near_duplicate:" + near.id
+		flags = append(flags, flag)
+		details[flag] = fmt.Sprintf("near_duplicate %s \"%s\"", near.id, cut(near.text, partCut))
+	}
+	for _, m := range []*mdLine{mdDup, mdConflict} {
+		if m != nil {
+			flag := fmt.Sprintf("%s:%s:%d", m.flag, m.file, m.line)
+			flags = append(flags, flag)
+			details[flag] = fmt.Sprintf("%s %s line %d \"%s\"", m.flag, m.file, m.line, cut(m.text, partCut))
+		}
+	}
+	return flags, details, true
+}
+
+func insertQuestion(exec execer, q *question, entryID string, conflictID any, chain any, now string) error {
+	reasons, _ := json.Marshal(q.Reasons) // strings always encode
+	options, _ := json.Marshal(q.Options)
+	_, err := exec.Exec(`INSERT INTO questions (id, tag, entry_id, conflict_id, chain, reasons, strict, text, options,
+		status, asked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`, q.ID, q.Tag, entryID, conflictID, chain,
+		string(reasons), q.Strict, q.Text, string(options), now)
+	return err
 }
 
 // duplicated is the result for a duplicate (4.8). db, exec and commit are the

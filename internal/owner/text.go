@@ -42,6 +42,9 @@ func clean(s string) string { return mask(reserved.ReplaceAllString(Flatten(s), 
 // Clean makes text that code takes from a file safe to store (4.2).
 func Clean(s string) string { return strings.ReplaceAll(clean(s), "[q:", "[x]") }
 
+// Mask replaces each B.1 secret of s.
+func Mask(s string) string { return mask(s) }
+
 // secret is one row of B.1. before lists the chars that must not precede a
 // match; after those that must not follow it.
 type secret struct {
