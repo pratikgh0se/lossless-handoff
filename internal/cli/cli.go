@@ -15,13 +15,17 @@ import (
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
-// Exit codes (G.1). 1 (refused) has no user yet.
+// Exit codes (G.1).
 const (
 	exitOK       = 0
+	exitRefused  = 1
 	exitUsage    = 2
 	exitStore    = 3
 	exitInternal = 4
 )
+
+// errRefused is a refused write; the command has printed its JSON object.
+var errRefused = errors.New("refused")
 
 // usageError carries the reason word of an exit 2.
 type usageError string
@@ -97,11 +101,13 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 	}
 
 	a := &app{home: home, now: now, files: files, stdout: stdout, logEvent: logEvent}
-	commands := map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly, "hook": a.hook}
+	commands := map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly, "hook": a.hook, "save": a.save}
 	if len(args) == 0 || commands[args[0]] == nil {
-		return fail(usageError("usage: pa list|show|nightly|hook"))
+		return fail(usageError("usage: pa list|show|nightly|hook|save"))
 	}
-	if err := commands[args[0]](args[1:]); err != nil {
+	if err := commands[args[0]](args[1:]); errors.Is(err, errRefused) {
+		return exitRefused
+	} else if err != nil {
 		return fail(err)
 	}
 	return exitOK

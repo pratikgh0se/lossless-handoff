@@ -423,7 +423,7 @@ func search(home, chain, want string, now time.Time) (m Match, ok, pending bool,
 			if err := rows.Scan(&row.SourceID, &row.Kind, &words, &row.Paste); err != nil {
 				return m, false, false, err
 			}
-			if !strings.Contains(norm(words), want) {
+			if !strings.Contains(Norm(words), want) {
 				continue
 			}
 			if confirmed == 0 {
@@ -442,7 +442,7 @@ func search(home, chain, want string, now time.Time) (m Match, ok, pending bool,
 // Lookup finds the confirmed owner input of a chain that holds quote (4.3). It
 // scans the transcripts on a miss or when an unconfirmed row would match.
 func Lookup(home, chain, quote string, now time.Time, logEvent func(string, map[string]any)) (Match, bool, error) {
-	want := norm(quote)
+	want := Norm(quote)
 	if want == "" {
 		return Match{}, false, nil
 	}

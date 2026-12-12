@@ -10,8 +10,8 @@ import (
 	"strings"
 )
 
-// flatten is step 1 of cleaning (4.2).
-func flatten(s string) string {
+// Flatten is step 1 of cleaning (4.2).
+func Flatten(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f || r == 0x2028 || r == 0x2029 {
 			return ' '
@@ -37,7 +37,7 @@ func quoteAll(items ...string) string {
 }
 
 // clean is the cleaning of owner words (4.2).
-func clean(s string) string { return mask(reserved.ReplaceAllString(flatten(s), "[x]")) }
+func clean(s string) string { return mask(reserved.ReplaceAllString(Flatten(s), "[x]")) }
 
 // secret is one row of B.1. before lists the chars that must not precede a
 // match; after those that must not follow it.
@@ -97,12 +97,26 @@ func valueOK(v string) bool {
 		!codeStart.MatchString(v) && !placeholder.MatchString(v)
 }
 
-// mask replaces each B.1 secret with [REDACTED:<kind>].
-func mask(s string) string {
-	type span struct {
-		from, to int
-		kind     string
+// HasReserved reports a reserved string of 4.2 step 2 in a model-written field.
+func HasReserved(s string) bool {
+	return reserved.MatchString(s) || strings.Contains(strings.ToLower(s), "[q:")
+}
+
+// SecretKind is the kind of the first B.1 secret in s, or "".
+func SecretKind(s string) string {
+	if spans := findSecrets(s); len(spans) > 0 {
+		return spans[0].kind
 	}
+	return ""
+}
+
+type span struct {
+	from, to int
+	kind     string
+}
+
+// findSecrets gives the B.1 secrets of s by start, longest first.
+func findSecrets(s string) []span {
 	var spans []span
 	for _, p := range secrets {
 		for pos := 0; pos < len(s); {
@@ -134,6 +148,12 @@ func mask(s string) string {
 	}
 	// Stable: at an equal start and length the first table row wins.
 	slices.SortStableFunc(spans, func(a, b span) int { return cmp.Or(a.from-b.from, b.to-a.to) })
+	return spans
+}
+
+// mask replaces each B.1 secret with [REDACTED:<kind>].
+func mask(s string) string {
+	spans := findSecrets(s)
 	var out strings.Builder
 	done := 0
 	for i := 0; i < len(spans); {
@@ -149,13 +169,13 @@ func mask(s string) string {
 
 var quotes = strings.NewReplacer("’", "'", "‘", "'", "“", `"`, "”", `"`)
 
-// norm is norm(s) of the Terms table.
-func norm(s string) string {
+// Norm is norm(s) of the Terms table.
+func Norm(s string) string {
 	s = strings.Join(strings.Fields(quotes.Replace(strings.ToLower(s))), " ")
 	return strings.TrimRight(s, ".,;:!? ")
 }
 
 func textSHA(words string) string {
-	sum := sha256.Sum256([]byte(norm(words)))
+	sum := sha256.Sum256([]byte(Norm(words)))
 	return hex.EncodeToString(sum[:])
 }

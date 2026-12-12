@@ -103,10 +103,10 @@ func Popup(sid, chain, toolUseID string, asked Asked, now time.Time) []store.Rec
 			continue
 		}
 		// One line each: the question, then its option labels.
-		question := []string{mask(flatten(q.Question))}
+		question := []string{mask(Flatten(q.Question))}
 		var options []string
 		for _, o := range q.Options {
-			question = append(question, mask(flatten(o.Label)))
+			question = append(question, mask(Flatten(o.Label)))
 			options = append(options, o.Label)
 		}
 		chosen := []string{answer}
