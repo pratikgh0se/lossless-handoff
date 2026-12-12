@@ -32,13 +32,16 @@ func Busy(err error) bool {
 	return errors.As(err, &e) && (e.Code()&0xff == 5 || e.Code()&0xff == 6) // BUSY, LOCKED
 }
 
-func open(path, params string) (*sql.DB, error) {
+// Wait is how long a CLI process waits for a lock (2.1).
+const Wait = 10 * time.Second
+
+func open(path string, wait time.Duration, params string) (*sql.DB, error) {
 	u := url.URL{Scheme: "file", Path: path}
-	return sql.Open("sqlite", u.String()+"?_pragma=busy_timeout(10000)&"+params)
+	return sql.Open("sqlite", fmt.Sprintf("%s?_pragma=busy_timeout(%d)&%s", u.String(), wait.Milliseconds(), params))
 }
 
 // OpenRead opens an existing store file read-only.
-func OpenRead(path string) (*sql.DB, error) { return open(path, "mode=ro") }
+func OpenRead(path string) (*sql.DB, error) { return open(path, Wait, "mode=ro") }
 
 func userVersion(q interface{ QueryRow(string, ...any) *sql.Row }) (v int, err error) {
 	err = q.QueryRow("PRAGMA user_version").Scan(&v)
@@ -105,8 +108,11 @@ func fixModes(path string, logEvent func(string, map[string]any)) error {
 
 // OpenWrite opens an existing store file for writing; each transaction is
 // BEGIN IMMEDIATE (2.1).
-func OpenWrite(path string) (*sql.DB, error) {
-	return open(path, "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_txlock=immediate")
+func OpenWrite(path string) (*sql.DB, error) { return OpenWriteWait(path, Wait) }
+
+// OpenWriteWait is OpenWrite for a caller that cannot wait long for the lock.
+func OpenWriteWait(path string, wait time.Duration) (*sql.DB, error) {
+	return open(path, wait, "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_txlock=immediate")
 }
 
 // EnsureCommon creates stores/common.db with its tables and rows if missing.

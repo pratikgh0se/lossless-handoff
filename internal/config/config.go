@@ -49,3 +49,21 @@ func Ensure(home string) error {
 	}
 	return nil
 }
+
+// InteractiveEntrypoints is config.interactive_entrypoints (4.3).
+func InteractiveEntrypoints(home string) ([]string, error) {
+	data, err := os.ReadFile(filepath.Join(home, "config.json"))
+	if err != nil {
+		return nil, err
+	}
+	var c struct {
+		Entrypoints []string `json:"interactive_entrypoints"`
+	}
+	if err := json.Unmarshal(data, &c); err != nil {
+		return nil, err
+	}
+	if c.Entrypoints == nil {
+		return defaults["interactive_entrypoints"].([]string), nil
+	}
+	return c.Entrypoints, nil
+}

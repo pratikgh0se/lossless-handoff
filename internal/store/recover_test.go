@@ -53,7 +53,7 @@ func TestRecoverAndReplay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := ReplaySpool(home, 3, logEvent); err != nil {
+	if err := ReplaySpool(home, 3, Wait, logEvent); err != nil {
 		t.Fatal(err)
 	}
 

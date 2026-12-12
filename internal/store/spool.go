@@ -13,12 +13,14 @@ import (
 	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
+	"github.com/pratikgh0se/lossless-handoff/internal/project"
 )
 
 // dedupWindow is how close two typed rows of one message are (4.3).
 const dedupWindow = 5 * time.Second
 
-type record struct {
+// Record is one row that a hook writes, directly or through the spool (2.1, R6).
+type Record struct {
 	Type    string         `json:"type"`
 	Payload map[string]any `json:"payload"`
 }
@@ -43,13 +45,13 @@ var spooled = map[string]struct {
 // ReplaySpool writes the records of at most limit spool files into the common
 // file, oldest ULID first, and deletes each file after its commit (2.1). A file
 // that cannot be replayed stays, is logged and does not count.
-func ReplaySpool(home string, limit int, logEvent func(string, map[string]any)) error {
+func ReplaySpool(home string, limit int, wait time.Duration, logEvent func(string, map[string]any)) error {
 	dir := filepath.Join(home, "spool")
 	entries, err := os.ReadDir(dir) // sorted by name, so by ULID
 	if err != nil {
 		return err
 	}
-	db, err := OpenWrite(Path(home, "common"))
+	db, err := OpenWriteWait(Path(home, "common"), wait)
 	if err != nil {
 		return err
 	}
@@ -70,7 +72,7 @@ func ReplaySpool(home string, limit int, logEvent func(string, map[string]any)) 
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
-		records, err := replayFile(db, path)
+		records, err := replayFile(db, path, logEvent)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // another process replayed it
 		}
@@ -93,29 +95,126 @@ func ReplaySpool(home string, limit int, logEvent func(string, map[string]any)) 
 }
 
 // replayFile writes all records of one file in one transaction.
-func replayFile(db *sql.DB, path string) ([]record, error) {
+func replayFile(db *sql.DB, path string, logEvent func(string, map[string]any)) ([]Record, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	var records []record
+	var records []Record
 	if err := json.Unmarshal(data, &records); err != nil {
 		return nil, err
 	}
-	tx, err := db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	for _, r := range records {
-		if err := replay(tx, r); err != nil {
-			return nil, err
-		}
-	}
-	return records, tx.Commit()
+	return records, Apply(db, records, nil, logEvent)
 }
 
-func replay(tx *sql.Tx, r record) error {
+// Apply writes records into the common file in one transaction; more, when
+// given, runs in it after them. A session whose own chain is missing gets a
+// provisional chain and the project of its cwd (R3).
+func Apply(db *sql.DB, records []Record, more func(*sql.Tx) error, logEvent func(string, map[string]any)) error {
+	// git runs before the write lock is taken.
+	roots := map[string]string{}
+	for _, r := range records {
+		sid, _ := r.Payload["sid"].(string)
+		cwd, _ := r.Payload["cwd"].(string)
+		if r.Type != "session" || sid == "" || cwd == "" || r.Payload["chain"] != sid {
+			continue
+		}
+		var known bool
+		if err := db.QueryRow("SELECT EXISTS (SELECT 1 FROM chains WHERE chain = ?)", sid).Scan(&known); err != nil {
+			return err
+		}
+		if known {
+			continue
+		}
+		if root, ok := project.Detect(cwd); ok {
+			roots[sid] = root
+		} else {
+			roots[sid] = ""
+		}
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var created []string
+	for _, r := range records {
+		if sid, _ := r.Payload["sid"].(string); r.Type == "session" {
+			if root, missing := roots[sid]; missing {
+				added, err := provisionalChain(tx, sid, root, fmt.Sprint(r.Payload["started_at"]))
+				if err != nil {
+					return err
+				}
+				if added {
+					created = append(created, sid)
+				}
+			}
+		}
+		if err := replay(tx, r); err != nil {
+			return err
+		}
+	}
+	if more != nil {
+		if err := more(tx); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, sid := range created {
+		logEvent("chain_provisional", map[string]any{"sid": sid, "chain": sid})
+	}
+	return nil
+}
+
+// provisionalChain makes the chain of an unknown session and gives it the
+// project of root; root "" means no project.
+func provisionalChain(tx *sql.Tx, chain, root, at string) (bool, error) {
+	res, err := tx.Exec("INSERT OR IGNORE INTO chains (chain, created_at, provisional) VALUES (?, ?, 1)", chain, at)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if root == "" {
+		return true, nil
+	}
+	now, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil {
+		return false, err
+	}
+	p, err := Register(tx, root, now.UTC())
+	if err != nil {
+		return false, err
+	}
+	_, err = tx.Exec(`INSERT OR IGNORE INTO chat_projects (chain, project_id, role, source, created_at)
+		VALUES (?, ?, 'primary', 'hook', ?)`, chain, p.ID, at)
+	return true, err
+}
+
+// WriteSpool writes the records of a run that found the store busy to one spool
+// file (2.1).
+func WriteSpool(home string, records []Record, now time.Time) error {
+	data, err := json.Marshal(records)
+	if err != nil {
+		return err
+	}
+	// A temp file (mode 0600) and a rename: no reader sees half a file.
+	f, err := os.CreateTemp(filepath.Join(home, "tmp"), "spool-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name()) // gone after the rename
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Chmod(0o600), f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filepath.Join(home, "spool", NewULID(now)+".json"))
+}
+
+func replay(tx *sql.Tx, r Record) error {
 	target, ok := spooled[r.Type]
 	if !ok {
 		return fmt.Errorf("unknown record type %q", r.Type)

@@ -39,10 +39,16 @@ type app struct {
 // Run bootstraps PA_HOME, runs one command and returns the exit code.
 func Run(args []string, stdout, stderr io.Writer) (code int) {
 	var logEvent func(string, map[string]any)
+	isHook := len(args) > 0 && args[0] == "hook"
+	if isHook { // a hook prints nothing and never fails (1.2 rule 3)
+		stderr = io.Discard
+		defer func() { code = exitOK }()
+	}
 	fail := func(err error) int {
 		fmt.Fprintln(stderr, "pa:", err)
 		var usage usageError
 		switch {
+		case isHook: // logged below
 		case errors.As(err, &usage):
 			return exitUsage
 		case errors.Is(err, store.ErrNewer), store.Busy(err):
@@ -91,9 +97,9 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 	}
 
 	a := &app{home: home, now: now, files: files, stdout: stdout, logEvent: logEvent}
-	commands := map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly}
+	commands := map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly, "hook": a.hook}
 	if len(args) == 0 || commands[args[0]] == nil {
-		return fail(usageError("usage: pa list|show|nightly"))
+		return fail(usageError("usage: pa list|show|nightly|hook"))
 	}
 	if err := commands[args[0]](args[1:]); err != nil {
 		return fail(err)

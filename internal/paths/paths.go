@@ -52,19 +52,20 @@ func Now(home string) (now time.Time, ignored bool) {
 	if v == "" {
 		return time.Now().UTC(), false
 	}
-	if t, err := time.Parse(time.RFC3339Nano, v); err == nil && scratch(home) {
+	if t, err := time.Parse(time.RFC3339Nano, v); err == nil && Scratch(home) {
 		return t.UTC(), false
 	}
 	return time.Now().UTC(), true
 }
 
-func scratch(home string) bool {
+// Scratch reports a path under a scratch root (B.5).
+func Scratch(path string) bool {
 	roots := []string{"/tmp", "/private/tmp", "/var/folders", "/private/var/folders", os.Getenv("TMPDIR")}
-	if !under(home, roots) {
+	if !under(path, roots) {
 		return false
 	}
 	if v := os.Getenv("PA_SCRATCH_ROOTS"); v != "" {
-		return under(home, filepath.SplitList(v))
+		return under(path, filepath.SplitList(v))
 	}
 	return true
 }
