@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"flag"
@@ -15,7 +14,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
@@ -30,8 +28,8 @@ var label = regexp.MustCompile(`^[a-z0-9-]{1,24}$`)
 
 // saveArgs is the cleaned command line of 4.1.
 type saveArgs struct {
-	kind, text, why, quote, priority, scope, project, source string
-	labels, dependsOn                                        []string
+	kind, text, why, quote, priority, scope, project, source, replaces string
+	labels, dependsOn                                                  []string
 }
 
 type support struct {
@@ -80,8 +78,7 @@ func parseSave(args []string) (s saveArgs, err error) {
 	fs.StringVar(&s.source, "source", "claude", "")
 	labels := fs.String("labels", "", "")
 	fs.Func("depends-on", "", func(v string) error { s.dependsOn = append(s.dependsOn, v); return nil })
-	// Accepting it without the conflict check would drop what the caller asked.
-	fs.Func("replaces", "", func(string) error { return errors.New("replaces_not_built") })
+	fs.StringVar(&s.replaces, "replaces", "", "")
 	rest, err := parse(fs, args)
 	if err != nil {
 		return s, err
@@ -118,6 +115,8 @@ func parseSave(args []string) (s saveArgs, err error) {
 		bad = "--scope all takes a rule or decision and no --project"
 	case given["project"] && (s.project == "" || s.project == "ALL"):
 		bad = "--project names one project; the common file is --scope all"
+	case given["replaces"] && (s.replaces == "" || !owned):
+		bad = "--replaces names a rule or decision, for a new rule or decision"
 	case s.source != "claude" && s.source != "tool":
 		bad = "--source claude|tool"
 	case len(s.dependsOn) > maxList:
@@ -131,7 +130,7 @@ func parseSave(args []string) (s saveArgs, err error) {
 	return s, nil
 }
 
-// save stores one proposed entry after the checks V1 to V4 of 4.4.
+// save runs the checks of 4.4 and gives the result of 4.8.
 func (a *app) save(args []string) error {
 	s, err := parseSave(args)
 	if err != nil {
@@ -164,7 +163,9 @@ func (a *app) save(args []string) error {
 	chain := ""
 	// finish logs the one save line and prints the object. The log holds no text.
 	finish := func(reason, sourceKind string) error {
-		res.Status = "proposed"
+		if res.Status == "" {
+			res.Status = "proposed"
+		}
 		if reason != "" {
 			res.Status, res.Reason = "refused", reason
 		}
@@ -203,6 +204,15 @@ func (a *app) save(args []string) error {
 		return err
 	}
 
+	replaces := ""
+	if s.replaces != "" {
+		ids, err := a.dependencies([]string{s.replaces}, chain)
+		if err != nil {
+			return err
+		}
+		replaces = ids[0]
+	}
+
 	// V1: reserved text.
 	fields := append([]string{s.text, s.why, s.quote}, s.labels...)
 	if slices.ContainsFunc(fields, owner.HasReserved) {
@@ -211,6 +221,7 @@ func (a *app) save(args []string) error {
 
 	// V2: the quote in the owner's words.
 	trust, sourceKind, sourceID, verified := s.source, s.source, sid, false
+	quoteTS := ""
 	if s.quote != "" {
 		m, found, err := owner.Lookup(a.home, chain, s.quote, a.now, a.logEvent)
 		if err != nil {
@@ -219,7 +230,7 @@ func (a *app) save(args []string) error {
 		if found {
 			res.Verifier.QuoteFound, res.Verifier.PasteSuspect = true, m.Paste
 			res.Verifier.SourceID, res.Verifier.SourceKind = m.SourceID, m.Kind
-			sourceID = m.SourceID
+			sourceID, quoteTS = m.SourceID, m.TS
 			if m.Paste {
 				trust, sourceKind = "tool", "tool"
 			} else {
@@ -248,60 +259,20 @@ func (a *app) save(args []string) error {
 		}
 	}
 
-	hold := 0
-	res.Delivered = "now"
-	if res.Priority == "critical" || s.scope == "all" || len(res.Verifier.Flags) > 0 {
-		hold, res.Delivered = 1, "after_answer"
-	}
-	res.Hold = hold
-
-	var db *sql.DB
-	if s.scope == "all" {
-		db, err = store.OpenWrite(store.Path(a.home, target.Key))
-	} else {
-		db, err = store.OpenProject(a.home, target)
-	}
+	reason, err := a.store(&stored{
+		args: s, chain: chain, sid: sid, target: target, tokens: tokens, depends: depends, replaces: replaces,
+		trust: trust, sourceKind: sourceKind, sourceID: sourceID, verified: verified, quoteTS: quoteTS,
+	}, &res)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	tx, err := db.Begin()
-	if err != nil {
-		return err
+	if reason != "" {
+		res.Verifier.Flags = []string{}
+		return finish(reason, "")
 	}
-	defer tx.Rollback()
-	id, num, err := store.NextEntryID(tx)
-	if err != nil {
-		return err
-	}
-	now := a.now.Format(logx.TimeFormat)
-	hash := sha256.Sum256([]byte(strings.Join([]string{s.kind, s.text, s.why, res.Priority, "proposed",
-		strconv.Itoa(hold), "1"}, "|")))
-	if _, err := tx.Exec(`INSERT INTO entries (id, project_id, num, kind, text, why, tokens, neg, priority, status,
-		hold, trust, origin, labels, created_at, created_sid, created_chain, changed_at, changed_chain, content_hash)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, 'pa_save', ?, ?, ?, ?, ?, ?, ?)`,
-		id, target.ID, num, s.kind, s.text, s.why, strings.Join(tokens, " "), textrules.Negative(s.text), res.Priority,
-		hold, trust, strings.Join(s.labels, ","), now, sid, chain, now, chain, fmt.Sprintf("%x", hash)); err != nil {
-		return err
-	}
-	if s.quote != "" {
-		if _, err := tx.Exec(`INSERT INTO sources (entry_id, quote, source_id, source_kind, verified, created_at)
-			VALUES (?, ?, ?, ?, ?, ?)`, id, s.quote, sourceID, sourceKind, verified, now); err != nil {
-			return err
-		}
-	} else {
+	if s.quote == "" {
 		sourceKind = ""
 	}
-	for _, to := range depends {
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO links (from_id, to_id, type, created_at, source)
-			VALUES (?, ?, 'depends_on', ?, 'pa_save')`, id, to, now); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	res.ID = id
 	return finish("", sourceKind)
 }
 

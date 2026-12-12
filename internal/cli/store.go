@@ -1,0 +1,397 @@
+package cli
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/logx"
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
+	"github.com/pratikgh0se/lossless-handoff/internal/store"
+	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
+)
+
+const rejectedFor = 30 * 24 * time.Hour // a rejected entry still blocks its duplicate (4.8)
+
+// stored is a save that passed V1 to V4.
+type stored struct {
+	args                        saveArgs
+	chain, sid                  string
+	target                      store.Project
+	tokens, depends             []string
+	replaces                    string // full id, or ""
+	trust, sourceKind, sourceID string
+	verified                    bool
+	quoteTS                     string // time of the owner input that holds the quote
+}
+
+type conflict struct {
+	ID      string `json:"id"`
+	With    string `json:"with"`
+	OldText string `json:"old_text"`
+	OldWhy  string `json:"old_why"`
+	Type    string `json:"type"`
+}
+
+// content is the content_hash of an entry that this command writes.
+func content(kind, text, why, priority string, hold int) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%s|%s|proposed|%d|1", kind, text, why, priority, hold))
+	return fmt.Sprintf("%x", sum)
+}
+
+// store runs V5 and V6 and writes the result of 4.8 into res. A refusal reason
+// means that nothing is stored.
+func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
+	s := in.args
+	common := s.scope == "all"
+	path := store.Path(a.home, in.target.Key)
+	commonPath := store.Path(a.home, "common")
+
+	// The candidate files of V5; those of V6 are the common file and v6File.
+	files, v6File := []string{commonPath, path}, path
+	if common {
+		files = a.files
+		_, key, err := a.lookup(primary, in.chain)
+		if err != nil {
+			return "", err
+		}
+		v6File = store.Path(a.home, key)
+	}
+	inV6 := func(c candidate) bool { return c.path == commonPath || c.path == v6File }
+
+	// Model call and reads of other files come before the lock (4.4).
+	vec := a.embed(s.text+"\n"+s.why, in.chain)
+	if vec != nil {
+		res.Verifier.Meaning = "on"
+	}
+	var cands []candidate
+	for _, f := range files {
+		if f != path && slices.Contains(a.files, f) {
+			list, err := a.candidatesOf(f)
+			if err != nil {
+				return "", err
+			}
+			cands = append(cands, list...)
+		}
+	}
+	info, err := a.projectInfo(in.target.ID)
+	if err != nil {
+		return "", err
+	}
+	mdDup, mdConflict, err := a.mdLines(in, info, common)
+	if err != nil {
+		return "", err
+	}
+	asked, err := a.askedBefore(path)
+	if err != nil {
+		return "", err
+	}
+
+	// The duplicate of 4.7, by the precedence active, proposed, rejected, archived.
+	rank := func(c candidate) int {
+		switch c.status {
+		case "active":
+			return 0
+		case "proposed":
+			return 1
+		case "rejected":
+			if t, err := time.Parse(time.RFC3339Nano, c.changed); err == nil && a.now.Sub(t) <= rejectedFor {
+				return 2
+			}
+			return -1
+		}
+		return 3
+	}
+	isDup := func(c candidate) bool {
+		return c.kind == s.kind && textrules.Duplicate(s.text, in.tokens, c.text, c.tokens)
+	}
+	// duplicate also gives the project entries that a common save replaces.
+	duplicate := func() (dup *candidate, also []string) {
+		var matches []candidate
+		for _, c := range cands {
+			switch {
+			case !isDup(c) || rank(c) < 0:
+			case common && c.path != commonPath && c.status == "active":
+				also = append(also, c.id)
+			default:
+				matches = append(matches, c)
+			}
+		}
+		slices.Sort(also)
+		if len(matches) == 0 {
+			return nil, also
+		}
+		best := slices.MinFunc(matches, func(x, y candidate) int { return cmp.Or(rank(x)-rank(y), newest(x, y)) })
+		switch rank(best) {
+		case 3:
+			return nil, also
+		case 2:
+			if in.verified && in.quoteTS > best.changed {
+				return nil, also
+			}
+		}
+		return &best, also
+	}
+	replaced := func() *candidate {
+		for _, c := range cands {
+			if c.id == in.replaces && inV6(c) && c.ruled() {
+				return &c
+			}
+		}
+		return nil
+	}
+
+	// A project file is made only when this save writes to it.
+	dup, also := duplicate()
+	var db store.Querier
+	var commit func() error
+	var exec execer
+	release := func() {} // gives up the lock on the target file
+	if slices.Contains(a.files, path) || dup == nil && (in.replaces == "" || replaced() != nil) {
+		open := func() (*sql.DB, error) { return store.OpenProject(a.home, in.target) }
+		if common {
+			open = func() (*sql.DB, error) { return store.OpenWrite(path) }
+		}
+		file, err := open()
+		if err != nil {
+			return "", err
+		}
+		defer file.Close()
+		tx, err := file.Begin()
+		if err != nil {
+			return "", err
+		}
+		defer tx.Rollback()
+		list, err := candidates(tx, path, a.embedModel())
+		if err != nil {
+			return "", err
+		}
+		cands = append(cands, list...)
+		db, exec, commit = tx, tx, tx.Commit
+		release = func() { tx.Rollback() }
+		dup, also = duplicate()
+	}
+
+	now := a.now.Format(logx.TimeFormat)
+	if dup != nil {
+		// Nothing goes into the target file for a duplicate in another one, and
+		// the common file is never locked after a project file (2.1).
+		if dup.path != path {
+			release()
+		}
+		return "", a.duplicated(in, res, *dup, path, db, exec, commit)
+	}
+
+	// V6.
+	var old *candidate
+	kind, why, score := "contradiction", "", 0.0
+	switch {
+	case in.replaces != "":
+		if old = replaced(); old == nil {
+			return "", usageError("unknown_id: --replaces takes an active or proposed rule or decision: " + in.replaces)
+		}
+		kind, why, score = "replace", "explicit", textrules.Jaccard(in.tokens, old.tokens)
+	case s.kind == "rule" || s.kind == "decision":
+		neg := textrules.Negative(s.text)
+		for _, c := range cands {
+			if !inV6(c) || !c.ruled() {
+				continue
+			}
+			r := textrules.Contradiction(in.tokens, neg, c.tokens, c.neg)
+			j := textrules.Jaccard(in.tokens, c.tokens)
+			if r != "" && (old == nil || j > score || j == score && newest(c, *old) < 0) {
+				old, why, score = &c, r, j
+			}
+		}
+	}
+
+	flags := res.Verifier.Flags
+	details := map[string]string{} // what a flag question shows beside a flag name
+	near := nearest(cands, s.kind, in.tokens, vec)
+	if near != nil && !isDup(near.candidate) && near.cosine >= nearCosine {
+		if owner.HasReserved(near.text) {
+			return "reserved_text", nil
+		}
+		flag := "near_duplicate:" + near.id
+		flags = append(flags, flag)
+		details[flag] = fmt.Sprintf("near_duplicate %s \"%s\"", near.id, cut(near.text, partCut))
+	}
+	for _, m := range []*mdLine{mdDup, mdConflict} {
+		if m != nil {
+			flag := fmt.Sprintf("%s:%s:%d", m.flag, m.file, m.line)
+			flags = append(flags, flag)
+			details[flag] = fmt.Sprintf("%s %s line %d \"%s\"", m.flag, m.file, m.line, cut(m.text, partCut))
+		}
+	}
+	res.Verifier.Flags = flags
+	if old != nil && (owner.HasReserved(old.text) || owner.HasReserved(old.why)) {
+		return "reserved_text", nil
+	}
+
+	// The open reasons of the entry, in the order of 4.10.
+	var reasons []string
+	if old != nil {
+		reasons = append(reasons, "conflict")
+	}
+	if res.Priority == "critical" {
+		reasons = append(reasons, "critical")
+	}
+	if common {
+		reasons = append(reasons, "all")
+	}
+	if len(flags) > 0 {
+		reasons = append(reasons, "flag")
+	}
+	hold := 0
+	res.Delivered = "now"
+	if len(reasons) > 0 {
+		hold, res.Delivered = 1, "after_answer"
+	}
+	res.Hold = hold
+
+	id, num, err := store.NextEntryID(exec)
+	if err != nil {
+		return "", err
+	}
+	if _, err := exec.Exec(`INSERT INTO entries (id, project_id, num, kind, text, why, tokens, neg, priority, status,
+		hold, trust, origin, labels, created_at, created_sid, created_chain, changed_at, changed_chain, content_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, 'pa_save', ?, ?, ?, ?, ?, ?, ?)`,
+		id, in.target.ID, num, s.kind, s.text, s.why, strings.Join(in.tokens, " "), textrules.Negative(s.text), res.Priority,
+		hold, in.trust, strings.Join(s.labels, ","), now, in.sid, in.chain, now, in.chain,
+		content(s.kind, s.text, s.why, res.Priority, hold)); err != nil {
+		return "", err
+	}
+	if s.quote != "" {
+		if err := addSource(exec, id, s.quote, in.sourceID, in.sourceKind, in.verified, now); err != nil {
+			return "", err
+		}
+	}
+	for _, to := range in.depends {
+		if _, err := exec.Exec(`INSERT OR IGNORE INTO links (from_id, to_id, type, created_at, source)
+			VALUES (?, ?, 'depends_on', ?, 'pa_save')`, id, to, now); err != nil {
+			return "", err
+		}
+	}
+	if vec != nil {
+		if _, err := exec.Exec("INSERT INTO entry_vecs (entry_id, model, vec) VALUES (?, ?, ?)",
+			id, a.embedModel(), encodeVec(vec)); err != nil {
+			return "", err
+		}
+	}
+
+	var con *conflict
+	var conflictID any
+	if old != nil {
+		con = &conflict{With: old.id, OldText: old.text, OldWhy: old.why, Type: kind}
+		var n int64
+		if err := exec.QueryRow("SELECT COALESCE(MAX(CAST(substr(id, 2) AS INTEGER)), 0) + 1 FROM conflicts").Scan(&n); err != nil {
+			return "", err
+		}
+		con.ID = fmt.Sprintf("C%d", n)
+		conflictID = con.ID
+		if _, err := exec.Exec(`INSERT INTO conflicts (id, new_id, old_id, type, score, reason, status, opened_at)
+			VALUES (?, ?, ?, ?, ?, ?, 'open', ?)`, con.ID, id, old.id, kind, score, why, now); err != nil {
+			return "", err
+		}
+		res.Status, res.Conflict = "conflict", con
+	}
+
+	var q *question
+	if len(reasons) > 0 {
+		own, err := questionsOf(db)
+		if err != nil {
+			return "", err
+		}
+		asked.add(own)
+		p := questionParts{id: id, name: info.name, md: info.md, text: s.text, why: s.why, quote: cmp.Or(s.quote, "none"),
+			conflict: con, also: also}
+		for _, f := range flags {
+			p.flags = append(p.flags, cmp.Or(details[f], f))
+		}
+		q = &question{ID: store.ULIDAfter(a.now, asked.newest), Tag: newTag(asked.tags), Reasons: reasons}
+		q.Text, q.Options, q.Strict = p.build(reasons, q.Tag)
+		encodedReasons, _ := json.Marshal(q.Reasons) // strings always encode
+		encodedOptions, _ := json.Marshal(q.Options)
+		if _, err := exec.Exec(`INSERT INTO questions (id, tag, entry_id, conflict_id, chain, reasons, strict, text, options,
+			status, asked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`, q.ID, q.Tag, id, conflictID, in.chain,
+			string(encodedReasons), q.Strict, q.Text, string(encodedOptions), now); err != nil {
+			return "", err
+		}
+		res.Ask = q
+	}
+	if err := commit(); err != nil {
+		return "", err
+	}
+	res.ID = id
+	if con != nil {
+		a.logEvent("conflict_open", map[string]any{"chain": in.chain, "project": in.target.Prefix, "conflict_id": con.ID,
+			"new_id": id, "old_id": old.id, "type": kind, "reason": why, "score": score})
+	}
+	if q != nil {
+		a.logEvent("question", map[string]any{"chain": in.chain, "project": in.target.Prefix, "question_id": q.ID,
+			"entry_id": id, "reasons": q.Reasons})
+	}
+	return "", nil
+}
+
+// duplicated is the result for a duplicate (4.8). db, exec and commit are the
+// transaction on the target file; they are nil when that file does not exist.
+func (a *app) duplicated(in *stored, res *saveResult, dup candidate, target string,
+	db store.Querier, exec execer, commit func() error) error {
+	res.Status, res.ID, res.Priority = "duplicate", dup.id, dup.priority
+	res.Hold, res.Verifier.DuplicateOf = dup.hold, dup.id
+	switch {
+	case dup.status == "rejected":
+		res.Delivered = "never"
+	case dup.hold == 1:
+		res.Delivered = "after_answer"
+	default:
+		res.Delivered = "now"
+	}
+
+	// The duplicate is in the target file, or in another one.
+	if dup.path != target {
+		file, err := store.OpenWrite(dup.path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		tx, err := file.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		db, exec, commit = tx, tx, tx.Commit
+	}
+	if dup.status == "proposed" && dup.hold == 1 {
+		q, err := pendingQuestion(db, dup.id)
+		if err != nil {
+			return err
+		}
+		if q != nil {
+			res.Ask = q
+		}
+	}
+	// A verified owner quote confirms an imported entry (4.7).
+	if dup.unverified && in.verified && dup.status != "rejected" {
+		now := a.now.Format(logx.TimeFormat)
+		if err := addSource(exec, dup.id, in.args.quote, in.sourceID, in.sourceKind, true, now); err != nil {
+			return err
+		}
+		if _, err := exec.Exec("UPDATE entries SET imported_unverified = 0 WHERE id = ?", dup.id); err != nil {
+			return err
+		}
+	}
+	return commit()
+}
+
+func addSource(exec execer, id, quote, sourceID, kind string, verified bool, now string) error {
+	_, err := exec.Exec(`INSERT INTO sources (entry_id, quote, source_id, source_kind, verified, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)`, id, quote, sourceID, kind, verified, now)
+	return err
+}

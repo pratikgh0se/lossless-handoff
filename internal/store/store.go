@@ -180,8 +180,13 @@ func create(home string, p Project, more func(*sql.Tx) error) error {
 	return tx.Commit()
 }
 
+// Querier is a store file or a transaction on one.
+type Querier interface {
+	Query(string, ...any) (*sql.Rows, error)
+}
+
 // Rows runs a query and returns each row keyed by its column names.
-func Rows(db *sql.DB, query string, args ...any) ([]map[string]any, error) {
+func Rows(db Querier, query string, args ...any) ([]map[string]any, error) {
 	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, err

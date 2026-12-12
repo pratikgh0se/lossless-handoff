@@ -101,9 +101,9 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 	}
 
 	a := &app{home: home, now: now, files: files, stdout: stdout, logEvent: logEvent}
-	commands := map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly, "hook": a.hook, "save": a.save}
+	commands := map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly, "hook": a.hook, "save": a.save, "ask": a.ask}
 	if len(args) == 0 || commands[args[0]] == nil {
-		return fail(usageError("usage: pa list|show|nightly|hook|save"))
+		return fail(usageError("usage: pa list|show|nightly|hook|save|ask"))
 	}
 	if err := commands[args[0]](args[1:]); errors.Is(err, errRefused) {
 		return exitRefused

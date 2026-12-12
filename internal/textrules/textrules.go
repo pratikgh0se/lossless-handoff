@@ -108,3 +108,68 @@ func hasWord(s, item string) bool {
 func Hard(s string) bool {
 	return slices.ContainsFunc(hardWords, func(w string) bool { return hasWord(s, w) })
 }
+
+// Jaccard is A.5 for two sets of content tokens.
+func Jaccard(a, b []string) float64 {
+	union := map[string]bool{}
+	for _, t := range a {
+		union[t] = true
+	}
+	shared := 0
+	for _, t := range b {
+		if union[t] {
+			shared++
+		}
+		union[t] = true
+	}
+	if len(union) == 0 {
+		return 0
+	}
+	return float64(shared) / float64(len(union))
+}
+
+// plain is the form of V5: norm(s) with only letters, digits and spaces.
+func plain(s string) string {
+	s = strings.Map(func(c rune) rune {
+		if unicode.IsLetter(c) || unicode.IsDigit(c) || c == ' ' {
+			return c
+		}
+		return -1
+	}, owner.Norm(s))
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// Duplicate is the test of V5 (4.7) for two texts and their content tokens.
+func Duplicate(a string, aTokens []string, b string, bTokens []string) bool {
+	p := plain(a)
+	return p != "" && p == plain(b) || Jaccard(aTokens, bTokens) >= 0.80
+}
+
+// split parts tokens into number tokens and the rest.
+func split(tokens []string) (numbers, rest []string) {
+	for _, t := range tokens {
+		if strings.IndexFunc(t, func(c rune) bool { return !unicode.IsDigit(c) }) < 0 {
+			numbers = append(numbers, t)
+		} else {
+			rest = append(rest, t)
+		}
+	}
+	return numbers, rest
+}
+
+// Contradiction is the detected test of V6 (4.6): the reason "polarity" or
+// "numbers", or "". Both token lists are sorted.
+func Contradiction(a []string, aNeg bool, b []string, bNeg bool) string {
+	if Jaccard(a, b) < 0.30 {
+		return ""
+	}
+	if aNeg != bNeg {
+		return "polarity"
+	}
+	an, ar := split(a)
+	bn, br := split(b)
+	if len(an) > 0 && len(bn) > 0 && !slices.Equal(an, bn) && Jaccard(ar, br) >= 0.50 {
+		return "numbers"
+	}
+	return ""
+}

@@ -39,6 +39,9 @@ func quoteAll(items ...string) string {
 // clean is the cleaning of owner words (4.2).
 func clean(s string) string { return mask(reserved.ReplaceAllString(Flatten(s), "[x]")) }
 
+// Clean makes text that code takes from a file safe to store (4.2).
+func Clean(s string) string { return strings.ReplaceAll(clean(s), "[q:", "[x]") }
+
 // secret is one row of B.1. before lists the chars that must not precede a
 // match; after those that must not follow it.
 type secret struct {

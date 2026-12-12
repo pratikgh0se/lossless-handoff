@@ -399,6 +399,7 @@ func revoke(tx *sql.Tx, chain, sid string, got found, now time.Time) (out [][2]s
 type Match struct {
 	SourceID, Kind string
 	Paste          bool // only a paste-suspect message holds it
+	TS             string
 }
 
 // search looks for a quote in the newest rows of a chain. pending reports an
@@ -410,7 +411,7 @@ func search(home, chain, want string, now time.Time) (m Match, ok, pending bool,
 	}
 	defer db.Close()
 	for _, confirmed := range []int{1, 0} {
-		rows, err := db.Query(`SELECT source_id, kind, words, paste_suspect FROM owner_inputs
+		rows, err := db.Query(`SELECT source_id, kind, words, paste_suspect, ts FROM owner_inputs
 			WHERE chain = ? AND confirmed = ? AND ts >= ? ORDER BY ts DESC, rowid DESC LIMIT ?`,
 			chain, confirmed, now.Add(-searchAge).Format(logx.TimeFormat), searchRows)
 		if err != nil {
@@ -420,7 +421,7 @@ func search(home, chain, want string, now time.Time) (m Match, ok, pending bool,
 		for rows.Next() {
 			var row Match
 			var words string
-			if err := rows.Scan(&row.SourceID, &row.Kind, &words, &row.Paste); err != nil {
+			if err := rows.Scan(&row.SourceID, &row.Kind, &words, &row.Paste, &row.TS); err != nil {
 				return m, false, false, err
 			}
 			if !strings.Contains(Norm(words), want) {

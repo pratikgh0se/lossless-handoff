@@ -50,20 +50,28 @@ func Ensure(home string) error {
 	return nil
 }
 
-// InteractiveEntrypoints is config.interactive_entrypoints (4.3).
-func InteractiveEntrypoints(home string) ([]string, error) {
+// read gives the value of one key of config.json, or its default.
+func read[T any](home, key string) (value T, err error) {
 	data, err := os.ReadFile(filepath.Join(home, "config.json"))
 	if err != nil {
-		return nil, err
+		return value, err
 	}
-	var c struct {
-		Entrypoints []string `json:"interactive_entrypoints"`
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(data, &all); err != nil {
+		return value, err
 	}
-	if err := json.Unmarshal(data, &c); err != nil {
-		return nil, err
+	if raw, ok := all[key]; ok && string(raw) != "null" {
+		err = json.Unmarshal(raw, &value)
+		return value, err
 	}
-	if c.Entrypoints == nil {
-		return defaults["interactive_entrypoints"].([]string), nil
-	}
-	return c.Entrypoints, nil
+	value, _ = defaults[key].(T)
+	return value, nil
 }
+
+// InteractiveEntrypoints is config.interactive_entrypoints (4.3).
+func InteractiveEntrypoints(home string) ([]string, error) {
+	return read[[]string](home, "interactive_entrypoints")
+}
+
+// MeaningSearch is config.meaning_search (4.7).
+func MeaningSearch(home string) (bool, error) { return read[bool](home, "meaning_search") }
