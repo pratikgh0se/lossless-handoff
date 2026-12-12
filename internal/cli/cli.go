@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/config"
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
@@ -29,6 +30,7 @@ func (e usageError) Error() string { return string(e) }
 
 type app struct {
 	home     string
+	now      time.Time
 	files    []string // store files that hold a schema
 	stdout   io.Writer
 	logEvent func(string, map[string]any)
@@ -88,10 +90,10 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 		return fail(err)
 	}
 
-	a := &app{home: home, files: files, stdout: stdout, logEvent: logEvent}
-	commands := map[string]func([]string) error{"list": a.list, "show": a.show}
+	a := &app{home: home, now: now, files: files, stdout: stdout, logEvent: logEvent}
+	commands := map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly}
 	if len(args) == 0 || commands[args[0]] == nil {
-		return fail(usageError("usage: pa list|show"))
+		return fail(usageError("usage: pa list|show|nightly"))
 	}
 	if err := commands[args[0]](args[1:]); err != nil {
 		return fail(err)
