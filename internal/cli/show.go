@@ -1,0 +1,158 @@
+package cli
+
+import (
+	"flag"
+	"fmt"
+	"maps"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/store"
+)
+
+var (
+	fullID  = regexp.MustCompile(`^([A-Z][A-Z0-9]*)-D[0-9]+$`)
+	shortID = regexp.MustCompile(`^D?[0-9]+$`)
+)
+
+const maxHops = 10 // 2.2
+
+// show prints the object of ruling R7.
+func (a *app) show(args []string) error {
+	flags := flag.NewFlagSet("show", flag.ContinueOnError)
+	asJSON := flags.Bool("json", false, "")
+	rest, err := parse(flags, args)
+	if err != nil {
+		return err
+	}
+	if len(rest) != 1 {
+		return usageError("usage: pa show <id> [--json]")
+	}
+	id := rest[0]
+	m := fullID.FindStringSubmatch(id)
+	if m == nil {
+		if shortID.MatchString(id) {
+			return usageError("no_project: give the full id")
+		}
+		return usageError("unknown_id: " + id)
+	}
+	key, err := a.projectKey(m[1])
+	if err != nil {
+		return usageError("unknown_id: " + id)
+	}
+	path := store.Path(a.home, key)
+	var entry map[string]any
+	if slices.Contains(a.files, path) {
+		rows, err := query(path, "SELECT * FROM entries WHERE id = ?", id)
+		if err != nil {
+			return err
+		}
+		if len(rows) == 1 {
+			entry = rows[0]
+		}
+	}
+	if entry == nil {
+		return usageError("unknown_id: " + id)
+	}
+
+	entry["file"] = m[1]
+	if entry["sources"], err = query(path, "SELECT quote, source_id, source_kind, verified FROM sources WHERE entry_id = ? ORDER BY id", id); err != nil {
+		return err
+	}
+	// A link or conflict is stored in the file of its newer entry, which may
+	// not be this entry's file.
+	if entry["links"], err = a.queryAll("SELECT from_id, to_id, type FROM links WHERE from_id = ?1 OR to_id = ?1", id); err != nil {
+		return err
+	}
+	if entry["conflicts"], err = a.queryAll("SELECT id, new_id, old_id, type, status FROM conflicts WHERE new_id = ?1 OR old_id = ?1", id); err != nil {
+		return err
+	}
+	if entry["resolved_to"], err = a.resolve(id); err != nil {
+		return err
+	}
+
+	if *asJSON {
+		return a.printJSON(entry)
+	}
+	for _, k := range slices.Sorted(maps.Keys(entry)) {
+		value := entry[k]
+		switch v := value.(type) {
+		case nil:
+			value = ""
+		case []map[string]any:
+			parts := make([]string, len(v))
+			for i, row := range v {
+				parts[i] = fmt.Sprint(row)
+			}
+			value = strings.Join(parts, " ")
+		}
+		fmt.Fprintf(a.stdout, "%s: %s\n", k, oneLine(value))
+	}
+	return nil
+}
+
+func query(path, q string, args ...any) ([]map[string]any, error) {
+	db, err := store.OpenRead(path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return store.Rows(db, q, args...)
+}
+
+// queryAll runs a query on every store file.
+func (a *app) queryAll(q string, args ...any) ([]map[string]any, error) {
+	all := []map[string]any{}
+	for _, path := range a.files {
+		rows, err := query(path, q, args...)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+		}
+		all = append(all, rows...)
+	}
+	return all, nil
+}
+
+// resolve returns the newest active successor of id through replaces links and
+// moved_to (2.2), or nil.
+func (a *app) resolve(id string) (any, error) {
+	var active any
+	seen := map[any]bool{id: true}
+	for cur, hop := any(id), 0; hop < maxHops; hop++ {
+		next, err := a.queryAll(`SELECT e.id, e.status, e.created_at FROM links l JOIN entries e ON e.id = l.from_id
+			WHERE l.type = 'replaces' AND l.to_id = ?1`, cur)
+		if err != nil {
+			return nil, err
+		}
+		// moved_to may name an entry of another file.
+		moved, err := a.queryAll("SELECT moved_to FROM entries WHERE id = ?1 AND moved_to IS NOT NULL", cur)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range moved {
+			rows, err := a.queryAll("SELECT id, status, created_at FROM entries WHERE id = ?1", m["moved_to"])
+			if err != nil {
+				return nil, err
+			}
+			next = append(next, rows...)
+		}
+		if len(next) == 0 {
+			break
+		}
+		newest := slices.MaxFunc(next, func(x, y map[string]any) int {
+			return strings.Compare(fmt.Sprint(x["created_at"]), fmt.Sprint(y["created_at"]))
+		})
+		cur = newest["id"]
+		if seen[cur] {
+			a.logEvent("error", map[string]any{"message": "successor loop", "id": id})
+			break
+		}
+		seen[cur] = true
+		if newest["status"] == "active" {
+			active = cur
+		}
+	}
+	return active, nil
+}

@@ -1,0 +1,179 @@
+// Package store holds the SQLite store files (LLD 2.1, 2.3).
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"time"
+
+	"modernc.org/sqlite"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/logx"
+	"github.com/pratikgh0se/lossless-handoff/internal/paths"
+)
+
+// version is the PRAGMA user_version that this binary writes.
+const version = 1
+
+// ErrNewer means a store file has a schema that this binary does not know.
+var ErrNewer = errors.New("schema_newer: a store file has a newer schema version")
+
+// Path is the store file of a project key.
+func Path(home, key string) string { return filepath.Join(home, "stores", key+".db") }
+
+// Busy reports a store that stayed locked past busy_timeout.
+func Busy(err error) bool {
+	var e *sqlite.Error
+	return errors.As(err, &e) && (e.Code()&0xff == 5 || e.Code()&0xff == 6) // BUSY, LOCKED
+}
+
+func open(path, params string) (*sql.DB, error) {
+	u := url.URL{Scheme: "file", Path: path}
+	return sql.Open("sqlite", u.String()+"?_pragma=busy_timeout(10000)&"+params)
+}
+
+// OpenRead opens an existing store file read-only.
+func OpenRead(path string) (*sql.DB, error) { return open(path, "mode=ro") }
+
+func userVersion(q interface{ QueryRow(string, ...any) *sql.Row }) (v int, err error) {
+	err = q.QueryRow("PRAGMA user_version").Scan(&v)
+	return v, err
+}
+
+// Files fixes the mode of every store file, checks its schema version and
+// returns the paths of the files that hold a schema.
+func Files(home string, logEvent func(string, map[string]any)) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(home, "stores"))
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) != ".db" {
+			continue
+		}
+		path := filepath.Join(home, "stores", e.Name())
+		if err := fixModes(path, logEvent); err != nil {
+			return nil, err
+		}
+		v, err := fileVersion(path)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", e.Name(), err)
+		}
+		if v > version {
+			return nil, ErrNewer
+		}
+		if v > 0 {
+			files = append(files, path)
+		}
+	}
+	return files, nil
+}
+
+func fileVersion(path string) (int, error) {
+	db, err := OpenRead(path)
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	return userVersion(db)
+}
+
+func fixModes(path string, logEvent func(string, map[string]any)) error {
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		info, err := os.Stat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if old := info.Mode().Perm(); old != 0o600 {
+			if err := os.Chmod(p, 0o600); err != nil {
+				return err
+			}
+			logEvent("mode_fixed", map[string]any{"file": filepath.Base(p), "old_mode": fmt.Sprintf("%04o", old)})
+		}
+	}
+	return nil
+}
+
+// EnsureCommon creates stores/common.db with its tables and rows if missing.
+func EnsureCommon(home string, now time.Time) error {
+	unlock, err := paths.Lock(filepath.Join(home, "stores")) // one creator at a time
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	path := Path(home, "common")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(f.Chmod(0o600), f.Close()); err != nil {
+		return err
+	}
+	if v, err := fileVersion(path); err != nil || v > 0 {
+		return err
+	}
+	db, err := open(path, "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_txlock=immediate")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		partA,
+		partB,
+		"INSERT INTO meta (k, v) VALUES ('project_id', '1'), ('prefix', 'ALL'), ('project_key', 'common')",
+		fmt.Sprintf("PRAGMA user_version = %d", version),
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("INSERT INTO projects (id, root, prefix, name, project_key, created_at) VALUES (1, '', 'ALL', 'all projects', 'common', ?)",
+		now.Format(logx.TimeFormat)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Rows runs a query and returns each row keyed by its column names.
+func Rows(db *sql.DB, query string, args ...any) ([]map[string]any, error) {
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	out := []map[string]any{}
+	for rows.Next() {
+		values := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range values {
+			ptrs[i] = &values[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, err
+		}
+		row := make(map[string]any, len(cols))
+		for i, c := range cols {
+			row[c] = values[i]
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}

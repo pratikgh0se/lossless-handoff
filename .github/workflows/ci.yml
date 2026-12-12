@@ -79,3 +79,28 @@ jobs:
         run: |
           HANDOFF_HOOKS_DIR="$GITHUB_WORKSPACE/hooks" LOSSLESS_HANDOFF_REPO="$GITHUB_WORKSPACE" \
             python3 -W ignore -m unittest discover -s .acceptance
+
+  go:
+    name: go (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build pa
+        run: go build ./cmd/pa
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...

@@ -1,0 +1,87 @@
+// Package paths holds the PA_HOME layout, its modes and the clock (LLD 0, 1.3).
+package paths
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Home is PA_HOME, or ~/.local/state/plot-armor.
+func Home() (string, error) {
+	if h := os.Getenv("PA_HOME"); h != "" {
+		return filepath.Abs(h)
+	}
+	h, err := os.UserHomeDir()
+	return filepath.Join(h, ".local", "state", "plot-armor"), err
+}
+
+// Ensure creates what is missing of the PA_HOME folders and sets them to 0700.
+func Ensure(home string) error {
+	for _, sub := range []string{"", "stores", "spool", "logs", "migrate", "tmp"} {
+		dir := filepath.Join(home, sub)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Lock takes an exclusive flock on a folder and returns the unlock function.
+func Lock(dir string) (func(), error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
+// Now is the UTC clock. PA_NOW replaces it only when home is under a scratch
+// root (B.5); ignored reports a PA_NOW that was not used.
+func Now(home string) (now time.Time, ignored bool) {
+	v := os.Getenv("PA_NOW")
+	if v == "" {
+		return time.Now().UTC(), false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, v); err == nil && scratch(home) {
+		return t.UTC(), false
+	}
+	return time.Now().UTC(), true
+}
+
+func scratch(home string) bool {
+	roots := []string{"/tmp", "/private/tmp", "/var/folders", "/private/var/folders", os.Getenv("TMPDIR")}
+	if !under(home, roots) {
+		return false
+	}
+	if v := os.Getenv("PA_SCRATCH_ROOTS"); v != "" {
+		return under(home, filepath.SplitList(v))
+	}
+	return true
+}
+
+func under(path string, roots []string) bool {
+	path = realPath(path)
+	for _, r := range roots {
+		if r != "" && strings.HasPrefix(path, realPath(r)+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func realPath(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return filepath.Clean(p)
+}

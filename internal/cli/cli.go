@@ -1,0 +1,121 @@
+// Package cli runs the pa subcommands (LLD G.1).
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/config"
+	"github.com/pratikgh0se/lossless-handoff/internal/logx"
+	"github.com/pratikgh0se/lossless-handoff/internal/paths"
+	"github.com/pratikgh0se/lossless-handoff/internal/store"
+)
+
+// Exit codes (G.1). 1 (refused) has no user yet.
+const (
+	exitOK       = 0
+	exitUsage    = 2
+	exitStore    = 3
+	exitInternal = 4
+)
+
+// usageError carries the reason word of an exit 2.
+type usageError string
+
+func (e usageError) Error() string { return string(e) }
+
+type app struct {
+	home     string
+	files    []string // store files that hold a schema
+	stdout   io.Writer
+	logEvent func(string, map[string]any)
+}
+
+// Run bootstraps PA_HOME, runs one command and returns the exit code.
+func Run(args []string, stdout, stderr io.Writer) (code int) {
+	var logEvent func(string, map[string]any)
+	fail := func(err error) int {
+		fmt.Fprintln(stderr, "pa:", err)
+		var usage usageError
+		switch {
+		case errors.As(err, &usage):
+			return exitUsage
+		case errors.Is(err, store.ErrNewer), store.Busy(err):
+			return exitStore
+		}
+		if logEvent != nil {
+			logEvent("error", map[string]any{"message": err.Error()})
+		}
+		return exitInternal
+	}
+	defer func() {
+		if r := recover(); r != nil { // an unrecovered panic would exit 2
+			code = fail(fmt.Errorf("panic: %v", r))
+		}
+	}()
+
+	home, err := paths.Home()
+	if err != nil {
+		return fail(err)
+	}
+	if err := paths.Ensure(home); err != nil {
+		return fail(err)
+	}
+	now, ignored := paths.Now(home)
+	logEvent = func(ev string, fields map[string]any) {
+		if err := logx.Write(home, now, ev, fields); err != nil {
+			fmt.Fprintln(stderr, "pa: log:", err)
+		}
+	}
+	if ignored {
+		logEvent("pa_now_ignored", nil)
+	}
+	if err := config.Ensure(home); err != nil {
+		return fail(err)
+	}
+	// Every file is checked before any file is written.
+	if _, err := store.Files(home, logEvent); err != nil {
+		return fail(err)
+	}
+	if err := store.EnsureCommon(home, now); err != nil {
+		return fail(err)
+	}
+	files, err := store.Files(home, logEvent)
+	if err != nil {
+		return fail(err)
+	}
+
+	a := &app{home: home, files: files, stdout: stdout, logEvent: logEvent}
+	commands := map[string]func([]string) error{"list": a.list, "show": a.show}
+	if len(args) == 0 || commands[args[0]] == nil {
+		return fail(usageError("usage: pa list|show"))
+	}
+	if err := commands[args[0]](args[1:]); err != nil {
+		return fail(err)
+	}
+	return exitOK
+}
+
+// parse reads flags before and after positional arguments.
+func parse(fs *flag.FlagSet, args []string) (positional []string, err error) {
+	fs.SetOutput(io.Discard)
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, usageError("usage: " + err.Error())
+		}
+		if fs.NArg() == 0 {
+			return positional, nil
+		}
+		positional = append(positional, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+}
+
+func (a *app) printJSON(v any) error {
+	enc := json.NewEncoder(a.stdout)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
