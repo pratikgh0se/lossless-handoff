@@ -103,14 +103,34 @@ func fixModes(path string, logEvent func(string, map[string]any)) error {
 	return nil
 }
 
+// OpenWrite opens an existing store file for writing; each transaction is
+// BEGIN IMMEDIATE (2.1).
+func OpenWrite(path string) (*sql.DB, error) {
+	return open(path, "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_txlock=immediate")
+}
+
 // EnsureCommon creates stores/common.db with its tables and rows if missing.
 func EnsureCommon(home string, now time.Time) error {
+	common := Project{ID: 1, Prefix: "ALL", Name: "all projects", Key: "common"}
+	return create(home, common, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(partB); err != nil {
+			return err
+		}
+		_, err := tx.Exec("INSERT INTO projects (id, root, prefix, name, project_key, created_at) VALUES (?, '', ?, ?, ?, ?)",
+			common.ID, common.Prefix, common.Name, common.Key, now.Format(logx.TimeFormat))
+		return err
+	})
+}
+
+// create makes the store file of p with the part A tables, unless it has a
+// schema already. more adds to the same transaction.
+func create(home string, p Project, more func(*sql.Tx) error) error {
 	unlock, err := paths.Lock(filepath.Join(home, "stores")) // one creator at a time
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	path := Path(home, "common")
+	path := Path(home, p.Key)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
@@ -119,9 +139,9 @@ func EnsureCommon(home string, now time.Time) error {
 		return err
 	}
 	if v, err := fileVersion(path); err != nil || v > 0 {
-		return err
+		return err // the caller of Files has refused a newer version
 	}
-	db, err := open(path, "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_txlock=immediate")
+	db, err := OpenWrite(path)
 	if err != nil {
 		return err
 	}
@@ -131,19 +151,20 @@ func EnsureCommon(home string, now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, q := range []string{
-		partA,
-		partB,
-		"INSERT INTO meta (k, v) VALUES ('project_id', '1'), ('prefix', 'ALL'), ('project_key', 'common')",
-		fmt.Sprintf("PRAGMA user_version = %d", version),
-	} {
-		if _, err := tx.Exec(q); err != nil {
+	if _, err := tx.Exec(partA); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("INSERT INTO meta (k, v) VALUES ('project_id', ?), ('prefix', ?), ('project_key', ?)",
+		fmt.Sprint(p.ID), p.Prefix, p.Key); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", version)); err != nil {
+		return err
+	}
+	if more != nil {
+		if err := more(tx); err != nil {
 			return err
 		}
-	}
-	if _, err := tx.Exec("INSERT INTO projects (id, root, prefix, name, project_key, created_at) VALUES (1, '', 'ALL', 'all projects', 'common', ?)",
-		now.Format(logx.TimeFormat)); err != nil {
-		return err
 	}
 	return tx.Commit()
 }

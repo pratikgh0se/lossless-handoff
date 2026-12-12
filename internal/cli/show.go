@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
@@ -22,42 +23,53 @@ const maxHops = 10 // 2.2
 // show prints the object of ruling R7.
 func (a *app) show(args []string) error {
 	flags := flag.NewFlagSet("show", flag.ContinueOnError)
+	project := flags.String("project", "", "")
 	asJSON := flags.Bool("json", false, "")
 	rest, err := parse(flags, args)
 	if err != nil {
 		return err
 	}
 	if len(rest) != 1 {
-		return usageError("usage: pa show <id> [--json]")
+		return usageError("usage: pa show <id> [--project P] [--json]")
 	}
 	id := rest[0]
-	m := fullID.FindStringSubmatch(id)
-	if m == nil {
-		if shortID.MatchString(id) {
-			return usageError("no_project: give the full id")
-		}
-		return usageError("unknown_id: " + id)
-	}
-	key, err := a.projectKey(m[1])
-	if err != nil {
-		return usageError("unknown_id: " + id)
-	}
-	path := store.Path(a.home, key)
+	var prefix, key string
 	var entry map[string]any
-	if slices.Contains(a.files, path) {
-		rows, err := query(path, "SELECT * FROM entries WHERE id = ?", id)
-		if err != nil {
+	if m := fullID.FindStringSubmatch(id); m != nil {
+		prefix = m[1]
+		if key, err = a.projectKey(prefix); err != nil {
 			return err
 		}
-		if len(rows) == 1 {
-			entry = rows[0]
+		if key != "" {
+			if entry, err = a.entry(key, "id", id); err != nil {
+				return err
+			}
 		}
+		if entry == nil {
+			return usageError("unknown_id: " + id)
+		}
+	} else {
+		if !shortID.MatchString(id) {
+			return usageError("unknown_id: " + id)
+		}
+		if prefix, key, err = a.context(*project); err != nil {
+			return err
+		}
+		num, numErr := strconv.ParseInt(strings.TrimPrefix(id, "D"), 10, 64)
+		if numErr != nil {
+			return usageError("unknown_id: " + id)
+		}
+		if entry, err = a.entry(key, "num", num); err != nil {
+			return err
+		}
+		if entry == nil {
+			return a.unknownShort(id, num, key)
+		}
+		id = fmt.Sprint(entry["id"])
 	}
-	if entry == nil {
-		return usageError("unknown_id: " + id)
-	}
+	path := store.Path(a.home, key)
 
-	entry["file"] = m[1]
+	entry["file"] = prefix
 	if entry["sources"], err = query(path, "SELECT quote, source_id, source_kind, verified FROM sources WHERE entry_id = ? ORDER BY id", id); err != nil {
 		return err
 	}
@@ -91,6 +103,20 @@ func (a *app) show(args []string) error {
 		fmt.Fprintf(a.stdout, "%s: %s\n", k, oneLine(value))
 	}
 	return nil
+}
+
+// entry reads one entry of a store file, or nil. A project without a file yet
+// has no entry.
+func (a *app) entry(key, column string, value any) (map[string]any, error) {
+	path := store.Path(a.home, key)
+	if !slices.Contains(a.files, path) {
+		return nil, nil
+	}
+	rows, err := query(path, "SELECT * FROM entries WHERE "+column+" = ?", value)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return rows[0], nil
 }
 
 func query(path, q string, args ...any) ([]map[string]any, error) {

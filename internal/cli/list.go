@@ -1,32 +1,14 @@
 package cli
 
 import (
-	"database/sql"
-	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
-	"os"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
-
-// projectKey finds the store file key of a registered prefix.
-func (a *app) projectKey(prefix string) (string, error) {
-	db, err := store.OpenRead(store.Path(a.home, "common"))
-	if err != nil {
-		return "", err
-	}
-	defer db.Close()
-	var key string
-	err = db.QueryRow("SELECT project_key FROM projects WHERE prefix = ?", prefix).Scan(&key)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", usageError("no_project: " + prefix)
-	}
-	return key, err
-}
 
 func (a *app) list(args []string) error {
 	flags := flag.NewFlagSet("list", flag.ContinueOnError)
@@ -45,10 +27,7 @@ func (a *app) list(args []string) error {
 	if len(rest) > 0 || *limit < 1 {
 		return usageError("usage: pa list --project P [filters] [--limit N] [--json]")
 	}
-	if *project == "" {
-		return usageError("no_project: give --project")
-	}
-	key, err := a.projectKey(*project)
+	_, key, err := a.context(*project)
 	if err != nil {
 		return err
 	}
@@ -75,7 +54,7 @@ func (a *app) list(args []string) error {
 	// A project file is made at its first write; until then it lists nothing.
 	rows := []map[string]any{}
 	path := store.Path(a.home, key)
-	if _, err := os.Stat(path); err == nil {
+	if slices.Contains(a.files, path) {
 		db, err := store.OpenRead(path)
 		if err != nil {
 			return err
@@ -84,8 +63,6 @@ func (a *app) list(args []string) error {
 		if rows, err = store.Rows(db, query, params...); err != nil {
 			return err
 		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
 	}
 
 	if *asJSON {
