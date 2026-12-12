@@ -1,0 +1,229 @@
+package cli
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/store"
+)
+
+const (
+	partCut   = 120 // why, quote, old text and flag details (4.10)
+	nameCut   = 40
+	plainMax  = 700
+	strictMax = 1300
+	ellipsis  = "…"
+)
+
+// question is the ask object of G.2.
+type question struct {
+	ID      string   `json:"question_id"`
+	Tag     string   `json:"tag"`
+	Text    string   `json:"text"`
+	Options []string `json:"options"`
+	Reasons []string `json:"reasons"`
+	Strict  bool     `json:"strict"`
+}
+
+// questionParts is what the templates of 4.10 show of a new entry.
+type questionParts struct {
+	id, name, md, text, why, quote string
+	conflict                       *conflict
+	flags, also                    []string
+}
+
+// build gives the text, options and strict mark of the question for the open
+// reasons of a proposed entry. The first reason picks the template.
+func (p questionParts) build(reasons []string, tag string) (text string, options []string, strict bool) {
+	strict = reasons[0] == "critical" || reasons[0] == "all"
+	var old conflict
+	if p.conflict != nil {
+		old = *p.conflict
+	}
+	flags := strings.Join(p.flags, ", ")
+	render := func() string {
+		var body string
+		switch {
+		case reasons[0] == "conflict":
+			options = []string{"Use new", "Keep old", "Keep both"}
+			if old.Type == "replace" {
+				options = options[:2]
+			}
+			body = fmt.Sprintf(`%s conflicts with %s. Old: "%s" (why: %s). New: "%s" (why: %s; your words: "%s"). Which stays?`,
+				p.id, old.With, old.OldText, old.OldWhy, p.text, p.why, p.quote)
+		case reasons[0] == "critical" && slices.Contains(reasons, "all"):
+			options = []string{"All projects, critical", "All projects, important", "Only this project, critical", "Do not save"}
+			body = fmt.Sprintf(`Save %s as a critical rule for all your projects? It goes into ~/.claude/CLAUDE.md and reaches every Claude Code run, also subagents and headless runs. "%s" (why: %s; your words: "%s")`,
+				p.id, p.text, p.why, p.quote)
+		case reasons[0] == "critical":
+			options = []string{"Save as critical", "Save as important", "Do not save"}
+			body = fmt.Sprintf(`Save %s as critical? It goes into the Plot Armor section of %s for every chat of %s. "%s" (why: %s; your words: "%s")`,
+				p.id, p.md, p.name, p.text, p.why, p.quote)
+		case reasons[0] == "all":
+			options = []string{"Save for all projects", "Only this project", "Do not save"}
+			body = fmt.Sprintf(`Save %s for all your projects? It goes into the start block of every chat. "%s" (why: %s; your words: "%s")`,
+				p.id, p.text, p.why, p.quote)
+		default:
+			options = []string{"Save", "Do not save"}
+			body = fmt.Sprintf(`Save %s? Check: %s. Your words: "%s". Text: "%s". Why: %s`,
+				p.id, flags, p.quote, p.text, p.why)
+		}
+		if len(p.also) > 0 {
+			body += " Also replaces: " + cut(strings.Join(p.also, ", "), partCut)
+		}
+		return body + " [q:" + tag + "]"
+	}
+	if p.md == "" {
+		p.md = "CLAUDE.md"
+	}
+
+	// A strict question shows text, why and quote in full.
+	if strict {
+		if text = render(); len(text) > strictMax {
+			p.name = cut(p.name, nameCut)
+			text = render()
+		}
+		return text, options, strict
+	}
+	p.name = cut(p.name, nameCut)
+	for _, s := range []*string{&p.why, &p.quote, &old.OldText, &old.OldWhy} {
+		*s = cut(*s, partCut)
+	}
+	text = render()
+	for _, s := range []*string{&old.OldWhy, &p.why, &p.quote, &old.OldText, &flags} {
+		if over := len(text) - plainMax; over > 0 {
+			*s = cut(*s, max(len(*s)-over, len(ellipsis)))
+			text = render()
+		}
+	}
+	return text, options, strict
+}
+
+// askedQuestions holds the tags of all questions and the newest question id.
+type askedQuestions struct {
+	tags   map[string]bool
+	newest string
+}
+
+func (q *askedQuestions) add(rows []map[string]any) {
+	for _, r := range rows {
+		q.tags[fmt.Sprint(r["tag"])] = true
+		q.newest = max(q.newest, fmt.Sprint(r["id"]))
+	}
+}
+
+func questionsOf(db store.Querier) ([]map[string]any, error) {
+	return store.Rows(db, "SELECT id, tag FROM questions")
+}
+
+// askedBefore reads the questions of every file but skip.
+func (a *app) askedBefore(skip string) (q askedQuestions, err error) {
+	q.tags = map[string]bool{}
+	for _, f := range a.files {
+		if f == skip {
+			continue
+		}
+		rows, err := query(f, "SELECT id, tag FROM questions")
+		if err != nil {
+			return q, err
+		}
+		q.add(rows)
+	}
+	return q, nil
+}
+
+// newTag draws a tag that no question has (2.2).
+func newTag(taken map[string]bool) string {
+	for {
+		var b [4]byte
+		rand.Read(b[:]) // never fails
+		if tag := hex.EncodeToString(b[:]); !taken[tag] {
+			return tag
+		}
+	}
+}
+
+// pendingQuestion is the pending question of an entry, or nil.
+func pendingQuestion(db store.Querier, entryID string) (*question, error) {
+	rows, err := store.Rows(db, `SELECT id, tag, text, options, reasons, strict FROM questions
+		WHERE entry_id = ? AND status = 'pending'`, entryID)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	r := rows[0]
+	q := &question{ID: fmt.Sprint(r["id"]), Tag: fmt.Sprint(r["tag"]), Text: fmt.Sprint(r["text"]), Strict: r["strict"] == int64(1)}
+	if err := json.Unmarshal([]byte(fmt.Sprint(r["options"])), &q.Options); err != nil {
+		return nil, err
+	}
+	return q, json.Unmarshal([]byte(fmt.Sprint(r["reasons"])), &q.Reasons)
+}
+
+type askOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description"`
+}
+
+type askQuestion struct {
+	Question    string      `json:"question"`
+	Header      string      `json:"header"`
+	MultiSelect bool        `json:"multiSelect"`
+	Options     []askOption `json:"options"`
+}
+
+// isOpen reports a question that is still pending. oldID is the old entry of
+// its conflict, which can be in another file and closes the question before its
+// own file says so (4.10 Moot).
+func (a *app) isOpen(status, oldID any) (bool, error) {
+	if status != "pending" || oldID == nil {
+		return status == "pending", nil
+	}
+	old, err := a.queryAll("SELECT status FROM entries WHERE id = ?", oldID)
+	if err != nil {
+		return false, err
+	}
+	return len(old) == 0 || old[0]["status"] == "active" || old[0]["status"] == "proposed", nil
+}
+
+// ask prints the AskUserQuestion input of a pending question (G.1).
+func (a *app) ask(args []string) error {
+	rest, err := parse(flag.NewFlagSet("ask", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if len(rest) != 1 {
+		return usageError("usage: pa ask <question_id|tag>")
+	}
+	rows, err := a.queryAll(`SELECT q.status, q.text, q.options, c.old_id FROM questions q
+		LEFT JOIN conflicts c ON c.id = q.conflict_id WHERE q.id = ?1 OR q.tag = ?1`, rest[0])
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return usageError("unknown_id: " + rest[0])
+	}
+	r := rows[0]
+	open, err := a.isOpen(r["status"], r["old_id"])
+	if err != nil {
+		return err
+	}
+	if !open {
+		if err := a.printJSON(map[string]string{"status": "refused", "reason": "question_closed"}); err != nil {
+			return err
+		}
+		return errRefused
+	}
+	var labels []string
+	if err := json.Unmarshal([]byte(fmt.Sprint(r["options"])), &labels); err != nil {
+		return err
+	}
+	q := askQuestion{Question: fmt.Sprint(r["text"]), Header: "Plot Armor"}
+	for _, l := range labels {
+		q.Options = append(q.Options, askOption{Label: l})
+	}
+	return a.printJSON(map[string]any{"questions": []askQuestion{q}})
+}

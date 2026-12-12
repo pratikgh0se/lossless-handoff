@@ -1,0 +1,644 @@
+package cli
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/logx"
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
+	"github.com/pratikgh0se/lossless-handoff/internal/store"
+	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
+)
+
+// strictOptions make an entry critical or put it into the common file (4.11).
+var strictOptions = []string{"Save as critical", "Save for all projects", "All projects, critical",
+	"All projects, important", "Only this project, critical", "Critical", "All projects", "Proceed"}
+
+var (
+	conflictRef = regexp.MustCompile(`^(?:([A-Z][A-Z0-9]*)-)?(C[0-9]+)$`)
+	writtenID   = regexp.MustCompile(`(?i)(?:\b([a-z][a-z0-9]*)-|\b)d([0-9]+)\b`)
+	// alsoReplaces ends a question whose answer also archives project entries.
+	alsoReplaces = regexp.MustCompile(`"\) Also replaces: [^"]*\[q:[0-9a-f]{8}\]$`)
+)
+
+// asked is a question with the entry it asks about and the file of both.
+type asked struct {
+	path                           string
+	id, tag, text, status          string
+	chain, conflictID, oldID       any
+	reasons, options               []string
+	entryID, kind, priority, state string
+	body, why                      string
+	num, projectID                 int64
+	hold, rev                      int
+}
+
+// findQuestion reads the question that ref names: a question id, a tag, an entry
+// id or a conflict id (G.1). Of several, the pending one.
+func (a *app) findQuestion(ref, chain string) (*asked, error) {
+	const order = " ORDER BY status = 'pending' DESC, id DESC LIMIT 1"
+	find := func(paths []string, where string, value any) (*asked, error) {
+		for _, path := range paths {
+			if !slices.Contains(a.files, path) {
+				continue
+			}
+			rows, err := query(path, "SELECT id FROM questions WHERE "+where+order, value)
+			if err != nil {
+				return nil, err
+			}
+			if len(rows) > 0 {
+				return readQuestion(path, rows[0]["id"])
+			}
+		}
+		return nil, nil
+	}
+	q, err := find(a.files, "id = ?1 OR tag = ?1", ref)
+	if err != nil || q != nil {
+		return q, err
+	}
+	if m := conflictRef.FindStringSubmatch(ref); m != nil {
+		key := ""
+		if m[1] != "" {
+			key, err = a.projectKey(m[1])
+		} else {
+			_, key, err = a.lookup(primary, chain)
+		}
+		if err != nil {
+			return nil, err
+		}
+		q, err = find([]string{store.Path(a.home, key)}, "conflict_id = ?", m[2])
+	} else if fullID.MatchString(ref) || shortID.MatchString(ref) {
+		ids, err := a.dependencies([]string{ref}, chain)
+		if err != nil {
+			return nil, err
+		}
+		if q, err = find(a.files, "entry_id = ?", ids[0]); err != nil {
+			return nil, err
+		}
+		if q == nil {
+			return &asked{entryID: ids[0]}, nil // never asked: closed
+		}
+	}
+	if err == nil && q == nil {
+		err = usageError("unknown_id: " + ref)
+	}
+	return q, err
+}
+
+func readQuestion(path string, id any) (*asked, error) {
+	db, err := store.OpenRead(path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	q := &asked{path: path}
+	var reasons, options string
+	err = db.QueryRow(`SELECT q.id, q.tag, q.text, q.status, q.chain, q.conflict_id, c.old_id, q.reasons, q.options,
+		e.id, e.kind, e.priority, e.status, e.text, e.why, e.num, e.project_id, e.hold, e.rev
+		FROM questions q JOIN entries e ON e.id = q.entry_id LEFT JOIN conflicts c ON c.id = q.conflict_id
+		WHERE q.id = ?`, id).Scan(&q.id, &q.tag, &q.text, &q.status, &q.chain, &q.conflictID, &q.oldID, &reasons,
+		&options, &q.entryID, &q.kind, &q.priority, &q.state, &q.body, &q.why, &q.num, &q.projectID, &q.hold, &q.rev)
+	if err != nil {
+		return nil, fmt.Errorf("question %v: %w", id, err)
+	}
+	if err := json.Unmarshal([]byte(reasons), &q.reasons); err != nil {
+		return nil, err
+	}
+	return q, json.Unmarshal([]byte(options), &q.options)
+}
+
+// deadChain reports a chain with no open session of the last 24 hours (4.10).
+func (a *app) deadChain(chain any) (bool, error) {
+	rows, err := query(store.Path(a.home, "common"),
+		"SELECT 1 FROM sessions WHERE chain = ? AND ended_at IS NULL AND last_hook_at >= ?",
+		chain, a.now.Add(-liveFor).Format(logx.TimeFormat))
+	return len(rows) == 0, err
+}
+
+// holds reports a text that carries the tag and the full entry text.
+func (q *asked) holds(s string) bool {
+	return strings.Contains(s, "[q:"+q.tag+"]") && strings.Contains(owner.Norm(s), owner.Norm(q.body))
+}
+
+// popupShows reports a pop-up question that is a shown record of q (4.11). A
+// strict choice needs the stored question and options as they are.
+func (q *asked) popupShows(call owner.Asked, i int, strict bool) bool {
+	if i < 0 || i >= len(call.Questions) {
+		return false
+	}
+	shown := call.Questions[i]
+	if !strict {
+		return q.holds(shown.Question)
+	}
+	var labels []string
+	for _, o := range shown.Options {
+		labels = append(labels, owner.Flatten(o.Label))
+	}
+	return owner.Flatten(shown.Question) == owner.Flatten(q.text) && slices.Equal(labels, q.options)
+}
+
+// shown is step 5 of 4.11, and for a typed answer the first half of step 6:
+// bound reports that the newest tagged record before the input shows q.
+func (a *app) shown(q *asked, chain string, in owner.Input, strict bool) (seen, bound bool, err error) {
+	said, at, err := owner.History(a.home, chain, in)
+	if err != nil {
+		return false, false, err
+	}
+	if in.Kind == "popup" { // only its own pop-up counts
+		parts := strings.Split(in.SourceID, ":")
+		i, err := strconv.Atoi(parts[len(parts)-1])
+		if err != nil {
+			return false, false, nil
+		}
+		for _, s := range said {
+			for _, c := range s.Calls {
+				if "popup:"+c.ID+":"+strconv.Itoa(i) == in.SourceID && q.popupShows(c.Asked, i, strict) {
+					return true, true, nil
+				}
+			}
+		}
+		return false, false, nil
+	}
+	if strict { // typed text never applies a strict option
+		return false, false, nil
+	}
+	for _, s := range said {
+		if !s.At.Before(at) {
+			break
+		}
+		tagged, here := strings.Contains(s.Text, "[q:"), q.holds(s.Text)
+		for _, c := range s.Calls {
+			for i, p := range c.Asked.Questions {
+				tagged = tagged || strings.Contains(p.Question, "[q:")
+				here = here || q.popupShows(c.Asked, i, false)
+			}
+		}
+		seen = seen || here
+		if tagged {
+			bound = here
+		}
+	}
+	return seen, bound, nil
+}
+
+// names reports owner words that name the entry as D<n> or PREFIX-D<n>.
+func (q *asked) names(words string) bool {
+	prefix, _, _ := strings.Cut(q.entryID, "-")
+	for _, m := range writtenID.FindAllStringSubmatch(words, -1) {
+		if n, err := strconv.ParseInt(m[2], 10, 64); err == nil && n == q.num &&
+			(m[1] == "" || strings.EqualFold(m[1], prefix)) {
+			return true
+		}
+	}
+	return false
+}
+
+// effect is what an applied option does (4.12).
+type effect struct {
+	status, priority string
+	conflict         string    // how the conflict of the question closes, or ""
+	rest             []string  // the reasons still open
+	next             *question // and the question that asks them
+}
+
+// effectOf gives the effect of an option. built is false for one that moves the
+// entry to another level (rulings R8, R12).
+func (a *app) effectOf(q *asked, option string) (e effect, built bool, err error) {
+	common := q.path == store.Path(a.home, "common")
+	e = effect{status: q.state, priority: q.priority}
+	switch option {
+	case "Save as critical", "All projects, critical", "Only this project, critical":
+		return e, false, nil
+	case "Only this project":
+		e.status = "active"
+		return e, !common, nil
+	case "Save for all projects", "All projects, important":
+		// A project entry would move, and "Also replaces" is a merge (10.3).
+		if option == "All projects, important" {
+			e.priority = "important"
+		}
+		e.status = "active"
+		return e, common && !alsoReplaces.MatchString(q.text), nil
+	case "Save as important":
+		e.status, e.priority = "active", "important"
+	case "Save":
+		e.status = "active"
+	case "Do not save":
+		e.status = "rejected"
+	case "Keep as it is":
+	case "Keep old":
+		e.status, e.conflict = "rejected", "keep_old"
+	case "Use new", "Keep both":
+		e.conflict = "keep_both"
+		if option == "Use new" {
+			e.conflict = "use_new"
+		}
+		if q.priority == "critical" {
+			e.rest = append(e.rest, "critical")
+		}
+		if common {
+			e.rest = append(e.rest, "all")
+		}
+		if slices.Contains(q.reasons, "flag") {
+			e.rest = append(e.rest, "flag")
+		}
+		if len(e.rest) == 0 {
+			e.status = "active"
+		}
+	default:
+		return e, false, fmt.Errorf("option %q has no effect in this stage", option)
+	}
+	return e, true, nil
+}
+
+// reask builds the question for the reasons that stay after a conflict answer,
+// from the stored entry. It reads other files, so it runs before the lock.
+func (a *app) reask(q *asked, reasons []string, chain string) (*question, error) {
+	common := q.path == store.Path(a.home, "common")
+	quote := ""
+	rows, err := query(q.path, "SELECT quote FROM sources WHERE entry_id = ? ORDER BY verified DESC, id DESC LIMIT 1", q.entryID)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) > 0 {
+		quote = fmt.Sprint(rows[0]["quote"])
+	}
+	in := &stored{args: saveArgs{kind: q.kind, text: q.body, why: q.why}, tokens: textrules.Tokens(q.body)}
+
+	var cands []candidate
+	var vec []float32
+	var also []string
+	for _, path := range a.files {
+		if !common && path != q.path && path != store.Path(a.home, "common") {
+			continue
+		}
+		list, err := a.candidatesOf(path)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range list {
+			switch {
+			case c.id == q.entryID:
+				vec = c.vec
+			case c.id == q.oldID: // the conflict is answered
+			case common && path != q.path && c.status == "active" && c.kind == q.kind &&
+				textrules.Duplicate(q.body, in.tokens, c.text, c.tokens):
+				also = append(also, c.id)
+			default:
+				cands = append(cands, c)
+			}
+		}
+	}
+	slices.Sort(also)
+	info, err := a.projectInfo(q.projectID)
+	if err != nil {
+		return nil, err
+	}
+	p := questionParts{id: q.entryID, name: info.name, md: info.md, text: q.body, why: q.why, quote: "none", also: also}
+	if quote != "" {
+		p.quote = quote
+	}
+	if slices.Contains(reasons, "flag") {
+		var flags []string
+		if quote != "" {
+			_, flags = follows(quote, q.body, in.tokens)
+		}
+		dup, against, err := a.mdLines(in, info, common)
+		if err != nil {
+			return nil, err
+		}
+		flags, details, ok := textFlags(in, flags, cands, vec, dup, against)
+		if !ok {
+			flags = nil // the other text cannot be shown
+		}
+		for _, f := range flags {
+			if d := details[f]; d != "" {
+				f = d
+			}
+			p.flags = append(p.flags, f)
+		}
+	}
+	taken, err := a.askedBefore("")
+	if err != nil {
+		return nil, err
+	}
+	out := &question{ID: store.ULIDAfter(a.now, taken.newest), Tag: newTag(taken.tags), Reasons: reasons}
+	out.Text, out.Options, out.Strict = p.build(reasons, out.Tag)
+	return out, nil
+}
+
+// answer binds the owner's words to one option (4.11) and applies it (4.12).
+// choiceMatches: the choice is one stored label and is the option the words gave.
+func choiceMatches(option, choice string, options []string) bool {
+	return strings.EqualFold(option, choice) && slices.Contains(options, choice)
+}
+
+func (a *app) answer(args []string) error {
+	fs := flag.NewFlagSet("answer", flag.ContinueOnError)
+	choice := fs.String("choice", "", "")
+	quote := fs.String("quote", "", "")
+	rest, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if !utf8.ValidString(*quote) {
+		return usageError("usage: a value is not UTF-8")
+	}
+	*quote = owner.Flatten(*quote)
+	if len(rest) != 1 || *choice == "" || len(*quote) < 2 || len(*quote) > 300 {
+		return usageError(`usage: pa answer <question_id|tag|id|Cn> --choice "<label>" --quote "<2-300 bytes>"`)
+	}
+	sid := os.Getenv("CLAUDE_CODE_SESSION_ID")
+	if sid == "" {
+		return usageError("no_session: CLAUDE_CODE_SESSION_ID is not set")
+	}
+	if err := store.RecoverClaims(a.home, a.files, a.now, a.logEvent); err != nil {
+		return err
+	}
+	if err := store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent); err != nil {
+		return err
+	}
+
+	// The log holds a choice only when it is one of the labels, never the words.
+	log := map[string]any{"chain": "", "question_id": "", "entry_id": "", "choice": "", "answer_source": ""}
+	refuse := func(reason string) error {
+		log["reason"] = reason
+		a.logEvent("answer", log)
+		if err := a.printJSON(map[string]string{"status": "refused", "reason": reason}); err != nil {
+			return err
+		}
+		return errRefused
+	}
+	chain, lastHook, err := a.liveSession(sid)
+	if err != nil {
+		return err
+	}
+	log["chain"] = chain
+	if t, err := time.Parse(time.RFC3339Nano, lastHook); err != nil || a.now.Sub(t) > liveFor {
+		return refuse("session_not_live")
+	}
+
+	// 1: question_closed.
+	q, err := a.findQuestion(rest[0], chain)
+	if err != nil {
+		return err
+	}
+	log["question_id"], log["entry_id"], log["reasons"] = q.id, q.entryID, q.reasons
+	for _, o := range q.options {
+		if strings.EqualFold(o, *choice) {
+			log["choice"] = o
+		}
+	}
+	open, err := a.isOpen(q.status, q.oldID)
+	if err != nil {
+		return err
+	}
+	if !open || q.state != "proposed" && q.state != "active" {
+		return refuse("question_closed")
+	}
+	// 2: wrong_chain.
+	if q.chain != nil && q.chain != chain {
+		dead, err := a.deadChain(q.chain)
+		if err != nil {
+			return err
+		}
+		if !dead {
+			return refuse("wrong_chain")
+		}
+	}
+	// 3: quote_not_found.
+	match, found, err := owner.Lookup(a.home, chain, *quote, a.now, a.logEvent)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return refuse("quote_not_found")
+	}
+	log["answer_source"] = match.SourceID
+	common := store.Path(a.home, "common")
+	in := owner.Input{SourceID: match.SourceID}
+	err = func() error {
+		db, err := store.OpenRead(common)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		return db.QueryRow("SELECT kind, words, labels, text_sha, ts FROM owner_inputs WHERE source_id = ?",
+			in.SourceID).Scan(&in.Kind, &in.Words, &in.Labels, &in.TextSHA, &in.TS)
+	}()
+	if err != nil {
+		return err
+	}
+	// 4: quote_used.
+	used, err := query(common, "SELECT 1 FROM consumed WHERE source_id = ? AND command = 'answer' AND target = '*'", in.SourceID)
+	if err != nil {
+		return err
+	}
+	if len(used) > 0 {
+		return refuse("quote_used")
+	}
+	// 5: question_not_shown.
+	strict := slices.ContainsFunc(strictOptions, func(o string) bool { return strings.EqualFold(o, *choice) })
+	seen, bound, err := a.shown(q, chain, in, strict)
+	if err != nil {
+		return err
+	}
+	if !seen {
+		return refuse("question_not_shown")
+	}
+	// 6 and 7: answer_not_bound, ambiguous_owner_words.
+	var labels []string
+	if in.Labels != "" {
+		if err := json.Unmarshal([]byte(in.Labels), &labels); err != nil {
+			return err
+		}
+	}
+	var option string
+	var numbered bool
+	switch len(labels) {
+	case 0:
+		option, numbered = textrules.Choose(in.Words, q.options, q.num)
+	case 1:
+		option = labels[0]
+	}
+	if !bound && !q.names(in.Words) && !numbered {
+		return refuse("answer_not_bound")
+	}
+	if option == "" {
+		return refuse("ambiguous_owner_words")
+	}
+	// 8: answer_mismatch.
+	if !choiceMatches(option, *choice, q.options) {
+		return refuse("answer_mismatch")
+	}
+
+	eff, built, err := a.effectOf(q, option)
+	if err != nil {
+		return err
+	}
+	if !built {
+		return refuse("level_move_not_built")
+	}
+	if len(eff.rest) > 0 {
+		if eff.next, err = a.reask(q, eff.rest, chain); err != nil {
+			return err
+		}
+	}
+	reason, err := a.apply(q, eff, option, chain, *quote, in)
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return refuse(reason)
+	}
+
+	prefix, _, _ := strings.Cut(q.entryID, "-")
+	log["project"], log["choice"] = prefix, option
+	a.logEvent("answer", log)
+	if eff.conflict != "" {
+		a.logEvent("conflict_close", map[string]any{"chain": chain, "project": prefix, "conflict_id": q.conflictID,
+			"new_id": q.entryID, "old_id": q.oldID, "close_source": in.SourceID})
+	}
+	var next any
+	if eff.next != nil {
+		next = eff.next
+		a.logEvent("question", map[string]any{"chain": chain, "project": prefix, "question_id": eff.next.ID,
+			"entry_id": q.entryID, "reasons": eff.next.Reasons})
+	}
+	return a.printJSON(map[string]any{"status": "applied", "question_id": q.id, "entry_id": q.entryID,
+		"transition": []string{q.state, eff.status}, "next_ask": next})
+}
+
+// apply is the cross-file write of 2.1: claim the owner input, apply in each
+// target file, finish. A reason means that nothing changed.
+func (a *app) apply(q *asked, eff effect, option, chain, quote string, in owner.Input) (reason string, err error) {
+	now := a.now.Format(logx.TimeFormat)
+	claim := store.NewULID(a.now)
+	common, err := store.OpenWrite(store.Path(a.home, "common"))
+	if err != nil {
+		return "", err
+	}
+	defer common.Close()
+	res, err := common.Exec(`INSERT OR IGNORE INTO consumed (source_id, command, target, ts, state, claim)
+		VALUES (?, 'answer', '*', ?, 'claimed', ?)`, in.SourceID, now, claim)
+	if err != nil {
+		return "", err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return "quote_used", err
+	}
+
+	// inFile runs one target transaction with its applied row.
+	inFile := func(path string, edit func(*sql.Tx) error) error {
+		db, err := store.OpenWrite(path)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := edit(tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO applied (claim, ts) VALUES (?, ?)", claim, now); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+
+	// The file of the old entry of a "Use new", when it is another one.
+	oldPath := ""
+	if eff.conflict == "use_new" {
+		prefix, _, _ := strings.Cut(fmt.Sprint(q.oldID), "-")
+		key, err := a.projectKey(prefix)
+		if err != nil {
+			return "", err
+		}
+		if key != "" {
+			oldPath = store.Path(a.home, key)
+		}
+	}
+
+	closed := errors.New("question_closed") // another process was first
+	err = inFile(q.path, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE questions SET status = 'answered', answered_at = ?, answer = ?, answer_source = ?
+			WHERE id = ? AND status = 'pending'`, now, option, in.SourceID, q.id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return errors.Join(err, closed)
+		}
+		if option != "Keep as it is" {
+			hold := 0
+			if eff.next != nil {
+				hold = 1
+			}
+			if _, err := tx.Exec(`UPDATE entries SET status = ?, priority = ?, hold = ?, changed_at = ?,
+				changed_chain = ?, status_source = ?, content_hash = ? WHERE id = ?`,
+				eff.status, eff.priority, hold, now, chain, in.SourceID,
+				store.ContentHash(q.kind, q.body, q.why, eff.priority, eff.status, hold, q.rev), q.entryID); err != nil {
+				return err
+			}
+		}
+		// An accepted flagged entry has the owner's answer as a source (4.4).
+		if eff.status == "active" && option != "Keep as it is" && slices.Contains(q.reasons, "flag") {
+			if err := addSource(tx, q.entryID, quote, in.SourceID, in.Kind, true, now); err != nil {
+				return err
+			}
+			if _, err := tx.Exec("UPDATE entries SET trust = 'owner' WHERE id = ?", q.entryID); err != nil {
+				return err
+			}
+		}
+		if eff.conflict != "" {
+			if _, err := tx.Exec("UPDATE conflicts SET status = ?, closed_at = ?, close_source = ? WHERE id = ?",
+				eff.conflict, now, in.SourceID, q.conflictID); err != nil {
+				return err
+			}
+		}
+		if eff.conflict == "use_new" {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO links (from_id, to_id, type, created_at, source)
+				VALUES (?, ?, 'replaces', ?, ?)`, q.entryID, q.oldID, now, in.SourceID); err != nil {
+				return err
+			}
+			if oldPath == q.path {
+				if err := store.Retire(tx, fmt.Sprint(q.oldID), a.now, chain, in.SourceID); err != nil {
+					return err
+				}
+			}
+		}
+		if eff.next != nil {
+			return insertQuestion(tx, eff.next, q.entryID, nil, q.chain, now)
+		}
+		return nil
+	})
+	if errors.Is(err, closed) {
+		_, err = common.Exec("DELETE FROM consumed WHERE claim = ?", claim)
+		return "question_closed", err
+	}
+	if err != nil {
+		return "", err // recovery releases or finishes the claim
+	}
+	if oldPath != "" && oldPath != q.path {
+		if err := inFile(oldPath, func(tx *sql.Tx) error {
+			return store.Retire(tx, fmt.Sprint(q.oldID), a.now, chain, in.SourceID)
+		}); err != nil {
+			return "", err
+		}
+	}
+	_, err = common.Exec("UPDATE consumed SET state = 'done' WHERE claim = ?", claim)
+	return "", err
+}
