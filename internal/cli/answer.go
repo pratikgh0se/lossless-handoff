@@ -338,6 +338,11 @@ func (a *app) reask(q *asked, reasons []string, chain string) (*question, error)
 }
 
 // answer binds the owner's words to one option (4.11) and applies it (4.12).
+// choiceMatches: the choice is one stored label and is the option the words gave.
+func choiceMatches(option, choice string, options []string) bool {
+	return strings.EqualFold(option, choice) && slices.Contains(options, choice)
+}
+
 func (a *app) answer(args []string) error {
 	fs := flag.NewFlagSet("answer", flag.ContinueOnError)
 	choice := fs.String("choice", "", "")
@@ -473,7 +478,7 @@ func (a *app) answer(args []string) error {
 		return refuse("ambiguous_owner_words")
 	}
 	// 8: answer_mismatch.
-	if !strings.EqualFold(option, *choice) {
+	if !choiceMatches(option, *choice, q.options) {
 		return refuse("answer_mismatch")
 	}
 
