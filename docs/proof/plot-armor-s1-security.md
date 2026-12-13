@@ -18,6 +18,7 @@ Both runs were source checks only. Target code could run only in a sandbox with 
 - **run-1:** 8 units covered: owner quote binding, strict pop-up answers, hook stdin and the transcript root, the `PA_HOME` tree and file modes, secret masking, `pa migrate` and store isolation, the CI workflow, and the SQL sinks. The critic added 2 units, which the quick profile deferred.
 - **run-2:** the 2 deferred units are covered. The critic found no missing unit.
 - **Out of scope:** the Python 0.25 hooks, `install.sh` and `tests/`. The same-user tamper limits of LLD 11.5 are accepted by the owner and are not findings.
+- **Partial coverage:** both runs used the quick profile, and both reports call themselves a partial pass. They make no claim of complete coverage. Run-1 did not apply the companion checks for web and auth, client side, cloud, protocols, memory safety, or resource exhaustion; its report gives the reason for each.
 
 ## Fixed after run-1
 
@@ -30,7 +31,7 @@ These 4 notes were fixed in PR #103 (queue f3). F1511 and F1512 came from the co
 
 ## Open hardening notes from run-2
 
-None of these is a vulnerability today. Each one affects only the same user's own process, or it depends on a later stage.
+Run-2 found no boundary crossing. Each note is a robustness or defense-in-depth item, or it depends on a later stage.
 
 | # | Note | Where | Owner |
 |---|---|---|---|
@@ -42,7 +43,7 @@ None of these is a vulnerability today. Each one affects only the same user's ow
 | 6 | Spool poison: a spool file with a bad `ts` or an unknown type stays and is retried on each run. | `internal/store/spool.go:82-84, 220, 248` | f6 (proposed) |
 | 7 | Retire reuse: a level-move path that reuses `Retire` must check the owner quote again. | `internal/store/recover.go:145` | f1 (contract) |
 
-The run-1 hardening notes that PR #103 did not fix (stale status guard, stored quote, store key width, `PA_HOME` owner check, masking gaps, size caps, `.gitignore` patterns) are listed in the run-1 report.
+The run-1 hardening notes that PR #103 did not fix are still open, and none has an owner yet (they are not in the queue): stale status guard, stored quote, transcript path stored raw (`internal/cli/hook.go:112`), store key width, `PA_HOME` owner check, masking gaps, size caps, and `.gitignore` patterns. The run-1 report lists them in full.
 
 ## Sources
 
