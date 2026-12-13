@@ -1,0 +1,51 @@
+# Plot Armor S1: security audit record
+
+This page records the 2 security audits of Plot Armor S1 (the `pa` Go binary) and the hardening notes that are still open. Each note names the stage or queue item that owns it.
+
+## Result
+
+No vulnerability was confirmed in either run. No lead needs validation.
+
+| Run | Date | Source | Profile | Scope | Agents | Findings |
+|---|---|---|---|---|---|---|
+| run-1 | 2026-12-12 | `998386f` | quick | `cmd/`, `internal/`, `.github/workflows/` (diff `186cc82..998386f`) | 9 of 12 (4 recon, 4 hunters, 1 critic) | 0 |
+| run-2 | 2026-12-13 | `90a59e0` | quick, scoped | `pa nightly` claim recovery and `pa ask`, the 2 units that run-1 deferred | 7 of 10 (4 recon, 2 hunters, 1 critic) | 0 |
+
+Both runs were source checks only. Target code could run only in a sandbox with an empty environment, no network, and writes only to scratch. Both validators of the audit (findings and coverage ledger) pass.
+
+## Coverage
+
+- **run-1:** 8 units covered: owner quote binding, strict pop-up answers, hook stdin and the transcript root, the `PA_HOME` tree and file modes, secret masking, `pa migrate` and store isolation, the CI workflow, and the SQL sinks. The critic added 2 units, which the quick profile deferred.
+- **run-2:** the 2 deferred units are covered. The critic found no missing unit.
+- **Out of scope:** the Python 0.25 hooks, `install.sh` and `tests/`. The same-user tamper limits of LLD 11.5 are accepted by the owner and are not findings.
+
+## Fixed after run-1
+
+The run-1 notes F1511 to F1514 were fixed in PR #103 (queue f3):
+
+- F1511: the transcript scan reads only transcripts in the chat projects folder.
+- F1512: error text in the log is masked and cut to 20 lines.
+- F1513: pop-up answers come only from real `AskUserQuestion` results.
+- F1514: "Save as important" on a flagged critical entry keeps the flag question open.
+
+## Open hardening notes from run-2
+
+None of these is a vulnerability today. Each one affects only the same user's own process, or it depends on a later stage.
+
+| # | Note | Where | Owner |
+|---|---|---|---|
+| 1 | Claim race: the 30 s stale test has no lock or heartbeat. A `pa answer` that stalls for more than 30 s can lose its claim, and the owner quote can then be used again. | `internal/store/recover.go:31-60`, `internal/cli/answer.go:538-566` | S2 Delivery: acceptance criterion |
+| 2 | Retire scope: `finishArchive` retires the old id in every store file. Scope it to the file of the id prefix. | `internal/store/recover.go:89-94` | f6 (proposed) |
+| 3 | Ask entry state: `pa ask` does not check that the entry of the question is still proposed or active. Share one lookup with `pa answer`. | `internal/cli/question.go:201-218` | f6 (proposed) |
+| 4 | Re-ask quote: the "your words" text of a re-ask does not go through `owner.Clean`. | `internal/cli/answer.go` (re-ask) | f6 (proposed) |
+| 5 | Error echo: 2 errors echo the argument with no length cap. | `internal/cli/question.go:207`, `internal/cli/store.go:189` | f6 (proposed) |
+| 6 | Spool poison: a spool file with a bad `ts` or an unknown type stays and is retried on each run. | `internal/store/spool.go:82-84, 220, 248` | f6 (proposed) |
+| 7 | Retire reuse: a level-move path that reuses `Retire` must check the owner quote again. | `internal/store/recover.go:145` | f1 (contract) |
+
+The run-1 hardening notes that PR #103 did not fix (stale status guard, stored quote, store key width, `PA_HOME` owner check, masking gaps, size caps, `.gitignore` patterns) are listed in the run-1 report.
+
+## Sources
+
+- run-1 report: `~/security-audit-skill/lossless-handoff/run-1/REPORT.md` (local, not in the repo)
+- run-2 report: `~/security-audit-skill/lossless-handoff/run-2/REPORT.md` (local, not in the repo)
+- Decision: f2 changes no code; note 1 goes to S2, note 7 to f1, notes 2 to 6 to f6 (zenkai D1 of `s1-security-pass`).
