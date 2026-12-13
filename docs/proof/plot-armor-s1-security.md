@@ -6,12 +6,12 @@ This page records the 2 security audits of Plot Armor S1 (the `pa` Go binary) an
 
 No vulnerability was confirmed in either run. No lead needs validation.
 
-| Run | Date | Source | Profile | Scope | Agents | Findings |
+| Run | Date (UTC) | Source | Profile | Scope | Agents | Findings |
 |---|---|---|---|---|---|---|
 | run-1 | 2026-12-12 | `998386f` | quick | `cmd/`, `internal/`, `.github/workflows/` (diff `186cc82..998386f`) | 9 of 12 (4 recon, 4 hunters, 1 critic) | 0 |
 | run-2 | 2026-12-13 | `90a59e0` | quick, scoped | `pa nightly` claim recovery and `pa ask`, the 2 units that run-1 deferred | 7 of 10 (4 recon, 2 hunters, 1 critic) | 0 |
 
-Both runs were source checks only. Target code could run only in a sandbox with an empty environment, no network, and writes only to scratch. Both validators of the audit (findings and coverage ledger) pass.
+Both runs were source checks only. Target code could run only in a sandbox with an empty environment, no network, and writes only to scratch. Both validators of the audit skill (`validate-findings.cjs` and `validate-coverage-ledger.cjs`) passed on the final files of each run.
 
 ## Coverage
 
@@ -21,7 +21,7 @@ Both runs were source checks only. Target code could run only in a sandbox with 
 
 ## Fixed after run-1
 
-The run-1 notes F1511 to F1514 were fixed in PR #103 (queue f3):
+These 4 notes were fixed in PR #103 (queue f3). F1511 and F1512 came from the code review of S1; F1513 and F1514 came from run-1 hardening notes 1 and 2.
 
 - F1511: the transcript scan reads only transcripts in the chat projects folder.
 - F1512: error text in the log is masked and cut to 20 lines.
