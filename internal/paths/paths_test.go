@@ -24,8 +24,22 @@ func TestInClaudeProjects(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
 	}
+	// ".." after a link leaves projects, though the cleaned text stays inside.
+	away := filepath.Join(root, "away", "d")
+	if err := os.MkdirAll(away, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(away, filepath.Join(proj, "dir")); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{filepath.Join(root, "away", "s.jsonl"), inside} {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for path, want := range map[string]bool{
-		inside: true,
+		proj + "/dir/../s.jsonl": false,
+		inside:                   true,
 		filepath.Join(proj, "..", "..", "x.jsonl"): false,
 		filepath.Join(proj, "new.jsonl"):           true, // not written yet
 		outside:                                    false,

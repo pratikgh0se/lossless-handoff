@@ -2,6 +2,7 @@ package owner
 
 import (
 	"bufio"
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
+	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
@@ -96,6 +98,43 @@ func read(path string, off int64, deadline time.Time) (f found, err error) {
 	return f, nil
 }
 
+// addAsked notes the input of each AskUserQuestion tool use of a record.
+func addAsked(asked map[string]json.RawMessage, r transcriptRecord) {
+	if r.Type != "assistant" || r.IsSidechain || r.Message == nil {
+		return
+	}
+	for _, b := range blocks(r.Message.Content) {
+		if b.Type == "tool_use" && b.Name == popupAskTool {
+			asked[b.ID] = b.Input
+		}
+	}
+}
+
+// askedBefore notes the AskUserQuestion tool uses in the first end bytes of a
+// transcript. It has no deadline: a missed one drops a real answer.
+func askedBefore(asked map[string]json.RawMessage, path string, end int64) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	lines := bufio.NewReader(io.LimitReader(file, end))
+	for {
+		line, err := lines.ReadBytes('\n')
+		if bytes.Contains(line, []byte(popupAskTool)) { // parse only these
+			if r, ok := parse(line); ok {
+				addAsked(asked, r)
+			}
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
 // Scan reads the main transcripts of a chain from their cursors, writes the
 // owner inputs that the hooks missed, and confirms or revokes the hook rows.
 func Scan(home, chain string, now time.Time, logEvent func(string, map[string]any)) error {
@@ -141,6 +180,10 @@ func (u Rules) scan(db *sql.DB, chain string, s session, now, deadline time.Time
 	logEvent func(string, map[string]any)) error {
 	// A session is its own transcript file; a subagent file has another name.
 	path := s.transcript
+	if path != "" && !paths.InClaudeProjects(path) {
+		logEvent("transcript_outside", map[string]any{"sid": s.sid, "chain": chain})
+		path = "" // read as empty
+	}
 	if filepath.Base(path) != s.sid+".jsonl" {
 		path = ""
 	}
@@ -152,6 +195,7 @@ func (u Rules) scan(db *sql.DB, chain string, s session, now, deadline time.Time
 	// The transcript and git are read before the write lock is taken.
 	var got found
 	var why, entrypoint string
+	asked := map[string]json.RawMessage{} // tool_use id to the pop-up input
 	if path != "" {
 		if got, err = read(path, off, deadline); err != nil {
 			return err
@@ -160,6 +204,11 @@ func (u Rules) scan(db *sql.DB, chain string, s session, now, deadline time.Time
 			entrypoint = first.Entrypoint
 		}
 		why = u.final(entrypoint, s.cwd, path)
+		if off > 0 && len(got.records) > 0 {
+			if err := askedBefore(asked, path, off); err != nil {
+				return err
+			}
+		}
 	}
 
 	tx, err := db.Begin()
@@ -172,7 +221,7 @@ func (u Rules) scan(db *sql.DB, chain string, s session, now, deadline time.Time
 		return err
 	}
 	if interactive {
-		if err := write(tx, chain, s.sid, got.records); err != nil {
+		if err := write(tx, chain, s.sid, got.records, asked); err != nil {
 			return err
 		}
 	}
@@ -273,21 +322,17 @@ func named(r store.Record) (args []any) {
 }
 
 // write confirms the hook rows that the records show and adds the missed ones.
-func write(tx *sql.Tx, chain, sid string, records []transcriptRecord) error {
-	asked := map[string]json.RawMessage{} // tool_use id to the pop-up input
+// asked holds the AskUserQuestion tool uses that came before the records.
+func write(tx *sql.Tx, chain, sid string, records []transcriptRecord, asked map[string]json.RawMessage) error {
 	for _, r := range records {
 		if r.IsSidechain || r.Message == nil {
 			continue
 		}
-		list := blocks(r.Message.Content)
 		if r.Type == "assistant" {
-			for _, b := range list {
-				if b.Type == "tool_use" && b.Name == popupAskTool {
-					asked[b.ID] = b.Input
-				}
-			}
+			addAsked(asked, r)
 			continue
 		}
+		list := blocks(r.Message.Content)
 		ts, err := time.Parse(time.RFC3339Nano, r.Timestamp)
 		if err != nil {
 			continue
@@ -302,15 +347,16 @@ func write(tx *sql.Tx, chain, sid string, records []transcriptRecord) error {
 			continue
 		}
 		for _, b := range list {
-			if b.Type != "tool_result" {
-				continue
+			input, ok := asked[b.ToolUseID]
+			if b.Type != "tool_result" || !ok {
+				continue // not the answer to a pop-up
 			}
 			var call Asked
 			if len(r.ToolUseResult) > 0 {
 				if json.Unmarshal(r.ToolUseResult, &call) != nil {
 					continue // the result of another tool
 				}
-			} else if input, ok := asked[b.ToolUseID]; ok && json.Unmarshal(input, &call) == nil {
+			} else if json.Unmarshal(input, &call) == nil {
 				// The last resort of 4.3: the answers from the result text.
 				call.Answers = map[string]string{}
 				for _, m := range qa.FindAllStringSubmatch(text(blocks(b.Content)), -1) {

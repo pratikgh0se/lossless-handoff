@@ -230,7 +230,13 @@ func (a *app) effectOf(q *asked, option string) (e effect, built bool, err error
 		e.status = "active"
 		return e, common && !alsoReplaces.MatchString(q.text), nil
 	case "Save as important":
-		e.status, e.priority = "active", "important"
+		e.priority = "important"
+		// Not a strict option, so it does not settle flag (4.10).
+		if slices.Contains(q.reasons, "flag") {
+			e.rest = []string{"flag"}
+		} else {
+			e.status = "active"
+		}
 	case "Save":
 		e.status = "active"
 	case "Do not save":

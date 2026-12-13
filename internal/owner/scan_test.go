@@ -2,6 +2,7 @@ package owner
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +27,11 @@ func setup(t *testing.T, interactive any, lines ...string) string {
 	if err := store.EnsureCommon(home, now); err != nil {
 		t.Fatal(err)
 	}
-	transcript := home + "/s.jsonl"
+	t.Setenv("PA_CLAUDE_HOME", home)
+	if err := os.MkdirAll(home+"/projects/p", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	transcript := home + "/projects/p/s.jsonl"
 	if err := os.WriteFile(transcript, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +134,7 @@ func TestInteractive(t *testing.T) {
 	if v := get(t, home, "SELECT interactive FROM sessions"); v != "0" {
 		t.Fatal("rule d", v)
 	}
-	f, err := os.OpenFile(home+"/s.jsonl", os.O_APPEND|os.O_WRONLY, 0)
+	f, err := os.OpenFile(home+"/projects/p/s.jsonl", os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,9 +147,10 @@ func TestInteractive(t *testing.T) {
 
 func TestPopup(t *testing.T) {
 	result := `{"type":"user","uuid":"u","timestamp":"2026-12-02T10:00:01.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"x"}]},"toolUseResult":{"questions":[{"question":"Which?","options":[{"label":"Tabs"}]}],"answers":{"Which?":"Tabs"}}}`
+	first := `{"type":"assistant","uuid":"z","timestamp":"2026-12-02T10:00:00.000Z","message":{"content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{}}]}}`
 	last := `{"type":"assistant","uuid":"a","timestamp":"2026-12-02T10:00:02.000Z","message":{"content":[{"type":"tool_use","id":"t2","name":"AskUserQuestion","input":{"questions":[{"question":"Port?","options":[{"label":"9090"}]}]}}]}}
 {"type":"user","uuid":"v","timestamp":"2026-12-02T10:00:03.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"\"Port?\"=\"use 8443 please\""}]}}`
-	home := setup(t, 1, result, last)
+	home := setup(t, 1, first, result, last)
 	// A hook row whose words differ from the record takes those of the record.
 	run(t, home, `INSERT INTO owner_inputs (source_id, sid, chain, kind, words, text_sha, ts)
 		VALUES ('popup:t1:0', 's', 's', 'popup', 'forged words', 'x', '2026-12-02T10:00:00.000Z')`)
@@ -160,6 +166,46 @@ func TestPopup(t *testing.T) {
 	}
 	if _, ok := lookup(t, home, "which?", &events); ok {
 		t.Fatal("question text matched")
+	}
+}
+
+func TestPopupToolUseBeforeCursor(t *testing.T) {
+	use := func(id, name string) string {
+		return `{"type":"assistant","uuid":"` + id + `","timestamp":"2026-12-02T10:00:00.000Z","message":{"content":[{"type":"tool_use","id":"` +
+			id + `","name":"` + name + `","input":{}}]}}`
+	}
+	home := setup(t, 1, use("t1", "AskUserQuestion"), use("t2", "Bash"))
+	var events []string
+	lookup(t, home, "nothing", &events) // the cursor passes both tool uses
+	f, err := os.OpenFile(home+"/projects/p/s.jsonl", os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, answer := range map[string]string{"t1": "real answer", "t2": "look alike"} {
+		f.WriteString(`{"type":"user","uuid":"r` + id + `","timestamp":"2026-12-02T10:00:01.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"` +
+			id + `"}]},"toolUseResult":{"questions":[{"question":"Q?"}],"answers":{"Q?":"` + answer + `"}}}` + "\n")
+	}
+	f.Close()
+	if m, ok := lookup(t, home, "real answer", &events); !ok || m.SourceID != "popup:t1:0" {
+		t.Fatal(m, ok)
+	}
+	if _, ok := lookup(t, home, "look alike", &events); ok {
+		t.Fatal("a Bash result gave a pop-up row")
+	}
+}
+
+func TestOutsideTranscript(t *testing.T) {
+	home := setup(t, 1, user("u", "p1", human, "outside words"))
+	t.Setenv("PA_CLAUDE_HOME", t.TempDir())
+	var events []string
+	if _, ok := lookup(t, home, "outside words", &events); ok {
+		t.Fatal("an outside transcript was read")
+	}
+	if !slices.Contains(events, "transcript_outside ") {
+		t.Fatal(events)
+	}
+	if n := get(t, home, "SELECT count(*) FROM scan_cursors"); n != "0" {
+		t.Fatal("cursors", n)
 	}
 }
 

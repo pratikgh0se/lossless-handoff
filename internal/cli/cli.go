@@ -7,10 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/config"
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
@@ -78,6 +80,11 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 	}
 	now, ignored := paths.Now(home)
 	logEvent = func(ev string, fields map[string]any) {
+		if ev == "error" { // an error text can hold a secret, for example in a file name
+			msg, _ := fields["message"].(string)
+			lines := strings.Split(owner.Mask(msg), "\n")
+			fields["message"] = strings.Join(lines[:min(len(lines), 20)], "\n")
+		}
 		if err := logx.Write(home, now, ev, fields); err != nil {
 			fmt.Fprintln(stderr, "pa: log:", err)
 		}
