@@ -10,11 +10,11 @@ import (
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 )
 
-// staleAfter is the age after which a claim has no live writer (2.1).
+// staleAfter is the age a claim must have before recovery looks at it (2.1).
 const staleAfter = 30 * time.Second
 
 // RecoverClaims finishes or releases each stale claim of the common file (2.1
-// recovery). files are the store files that hold a schema. A claim that no file
+// recovery) whose claim lock is free. files are the store files that hold a schema. A claim that no file
 // applied is released. An applied one is done, after the archive edge of a "Use
 // new" answer, which can have a second target file.
 func RecoverClaims(home string, files []string, now time.Time, logEvent func(string, map[string]any)) error {
@@ -32,6 +32,22 @@ func RecoverClaims(home string, files []string, now time.Time, logEvent func(str
 		now.Add(-staleAfter).Format(logx.TimeFormat))
 	if err != nil || len(claims) == 0 {
 		return err
+	}
+	// Only claims of dead processes. The locks stay until the rows are settled,
+	// and they come before the applied rows: a live claimer can still add one.
+	var dead []string
+	for _, claim := range claims {
+		f, free, err := tryClaim(home, claim)
+		if err != nil {
+			return err
+		}
+		if free {
+			defer f.Close() // nil without a lock file, which Close accepts
+			dead = append(dead, claim)
+		}
+	}
+	if claims = dead; len(claims) == 0 {
+		return nil
 	}
 	applied, err := appliedClaims(files)
 	if err != nil {
@@ -52,13 +68,21 @@ func RecoverClaims(home string, files []string, now time.Time, logEvent func(str
 	defer tx.Rollback()
 	var released []string
 	for _, claim := range claims {
-		query := "UPDATE consumed SET state = 'done' WHERE claim = ?"
+		// The claimer can have ended its claim since the read above.
+		query := "UPDATE consumed SET state = 'done' WHERE claim = ? AND state = 'claimed'"
 		if !applied[claim] {
-			query = "DELETE FROM consumed WHERE claim = ?"
-			released = append(released, claim)
+			query = "DELETE FROM consumed WHERE claim = ? AND state = 'claimed'"
 		}
-		if _, err := tx.Exec(query, claim); err != nil {
+		res, err := tx.Exec(query, claim)
+		if err != nil {
 			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 1 && !applied[claim] {
+			released = append(released, claim)
 		}
 	}
 	if err := tx.Commit(); err != nil {
