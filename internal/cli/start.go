@@ -13,10 +13,12 @@ import (
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
+	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
 )
 
 const (
 	startWait = 200 * time.Millisecond // session-start waits this long for a lock (1.2)
+	indexCut  = 100                    // bytes of an entry text on an index line
 )
 
 // instructions is start block section 2 (Appendix E, exact text).
@@ -37,8 +39,9 @@ type scoped struct {
 
 // startEntry is an active or proposed entry of a file of the scope set.
 type startEntry struct {
-	id, kind, text, why, priority, status, trust, hash, created string
-	num, project                                                int64
+	id, kind, text, why, priority, status, trust, hash, created, changed, tokens string
+	num, project, hold, score                                                    int64
+	form                                                                         string // set when the entry gets a line
 }
 
 // startBlock is a built start block without its header.
@@ -118,9 +121,10 @@ func (a *app) scopeOf(chain string) ([]scoped, error) {
 	return slices.Insert(out, at, scoped{id: 1, prefix: "ALL", key: "common"}), rows.Err()
 }
 
-// entriesOf reads the active and proposed entries of one project, by num. A
-// project without a file yet has none.
-func (a *app) entriesOf(p scoped) ([]startEntry, error) {
+// entriesOf reads the active and proposed entries of one project, by num, and
+// adds to inbound the depends_on links that its active entries hold. A project
+// without a file yet has none.
+func (a *app) entriesOf(p scoped, inbound map[string]int64) ([]startEntry, error) {
 	path := store.Path(a.home, p.key)
 	if !slices.Contains(a.files, path) {
 		return nil, nil
@@ -130,7 +134,24 @@ func (a *app) entriesOf(p scoped) ([]startEntry, error) {
 		return nil, err
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT id, num, kind, text, why, priority, status, trust, content_hash, created_at
+	links, err := db.Query(`SELECT l.to_id FROM links l JOIN entries e ON e.id = l.from_id
+		WHERE l.type = 'depends_on' AND e.status = 'active'`)
+	if err != nil {
+		return nil, err
+	}
+	defer links.Close()
+	for links.Next() {
+		var to string
+		if err := links.Scan(&to); err != nil {
+			return nil, err
+		}
+		inbound[to]++
+	}
+	if err := links.Err(); err != nil {
+		return nil, err
+	}
+	rows, err := db.Query(`SELECT id, num, kind, text, why, priority, status, trust, content_hash, created_at,
+			changed_at, tokens, hold
 		FROM entries WHERE status IN ('active', 'proposed') ORDER BY num`)
 	if err != nil {
 		return nil, err
@@ -140,7 +161,7 @@ func (a *app) entriesOf(p scoped) ([]startEntry, error) {
 	for rows.Next() {
 		e := startEntry{project: p.id}
 		if err := rows.Scan(&e.id, &e.num, &e.kind, &e.text, &e.why, &e.priority, &e.status, &e.trust, &e.hash,
-			&e.created); err != nil {
+			&e.created, &e.changed, &e.tokens, &e.hold); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -148,20 +169,77 @@ func (a *app) entriesOf(p scoped) ([]startEntry, error) {
 	return out, rows.Err()
 }
 
+// ownerTokens are the content tokens of the last 5 confirmed owner inputs of
+// the chain.
+func (a *app) ownerTokens(chain string) (map[string]bool, error) {
+	db, err := store.OpenReadWait(store.Path(a.home, "common"), startWait)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT words FROM owner_inputs WHERE chain = ? AND confirmed = 1 ORDER BY ts DESC LIMIT 5", chain)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var words string
+		if err := rows.Scan(&words); err != nil {
+			return nil, err
+		}
+		for _, t := range textrules.Tokens(words) {
+			out[t] = true
+		}
+	}
+	return out, rows.Err()
+}
+
+// scoreOf is ten times the score of 5.2, so that it stays a whole number.
+func (a *app) scoreOf(e startEntry, said map[string]bool, inbound int64) int64 {
+	var overlap int64
+	for _, t := range strings.Fields(e.tokens) {
+		if said[t] {
+			overlap++
+		}
+	}
+	changed, _ := time.Parse(time.RFC3339, e.changed) // a bad time counts as old
+	age := int64(a.now.Sub(changed) / (24 * time.Hour))
+	return 30*overlap + 20*inbound + max(0, 30-age)
+}
+
+func newestFirst(x, y startEntry) int {
+	return cmp.Or(strings.Compare(y.created, x.created), cmp.Compare(y.num, x.num))
+}
+
+func scoreFirst(x, y startEntry) int {
+	return cmp.Or(cmp.Compare(y.score, x.score), cmp.Compare(y.num, x.num))
+}
+
 func (a *app) startBlock(chain string) (b startBlock, err error) {
 	projects, err := a.scopeOf(chain)
 	if err != nil {
 		return b, err
 	}
+	said, err := a.ownerTokens(chain)
+	if err != nil {
+		return b, err
+	}
 	name := "not linked to a project"
 	var critical, common []startEntry
+	var important, normal, tasks []startEntry // index groups 1 to 3
+	var linked [][]startEntry                 // index group 4, one list per linked project
+	inbound := map[string]int64{}
 	var nc, na, np int
 	for _, p := range projects {
 		b.scope = append(b.scope, p.id)
 		if p.role == "primary" {
 			name, b.primaryID = fmt.Sprintf("%s (%s)", cut(owner.Clean(p.name), nameCut), p.prefix), p.id
 		}
-		entries, err := a.entriesOf(p)
+		if p.role == "linked" {
+			linked = append(linked, nil)
+		}
+		entries, err := a.entriesOf(p, inbound)
 		if err != nil {
 			return b, err
 		}
@@ -169,15 +247,28 @@ func (a *app) startBlock(chain string) (b startBlock, err error) {
 			switch {
 			case e.status == "proposed":
 				np++
-				continue
 			case e.priority == "critical":
 				nc++
 				critical = append(critical, e)
+			default:
+				na++
+				if p.id == 1 {
+					common = append(common, e)
+				}
+			}
+			// The index holds no common-file, critical, held or handoff entry.
+			if p.id == 1 || e.priority == "critical" || e.kind == "handoff" || e.status == "proposed" && e.hold == 1 {
 				continue
 			}
-			na++
-			if p.id == 1 {
-				common = append(common, e)
+			switch {
+			case p.role == "linked":
+				linked[len(linked)-1] = append(linked[len(linked)-1], e)
+			case e.kind == "task":
+				tasks = append(tasks, e)
+			case e.priority == "important":
+				important = append(important, e)
+			default:
+				normal = append(normal, e)
 			}
 		}
 	}
@@ -186,31 +277,50 @@ func (a *app) startBlock(chain string) (b startBlock, err error) {
 	if b.primaryID != nil {
 		b.title += fmt.Sprintf(" · %d critical · %d active · %d proposed", nc, na, np)
 	}
-	slices.SortFunc(common, func(x, y startEntry) int {
-		return cmp.Or(strings.Compare(y.created, x.created), cmp.Compare(y.num, x.num))
-	})
+	slices.SortFunc(common, newestFirst)
+	slices.SortFunc(tasks, newestFirst)
+	// Scores come after the loop: a link from any file of the scope counts.
+	byScore := func(entries []startEntry) []startEntry {
+		for i, e := range entries {
+			entries[i].score = a.scoreOf(e, said, inbound[e.id])
+		}
+		slices.SortFunc(entries, scoreFirst)
+		return entries
+	}
+	index := slices.Concat(byScore(important), byScore(normal), tasks)
+	for _, entries := range linked {
+		index = append(index, byScore(entries)...)
+	}
 
 	b.sections = []string{instructions}
-	section := func(heading string, entries []startEntry, line func(startEntry) string) {
+	section := func(heading, form string, entries []startEntry, line func(startEntry) string) {
 		if len(entries) == 0 {
 			return
 		}
 		for _, e := range entries {
 			heading += "\n" + line(e)
+			e.form = form
+			b.items = append(b.items, e)
 		}
 		b.sections = append(b.sections, heading)
-		b.items = append(b.items, entries...)
 	}
 	// No marks here: a section 4 line is never longer than its md line (5.2).
-	section("Critical (always follow):", critical, func(e startEntry) string {
+	section("Critical (always follow):", "full", critical, func(e startEntry) string {
 		line := fmt.Sprintf("- %s [%s] %s", e.id, e.kind, e.text)
 		if e.why != "" {
 			line += " | why: " + e.why
 		}
 		return line
 	})
-	section("All projects (common file):", common, func(e startEntry) string {
+	section("All projects (common file):", "full", common, func(e startEntry) string {
 		return fmt.Sprintf("- %s [%s] %s", e.id, e.kind, e.text) + trustMark(e.trust)
+	})
+	section("Index (open one: pa show <id>):", "line", index, func(e startEntry) string {
+		line := fmt.Sprintf("- %s [%s] %s", e.id, e.kind, cut(e.text, indexCut))
+		if e.status == "proposed" {
+			line += " (proposed)"
+		}
+		return line + trustMark(e.trust)
 	})
 	return b, nil
 }
@@ -232,7 +342,7 @@ func (a *app) receipt(in hookInput, chain string, b startBlock) (string, error) 
 	text := strings.Join(append([]string{b.title + " · " + marker}, b.sections...), "\n\n")
 	items := [][]any{}
 	for _, e := range b.items {
-		items = append(items, []any{e.id, "full", e.status, e.priority, e.project})
+		items = append(items, []any{e.id, e.form, e.status, e.priority, e.project})
 	}
 	itemsJSON, _ := json.Marshal(items) // strings and numbers always encode
 	scopeJSON, _ := json.Marshal(b.scope)
@@ -261,7 +371,7 @@ func (a *app) receipt(in hookInput, chain string, b startBlock) (string, error) 
 	}
 	for _, e := range b.items {
 		if _, err := tx.Exec(`INSERT INTO deliveries (chain, cycle, item, content_hash, form, hook, receipt, ts)
-			VALUES (?, ?, ?, ?, 'full', 'start', ?, ?)`, chain, cycle, e.id, e.hash, id, now); err != nil {
+			VALUES (?, ?, ?, ?, ?, 'start', ?, ?)`, chain, cycle, e.id, e.hash, e.form, id, now); err != nil {
 			return "", err
 		}
 	}
