@@ -35,6 +35,7 @@ Critical rules of this project are in the Plot Armor section of its CLAUDE.md. E
 type scoped struct {
 	id                      int64
 	role, prefix, name, key string
+	root, md                string // md is projects.md_file, "" while not chosen
 }
 
 // startEntry is an active or proposed entry of a file of the scope set.
@@ -50,7 +51,9 @@ type startBlock struct {
 	sections  []string
 	items     []startEntry // one per entry line, in block order
 	scope     []int64
-	primaryID any // nil for a chain with no primary project
+	primaryID any              // nil for a chain with no primary project
+	md        []int64          // md-loaded project ids, ascending
+	missing   []map[string]any // md_line_missing log lines, still without the receipt
 }
 
 // sessionStart prints the start block of a recorded SessionStart event, when the
@@ -69,7 +72,7 @@ func (a *app) sessionStart(in hookInput, result string) (string, error) {
 	if err != nil || mode != "live" {
 		return "empty", err
 	}
-	block, err := a.startBlock(chain)
+	block, err := a.startBlock(chain, in.Cwd)
 	if err != nil {
 		return "", err
 	}
@@ -98,7 +101,7 @@ func (a *app) scopeOf(chain string) ([]scoped, error) {
 		return nil, err
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT p.id, c.role, p.prefix, p.name, p.project_key
+	rows, err := db.Query(`SELECT p.id, c.role, p.prefix, p.name, p.project_key, p.root, COALESCE(p.md_file, '')
 		FROM chat_projects c JOIN projects p ON p.id = c.project_id
 		WHERE c.chain = ? AND c.role IN ('primary', 'linked') AND p.id <> 1
 		ORDER BY c.role = 'linked', c.created_at DESC, p.id DESC`, chain)
@@ -109,7 +112,7 @@ func (a *app) scopeOf(chain string) ([]scoped, error) {
 	var out []scoped
 	for rows.Next() {
 		var p scoped
-		if err := rows.Scan(&p.id, &p.role, &p.prefix, &p.name, &p.key); err != nil {
+		if err := rows.Scan(&p.id, &p.role, &p.prefix, &p.name, &p.key, &p.root, &p.md); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -216,7 +219,7 @@ func scoreFirst(x, y startEntry) int {
 	return cmp.Or(cmp.Compare(y.score, x.score), cmp.Compare(y.num, x.num))
 }
 
-func (a *app) startBlock(chain string) (b startBlock, err error) {
+func (a *app) startBlock(chain, cwd string) (b startBlock, err error) {
 	projects, err := a.scopeOf(chain)
 	if err != nil {
 		return b, err
@@ -225,7 +228,13 @@ func (a *app) startBlock(chain string) (b startBlock, err error) {
 	if err != nil {
 		return b, err
 	}
+	loaded, err := a.mdLoaded(projects, cwd)
+	if err != nil {
+		return b, err
+	}
 	name := "not linked to a project"
+	var primary *scoped
+	b.md = []int64{}
 	var critical, common []startEntry
 	var important, normal, tasks []startEntry // index groups 1 to 3
 	var linked [][]startEntry                 // index group 4, one list per linked project
@@ -233,7 +242,11 @@ func (a *app) startBlock(chain string) (b startBlock, err error) {
 	var nc, na, np int
 	for _, p := range projects {
 		b.scope = append(b.scope, p.id)
+		if _, ok := loaded[p.id]; ok {
+			b.md = append(b.md, p.id)
+		}
 		if p.role == "primary" {
+			primary = &p
 			name, b.primaryID = fmt.Sprintf("%s (%s)", cut(owner.Clean(p.name), nameCut), p.prefix), p.id
 		}
 		if p.role == "linked" {
@@ -249,6 +262,13 @@ func (a *app) startBlock(chain string) (b startBlock, err error) {
 				np++
 			case e.priority == "critical":
 				nc++
+				f, ok := loaded[p.id]
+				if ok && f.holds(e) {
+					break // CLAUDE.md delivers it
+				}
+				if ok {
+					b.missing = append(b.missing, map[string]any{"entry_id": e.id, "project": p.prefix, "file": f.path})
+				}
 				critical = append(critical, e)
 			default:
 				na++
@@ -273,6 +293,7 @@ func (a *app) startBlock(chain string) (b startBlock, err error) {
 		}
 	}
 	slices.Sort(b.scope)
+	slices.Sort(b.md)
 	b.title = "[Plot Armor] " + name
 	if b.primaryID != nil {
 		b.title += fmt.Sprintf(" · %d critical · %d active · %d proposed", nc, na, np)
@@ -304,6 +325,14 @@ func (a *app) startBlock(chain string) (b startBlock, err error) {
 		}
 		b.sections = append(b.sections, heading)
 	}
+	waiting, asked, err := a.waiting(chain, projects)
+	if err != nil {
+		return b, err
+	}
+	if waiting != "" {
+		b.sections = append(b.sections, waiting)
+		b.items = append(b.items, asked)
+	}
 	// No marks here: a section 4 line is never longer than its md line (5.2).
 	section("Critical (always follow):", "full", critical, func(e startEntry) string {
 		line := fmt.Sprintf("- %s [%s] %s", e.id, e.kind, e.text)
@@ -315,6 +344,16 @@ func (a *app) startBlock(chain string) (b startBlock, err error) {
 	section("All projects (common file):", "full", common, func(e startEntry) string {
 		return fmt.Sprintf("- %s [%s] %s", e.id, e.kind, e.text) + trustMark(e.trust)
 	})
+	if primary != nil {
+		notes, items, err := a.handoffNotes(chain, *primary)
+		if err != nil {
+			return b, err
+		}
+		if notes != "" {
+			b.sections = append(b.sections, notes)
+			b.items = append(b.items, items...)
+		}
+	}
 	section("Index (open one: pa show <id>):", "line", index, func(e startEntry) string {
 		line := fmt.Sprintf("- %s [%s] %s", e.id, e.kind, cut(e.text, indexCut))
 		if e.status == "proposed" {
@@ -342,10 +381,15 @@ func (a *app) receipt(in hookInput, chain string, b startBlock) (string, error) 
 	text := strings.Join(append([]string{b.title + " · " + marker}, b.sections...), "\n\n")
 	items := [][]any{}
 	for _, e := range b.items {
-		items = append(items, []any{e.id, e.form, e.status, e.priority, e.project})
+		var priority any = e.priority
+		if e.form == "question" {
+			priority = nil
+		}
+		items = append(items, []any{e.id, e.form, e.status, priority, e.project})
 	}
 	itemsJSON, _ := json.Marshal(items) // strings and numbers always encode
 	scopeJSON, _ := json.Marshal(b.scope)
+	mdJSON, _ := json.Marshal(b.md)
 
 	db, err := store.OpenWriteWait(store.Path(a.home, "common"), startWait)
 	if err != nil {
@@ -362,10 +406,9 @@ func (a *app) receipt(in hookInput, chain string, b startBlock) (string, error) 
 		return "", err
 	}
 	id, now := store.NewULID(a.now), a.now.Format(logx.TimeFormat)
-	// md stays at its default "[]": no md section is read yet.
 	if _, err := tx.Exec(`INSERT INTO receipts (id, ts, hook, source, sid, chain, cycle, project_id, bytes, step,
-		items, scope, sha256, marker) VALUES (?, ?, 'start', ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
-		id, now, in.Source, in.SessionID, chain, cycle, b.primaryID, len(text), string(itemsJSON), string(scopeJSON),
+		items, scope, md, sha256, marker) VALUES (?, ?, 'start', ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+		id, now, in.Source, in.SessionID, chain, cycle, b.primaryID, len(text), string(itemsJSON), string(scopeJSON), string(mdJSON),
 		fmt.Sprintf("%x", sha256.Sum256([]byte(text))), marker); err != nil {
 		return "", err
 	}
@@ -375,5 +418,12 @@ func (a *app) receipt(in hookInput, chain string, b startBlock) (string, error) 
 			return "", err
 		}
 	}
-	return text, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	for _, m := range b.missing {
+		m["receipt"] = id
+		a.logEvent("md_line_missing", m)
+	}
+	return text, nil
 }
