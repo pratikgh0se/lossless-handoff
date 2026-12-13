@@ -34,7 +34,7 @@ func InClaudeProjects(path string) bool {
 	if err != nil || !filepath.IsAbs(path) {
 		return false
 	}
-	path = filepath.Clean(path)
+	// No Clean first: ".." after a link must resolve as the file open does.
 	if _, err := os.Lstat(path); err != nil { // not written yet: resolve its folder
 		path = filepath.Join(realPath(filepath.Dir(path)), filepath.Base(path))
 	}
