@@ -1,0 +1,1 @@
+test_d7_f_time_budgets: CODE - D7-F decides it: "median(no-op) is at most 4 x median(reference run); median(`hook session-start`) − median(no-op) is at most 600 ms; median(`hook prompt`) − median(no-op) is at most 100 ms" and "The test measures 2 rounds and passes when one round meets all three limits", which is what the test
