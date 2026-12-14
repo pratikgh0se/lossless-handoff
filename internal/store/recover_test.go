@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,12 +10,28 @@ import (
 
 func TestRecoverAndReplay(t *testing.T) {
 	home := t.TempDir()
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	db := recoverStore(t, home, now)
+	defer db.Close()
+	logged := map[string]int{}
+	logEvent := func(ev string, _ map[string]any) { logged[ev]++ }
+	if err := RecoverClaims(home, []string{Path(home, "common")}, now, logEvent); err != nil {
+		t.Fatal(err)
+	}
+	writeReplayFiles(t, home)
+	if err := ReplaySpool(home, 3, Wait, logEvent); err != nil {
+		t.Fatal(err)
+	}
+	checkReplayed(t, db, home, logged)
+}
+
+// recoverStore makes the home and the common file with the claims to recover.
+func recoverStore(t *testing.T, home string, now time.Time) *sql.DB {
 	for _, d := range []string{"stores", "spool"} {
 		if err := os.Mkdir(filepath.Join(home, d), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	if err := EnsureCommon(home, now); err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +39,6 @@ func TestRecoverAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
 	if _, err := db.Exec(`INSERT INTO chains (chain, created_at) VALUES ('c', 'now');
 		INSERT INTO sessions (sid, chain, transcript, cwd, started_at) VALUES ('s', 'c', 't', '/', '2026-12-02T09:00:00.000Z');
 		INSERT INTO applied VALUES ('applied', 'now');
@@ -31,12 +47,11 @@ func TestRecoverAndReplay(t *testing.T) {
 			('c', 'answer', '*', '2026-12-02T09:59:30.000Z', 'claimed', 'young')`); err != nil {
 		t.Fatal(err)
 	}
-	logged := map[string]int{}
-	logEvent := func(ev string, _ map[string]any) { logged[ev]++ }
-	if err := RecoverClaims(home, []string{Path(home, "common")}, now, logEvent); err != nil {
-		t.Fatal(err)
-	}
+	return db
+}
 
+// writeReplayFiles puts the five spool files of the test in home.
+func writeReplayFiles(t *testing.T, home string) {
 	input := func(id, ts string) string {
 		return `{"type":"owner_input","payload":{"source_id":"` + id + `","sid":"s","chain":"c",` +
 			`"kind":"typed","words":"w","text_sha":"h","ts":"` + ts + `"}}`
@@ -54,10 +69,10 @@ func TestRecoverAndReplay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := ReplaySpool(home, 3, Wait, logEvent); err != nil {
-		t.Fatal(err)
-	}
+}
 
+// checkReplayed checks the store, the spool folder and the log after the replay.
+func checkReplayed(t *testing.T, db *sql.DB, home string, logged map[string]int) {
 	for query, want := range map[string]string{
 		"SELECT group_concat(claim || '=' || state, ' ' ORDER BY claim) v FROM consumed": "applied=done young=claimed",
 		"SELECT group_concat(source_id, ' ' ORDER BY source_id) v FROM owner_inputs":     "p1 p3",

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"maps"
 	"math"
@@ -46,12 +47,9 @@ func readSpool(path string) ([]Record, error) {
 	if info.Size() > spoolMax {
 		return nil, tooBig
 	}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
+	data, err := readLimited(path)
 	if err != nil {
-		return nil, badRecord
+		return nil, err
 	}
 	if !json.Valid(data) {
 		return nil, notJSON
@@ -69,6 +67,26 @@ func readSpool(path string) ([]Record, error) {
 		}
 	}
 	return records, nil
+}
+
+// readLimited reads a spool file but not more than spoolMax bytes; a file that
+// grew after the Lstat is too big.
+func readLimited(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err == nil {
+		defer f.Close()
+		var data []byte
+		if data, err = io.ReadAll(io.LimitReader(f, spoolMax+1)); err == nil {
+			if len(data) > spoolMax {
+				return nil, tooBig
+			}
+			return data, nil
+		}
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	return nil, badRecord
 }
 
 // check holds one spooled record against the store, as the records before it

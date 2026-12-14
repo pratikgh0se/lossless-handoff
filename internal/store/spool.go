@@ -122,7 +122,7 @@ func replayFile(db *sql.DB, path string, logEvent func(string, map[string]any)) 
 	if err != nil {
 		return nil, err
 	}
-	err = apply(db, records, check, nil, logEvent)
+	err = apply(db, records, applyOpts{check: check, logEvent: logEvent})
 	if constraint(err) {
 		err = badRecord
 	}
@@ -159,13 +159,50 @@ func SpooledReceipts(home, chain string) ([]map[string]any, error) {
 // given, runs in it after them. A session whose own chain is missing gets a
 // provisional chain and the project of its cwd (R3).
 func Apply(db *sql.DB, records []Record, more func(*sql.Tx) error, logEvent func(string, map[string]any)) error {
-	return apply(db, records, nil, more, logEvent)
+	return apply(db, records, applyOpts{more: more, logEvent: logEvent})
 }
 
-// apply is Apply; check, when given, can turn down a record before its write.
-func apply(db *sql.DB, records []Record, check func(*sql.Tx, Record) error, more func(*sql.Tx) error,
-	logEvent func(string, map[string]any)) error {
-	// git runs before the write lock is taken.
+// applyOpts holds the optional steps of apply: check can turn down a record
+// before its write, more runs after the records, logEvent reports the chains made.
+type applyOpts struct {
+	check    func(*sql.Tx, Record) error
+	more     func(*sql.Tx) error
+	logEvent func(string, map[string]any)
+}
+
+// apply is Apply; o.check, when given, can turn down a record before its write.
+func apply(db *sql.DB, records []Record, o applyOpts) error {
+	roots, err := newSessionRoots(db, records)
+	if err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	created, err := writeRecords(tx, records, roots, o)
+	if err != nil {
+		return err
+	}
+	if o.more != nil {
+		if err := o.more(tx); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, sid := range created {
+		o.logEvent("chain_provisional", map[string]any{"sid": sid, "chain": sid})
+	}
+	return nil
+}
+
+// newSessionRoots gives, for each session record of an unknown session that
+// has its own chain, the project root of its cwd ("" for none). git runs here,
+// before the write lock is taken.
+func newSessionRoots(db *sql.DB, records []Record) (map[string]string, error) {
 	roots := map[string]string{}
 	for _, r := range records {
 		sid, _ := r.Payload["sid"].(string)
@@ -177,34 +214,34 @@ func apply(db *sql.DB, records []Record, check func(*sql.Tx, Record) error, more
 		// A known session keeps its chain, so it needs no new one.
 		if err := db.QueryRow("SELECT EXISTS (SELECT 1 FROM chains WHERE chain = ?1) OR EXISTS (SELECT 1 FROM sessions WHERE sid = ?1)",
 			sid).Scan(&known); err != nil {
-			return err
+			return nil, err
 		}
 		if known {
 			continue
 		}
+		roots[sid] = ""
 		if root, ok := project.Detect(cwd); ok {
 			roots[sid] = root
-		} else {
-			roots[sid] = ""
 		}
 	}
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+	return roots, nil
+}
+
+// writeRecords checks and replays the records in tx. It gives the sessions
+// that got a provisional chain.
+func writeRecords(tx *sql.Tx, records []Record, roots map[string]string, o applyOpts) ([]string, error) {
 	var created []string
 	for _, r := range records {
-		if check != nil {
-			if err := check(tx, r); err != nil {
-				return err
+		if o.check != nil {
+			if err := o.check(tx, r); err != nil {
+				return nil, err
 			}
 		}
 		if sid, _ := r.Payload["sid"].(string); r.Type == "session" {
 			if root, missing := roots[sid]; missing {
 				added, err := provisionalChain(tx, sid, root, fmt.Sprint(r.Payload["started_at"]))
 				if err != nil {
-					return err
+					return nil, err
 				}
 				if added {
 					created = append(created, sid)
@@ -212,21 +249,10 @@ func apply(db *sql.DB, records []Record, check func(*sql.Tx, Record) error, more
 			}
 		}
 		if err := replay(tx, r); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if more != nil {
-		if err := more(tx); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	for _, sid := range created {
-		logEvent("chain_provisional", map[string]any{"sid": sid, "chain": sid})
-	}
-	return nil
+	return created, nil
 }
 
 // provisionalChain makes the chain of an unknown session and gives it the
