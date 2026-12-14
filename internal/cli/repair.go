@@ -113,7 +113,7 @@ func (a *app) queueProvisional(db *sql.DB) error {
 }
 
 // failRepair puts a job with no result back, or ends it and its provisional
-// chain after the last attempt.
+// chain after the last attempt; a partial merge stays provisional (O7).
 func (a *app) failRepair(db *sql.DB, id, sid string, attempts int64) error {
 	if attempts < repairAttempts {
 		_, err := db.Exec("UPDATE jobs SET status = 'queued' WHERE id = ?", id)
@@ -127,6 +127,13 @@ func (a *app) failRepair(db *sql.DB, id, sid string, attempts int64) error {
 	if _, err := tx.Exec("UPDATE jobs SET status = 'failed', ended_at = ? WHERE id = ?",
 		a.now.Format(logx.TimeFormat), id); err != nil {
 		return err
+	}
+	var merged sql.NullString
+	if err := tx.QueryRow("SELECT merged_into FROM chains WHERE chain = ?", sid).Scan(&merged); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if merged.Valid {
+		return tx.Commit() // a partial merge stays provisional; the next nightly finishes it
 	}
 	return a.unresolved(tx, sid, nil)
 }
