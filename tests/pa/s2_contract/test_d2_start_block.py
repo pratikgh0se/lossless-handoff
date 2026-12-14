@@ -202,7 +202,8 @@ class Receipts(Case):
         b = self.entry(None, 1, "Active common decision", kind="decision")
         sess = self.session(p.root)
         markers = []
-        for n, source in enumerate(("startup", "resume", "compact", "clear"), 1):
+        # S3 N9 (D11): clear starts a new chain, so this S2 loop no longer sends it.
+        for n, source in enumerate(("startup", "resume", "compact"), 1):
             now = at(n * 10)
             block = self.start_block(sess, now, source)
             markers.append(self.marker_of(block))
@@ -217,8 +218,8 @@ class Receipts(Case):
             self.assertEqual(row[0]["last_hook_at"], stamp(now))
             line = self.hook_lines("session-start")[-1]
             self.assertEqual((line.get("result"), line.get("source")), ("printed", source))
-        self.assertEqual(len(set(markers)), 4)
-        self.assertEqual(len(self.hook_lines("session-start")), 4)
+        self.assertEqual(len(set(markers)), 3)
+        self.assertEqual(len(self.hook_lines("session-start")), 3)
 
 
 class LiveMachine(Case):

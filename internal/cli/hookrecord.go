@@ -28,6 +28,7 @@ type hookRun struct {
 	why         string
 	on          bool
 	records     []store.Record
+	start       *startPlan // nil unless a session-start decides a chain
 }
 
 // replaySpool puts spooled rows in. It reports a busy store.
@@ -121,7 +122,7 @@ func (a *app) compactRecords(r *hookRun) []store.Record {
 
 // unchanged is true for a known session with a fresh heartbeat: nothing changes.
 func (r *hookRun) unchanged() bool {
-	if !r.known || len(r.records) != 1 || r.event == "session-end" || r.now != r.seen.String {
+	if !r.known || r.start != nil || len(r.records) != 1 || r.event == "session-end" || r.now != r.seen.String {
 		return false
 	}
 	return r.value.Valid || r.interactive == nil && r.event == "post-tool"
@@ -130,20 +131,23 @@ func (r *hookRun) unchanged() bool {
 // writeRun writes the records to the store. It reports a busy store, so the caller spools.
 func (a *app) writeRun(r *hookRun) (spooled bool, err error) {
 	skipped := false
-	var more func(*sql.Tx) error
-	// A session that is already 0 was logged when it was decided.
-	if r.why != "" && (r.event == "prompt" || r.interactive != nil) {
-		more = func(tx *sql.Tx) (err error) {
+	more := func(tx *sql.Tx) (err error) {
+		// A session that is already 0 was logged when it was decided.
+		if r.why != "" && (r.event == "prompt" || r.interactive != nil) {
 			skipped, err = owner.FirstSkip(tx, r.in.SessionID)
-			return err
 		}
+		return err
 	}
 	db, err := store.OpenWriteWait(store.Path(a.home, "common"), r.wait)
 	if err != nil {
 		return false, err
 	}
 	defer db.Close()
-	err = store.Apply(db, r.records, more, a.logEvent)
+	if r.start != nil {
+		err = a.applyStart(db, r, more)
+	} else {
+		err = store.Apply(db, r.records, more, a.logEvent)
+	}
 	if err == nil {
 		a.logWritten(r, skipped)
 		return false, nil

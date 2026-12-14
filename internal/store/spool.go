@@ -162,6 +162,13 @@ func Apply(db *sql.DB, records []Record, more func(*sql.Tx) error, logEvent func
 	return apply(db, records, applyOpts{more: more, logEvent: logEvent})
 }
 
+// ApplyStart is Apply for a session-start: place runs before each record and
+// may put the new session of a record into another chain (N8).
+func ApplyStart(db *sql.DB, records []Record, place func(*sql.Tx, Record) error, more func(*sql.Tx) error,
+	logEvent func(string, map[string]any)) error {
+	return apply(db, records, applyOpts{check: place, more: more, logEvent: logEvent})
+}
+
 // applyOpts holds the optional steps of apply: check can turn down a record
 // before its write, more runs after the records, logEvent reports the chains made.
 type applyOpts struct {
@@ -238,7 +245,8 @@ func writeRecords(tx *sql.Tx, records []Record, roots map[string]string, o apply
 			}
 		}
 		if sid, _ := r.Payload["sid"].(string); r.Type == "session" {
-			if root, missing := roots[sid]; missing {
+			// A session that joined another chain needs none of its own.
+			if root, missing := roots[sid]; missing && r.Payload["chain"] == sid {
 				added, err := provisionalChain(tx, sid, root, fmt.Sprint(r.Payload["started_at"]))
 				if err != nil {
 					return nil, err
@@ -279,6 +287,26 @@ func provisionalChain(tx *sql.Tx, chain, root, at string) (bool, error) {
 	_, err = tx.Exec(`INSERT OR IGNORE INTO chat_projects (chain, project_id, role, source, created_at)
 		VALUES (?, ?, 'primary', 'hook', ?)`, chain, p.ID, at)
 	return true, err
+}
+
+// ClearChain moves the session of sid to the new chain <sid>:<n> with the
+// project of root (9.7 rule 7, N9).
+func ClearChain(tx *sql.Tx, sid, root, at string) error {
+	for n := 2; ; n++ {
+		chain := fmt.Sprintf("%s:%d", sid, n)
+		added, err := provisionalChain(tx, chain, root, at)
+		if err != nil {
+			return err
+		}
+		if !added {
+			continue // the number is taken
+		}
+		if _, err := tx.Exec("UPDATE chains SET provisional = 0 WHERE chain = ?", chain); err != nil {
+			return err
+		}
+		_, err = tx.Exec("UPDATE sessions SET chain = ? WHERE sid = ?", chain, sid)
+		return err
+	}
 }
 
 // WriteSpool writes the records of a run that found the store busy to one spool

@@ -131,6 +131,13 @@ func (a *app) record(event string, in hookInput) (string, error) {
 	if !r.on {
 		result = "not_interactive"
 	}
+	if !busy { // a busy store never joins and never clears (N8 case 4)
+		plan, err := a.planStart(r)
+		if err != nil {
+			return "", err
+		}
+		r.start = plan
+	}
 	if r.unchanged() {
 		return result, nil
 	}

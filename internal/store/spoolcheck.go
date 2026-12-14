@@ -12,6 +12,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"modernc.org/sqlite"
@@ -193,10 +195,36 @@ func checkInput(tx *sql.Tx, p map[string]any) error {
 	} else if err != nil {
 		return err
 	}
-	if p["chain"] != chain {
+	if p["chain"] == chain {
+		return nil
+	}
+	// Words spooled before a clear stay with the old chat (N5 rule 5a).
+	sid, _ := p["sid"].(string)
+	old, _ := p["chain"].(string)
+	if k := clearNumber(old, sid); k == 0 || k >= clearNumber(chain, sid) {
+		return badRecord
+	}
+	var exists bool
+	if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM chains WHERE chain = ?)", old).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
 		return badRecord
 	}
 	return nil
+}
+
+// clearNumber is n of the chain <sid>:<n>, 1 for the chain sid and 0 for a
+// chain of no clear of sid.
+func clearNumber(chain, sid string) int {
+	if chain == sid {
+		return 1
+	}
+	rest, ok := strings.CutPrefix(chain, sid+":")
+	if n, err := strconv.Atoi(rest); ok && err == nil && n > 1 && strconv.Itoa(n) == rest {
+		return n
+	}
+	return 0
 }
 
 // checkReceipt holds a receipt to the cycle of its chain and its deliveries to
