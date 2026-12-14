@@ -1,0 +1,10 @@
+--- a/internal/cli/prompt.go
++++ b/internal/cli/prompt.go
+@@ -48,6 +48,7 @@
+ 	if err != nil || len(block.sections) == 0 {
+ 		return result, err
+ 	}
++	time.Sleep(300 * time.Millisecond) // planted defect F1508: slow only when a block is printed
+ 	text, result, err := a.receipt(in, chain, "prompt", block)
+ 	if err != nil || result == "deferred" {
+ 		return result, err

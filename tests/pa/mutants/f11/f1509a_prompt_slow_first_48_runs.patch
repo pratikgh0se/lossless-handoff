@@ -1,0 +1,40 @@
+--- a/internal/cli/prompt.go
++++ b/internal/cli/prompt.go
+@@ -6,6 +6,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"os"
++	"path/filepath"
+ 	"slices"
+ 	"strings"
+ 	"time"
+@@ -25,6 +26,7 @@
+ // block (5.4), the deferred start block (5.2) or nothing. result is what record
+ // made of the event.
+ func (a *app) prompt(in hookInput, result string) (string, error) {
++	a.plantedSlow()
+ 	chain, interactive, _, _, err := a.session(in.SessionID, startWait)
+ 	// interactive is 0 when it is NULL, also for a session with no row yet.
+ 	if err != nil || interactive.Int64 != 1 {
+@@ -53,6 +55,21 @@
+ 		return result, err
+ 	}
+ 	return result, a.printBlock("UserPromptSubmit", text)
++}
++
++// plantedSlow is the planted defect F1509A: the first 48 runs of hook prompt in
++// one state folder are 300 ms slower, as under a load that ends.
++func (a *app) plantedSlow() {
++	path := filepath.Join(a.home, "planted-prompt-runs")
++	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
++	if err != nil {
++		return
++	}
++	defer f.Close()
++	f.Write([]byte{'x'})
++	if info, err := f.Stat(); err == nil && info.Size() <= 48 {
++		time.Sleep(300 * time.Millisecond)
++	}
+ }
+ 
+ // startReceipt reports whether the session got a start block, and gives the
