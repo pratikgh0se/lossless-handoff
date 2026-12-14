@@ -6,9 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
@@ -20,7 +25,15 @@ const (
 	hookWait       = 40 * time.Millisecond // then the run goes to the spool
 	hookSpoolLimit = 5                     // 2.1
 	heartbeat      = time.Hour             // post-tool refreshes last_hook_at after this (1.2 rule 5)
+
+	// What pre-compact reads of a transcript (9.7 rule 2).
+	markBytes = 16 << 20
+	markLimit = 5000
 )
+
+// uuidValue is a uuid of at most 64 bytes, the most a compact_marks record holds
+// (N5). The quote before uuid keeps parentUuid and logicalParentUuid out.
+var uuidValue = regexp.MustCompile(`"uuid":"([^"\\\n]{1,64})"`)
 
 // hookInput is the stdin of a hook event (J.2).
 type hookInput struct {
@@ -36,11 +49,12 @@ type hookInput struct {
 	Source       string          `json:"source"` // of session-start
 }
 
-// hook runs `pa hook session-start`, `prompt` or `post-tool`. post-tool
-// prints nothing.
+// hook runs `pa hook session-start`, `prompt`, `post-tool`, `pre-compact` or
+// `session-end`. Only the first two print.
 func (a *app) hook(args []string) error {
-	if len(args) != 1 || (args[0] != "session-start" && args[0] != "prompt" && args[0] != "post-tool") {
-		return usageError("usage: pa hook session-start|prompt|post-tool")
+	events := []string{"session-start", "prompt", "post-tool", "pre-compact", "session-end"}
+	if len(args) != 1 || !slices.Contains(events, args[0]) {
+		return usageError("usage: pa hook " + strings.Join(events, "|"))
 	}
 	if os.Getenv("PA_DISTILLER") == "1" {
 		a.logEvent("distiller_guard_hit", nil)
@@ -64,12 +78,16 @@ func (a *app) hook(args []string) error {
 	if err := json.Unmarshal(data, &in); err != nil {
 		return fmt.Errorf("hook stdin: %w", err)
 	}
+	// The order of these checks is fixed (N1).
+	if in.SessionID == "" {
+		return errors.New("hook stdin: session_id is missing")
+	}
 	if in.AgentID != "" {
 		result = "subagent"
 		return nil
 	}
-	if in.SessionID == "" || in.Transcript == "" || !filepath.IsAbs(in.Cwd) {
-		return errors.New("hook stdin: session_id, transcript_path or cwd is missing")
+	if in.Transcript == "" || !filepath.IsAbs(in.Cwd) {
+		return errors.New("hook stdin: transcript_path or cwd is missing")
 	}
 	if !paths.InClaudeProjects(in.Transcript) {
 		a.logEvent("transcript_outside", nil)
@@ -94,7 +112,7 @@ func (a *app) hook(args []string) error {
 func (a *app) record(event string, in hookInput) (result string, err error) {
 	// Spooled rows go in first (2.1). A busy store sends this run to the spool.
 	wait, busy := hookWait, false
-	if event == "session-start" {
+	if event == "session-start" || event == "pre-compact" || event == "session-end" {
 		wait = startWait
 	}
 	a.lockWait = wait
@@ -125,10 +143,22 @@ func (a *app) record(event string, in hookInput) (result string, err error) {
 		}
 		interactive, why = rules.Hook(os.Getenv("CLAUDE_CODE_ENTRYPOINT"), in.Cwd, in.Transcript)
 	}
-	records := []store.Record{{Type: "session", Payload: map[string]any{
+	session := map[string]any{
 		"sid": in.SessionID, "chain": chain, "transcript": in.Transcript, "cwd": in.Cwd,
 		"started_at": a.now.Format(logx.TimeFormat), "last_hook_at": now, "interactive": interactive,
-	}}}
+	}
+	if event == "session-end" {
+		session["ended_at"] = now
+	}
+	records := []store.Record{{Type: "session", Payload: session}}
+	// Marks do not depend on interactive (N7).
+	if event == "pre-compact" {
+		if uuids := a.compactUUIDs(in.Transcript); len(uuids) > 0 {
+			records = append(records, store.Record{Type: "compact_marks", Payload: map[string]any{
+				"sid": in.SessionID, "ts": now, "uuids": uuids,
+			}})
+		}
+	}
 	on := interactive == 1 || interactive == int64(1)
 	if on {
 		switch {
@@ -149,7 +179,7 @@ func (a *app) record(event string, in hookInput) (result string, err error) {
 		result = "not_interactive"
 	}
 	// Nothing changes for a known session with a fresh heartbeat.
-	if known && len(records) == 1 && now == seen.String && (value.Valid || interactive == nil && event == "post-tool") {
+	if known && len(records) == 1 && event != "session-end" && now == seen.String && (value.Valid || interactive == nil && event == "post-tool") {
 		return result, nil
 	}
 
@@ -175,6 +205,9 @@ func (a *app) record(event string, in hookInput) (result string, err error) {
 					"entrypoint": os.Getenv("CLAUDE_CODE_ENTRYPOINT"), "why": why})
 			}
 			for _, r := range records[1:] {
+				if r.Type != "owner_input" {
+					continue
+				}
 				a.logEvent("owner_input", map[string]any{"sid": in.SessionID, "chain": chain,
 					"source_id": r.Payload["source_id"], "kind": r.Payload["kind"]})
 			}
@@ -185,6 +218,44 @@ func (a *app) record(event string, in hookInput) (result string, err error) {
 	}
 	a.queued = records
 	return "spooled", nil
+}
+
+// compactUUIDs gives the last markLimit uuid values of the last markBytes of the
+// transcript (N7). A file that cannot be read gives none: the hook goes on.
+func (a *app) compactUUIDs(path string) (uuids []any) {
+	data, err := tail(path, markBytes)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			a.logEvent("error", map[string]any{"message": "transcript: " + err.Error()})
+		}
+		return nil
+	}
+	found := uuidValue.FindAllSubmatch(data, -1)
+	for _, m := range found[max(0, len(found)-markLimit):] {
+		// Invalid UTF-8 would grow past 64 bytes in a spool file.
+		if utf8.Valid(m[1]) {
+			uuids = append(uuids, string(m[1]))
+		}
+	}
+	return uuids
+}
+
+// tail reads the last n bytes of a regular file, the whole of a smaller one.
+func tail(path string, n int64) ([]byte, error) {
+	// Checked before the open: a pipe would block it.
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.NewSectionReader(f, max(0, info.Size()-n), n))
 }
 
 // flush writes the queued records of the run to one spool file (2.1).

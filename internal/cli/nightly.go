@@ -3,11 +3,15 @@ package cli
 import (
 	"flag"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
 // spoolLimit is the spool files one non-hook process replays (2.1).
 const spoolLimit = 200
+
+// markDays is how long a compact_marks row is kept (9.7 rule 2).
+const markDays = 30
 
 // skippedParts are the nightly parts (G.1) that this stage does not build.
 var skippedParts = []string{"chain_repair", "question_normalisation", "missed_distill_jobs", "index_catch_up",
@@ -33,8 +37,24 @@ func (a *app) nightly(args []string) error {
 	if err := store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent); err != nil {
 		return err
 	}
+	// After the replay, so that a mark that waited in the spool is purged too.
+	if err := a.purgeMarks(); err != nil {
+		return err
+	}
 	for _, part := range skippedParts {
 		a.logEvent("nightly_part_skipped", map[string]any{"part": part})
 	}
 	return nil
+}
+
+// purgeMarks deletes the compact_marks rows that are more than markDays old. The
+// stored time form sorts as text.
+func (a *app) purgeMarks() error {
+	db, err := store.OpenWrite(store.Path(a.home, "common"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	_, err = db.Exec("DELETE FROM compact_marks WHERE ts < ?", a.now.AddDate(0, 0, -markDays).Format(logx.TimeFormat))
+	return err
 }
