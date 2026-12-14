@@ -41,20 +41,27 @@ var deliveries = target{"deliveries", []string{"chain", "cycle", "item", "conten
 var spooled = map[string]target{
 	"receipt": {"receipts", []string{"id", "ts", "hook", "source", "sid", "chain", "cycle", "project_id", "bytes", "step",
 		"items", "scope", "md", "sha256", "marker"}, "(id) DO NOTHING"},
-	// A known session keeps its row; its spooled heartbeat still counts (1.2
-	// rule 5), and interactive only moves away from NULL (4.3).
+	// A known session keeps its row; its spooled heartbeat and end still count
+	// (1.2 rule 5), and interactive only moves away from NULL (4.3).
 	"session": {"sessions", []string{"sid", "chain", "pred_sid", "transcript", "cwd", "started_at", "ended_at",
 		"last_hook_at", "interactive", "distill_off", "distill_fail_off", "distill_fails", "last_key_moment_distill"},
 		`(sid) DO UPDATE SET interactive = COALESCE(interactive, excluded.interactive),
+			ended_at = COALESCE(excluded.ended_at, ended_at),
 		last_hook_at = max(COALESCE(last_hook_at, excluded.last_hook_at), COALESCE(excluded.last_hook_at, last_hook_at))`},
 	"owner_input": {"owner_inputs", []string{"source_id", "sid", "chain", "kind", "words", "question", "labels",
 		"paste_suspect", "text_sha", "ts", "confirmed"},
 		"(source_id) DO NOTHING"},
+	"key_moment": {"key_moments", []string{"sid", "tool_use_id", "ts", "type", "detail"}, "(tool_use_id) DO NOTHING"},
+	"guard_block": {"guard_blocks", []string{"tool_use_id", "project_id", "tool", "guard", "reason", "shape",
+		"alternative", "sid", "agent_id", "ts"}, "(tool_use_id) DO NOTHING"},
+	// The payload has a list of uuids; each is one row.
+	"compact_marks": {"compact_marks", []string{"uuid", "sid", "ts"}, "(uuid, sid) DO NOTHING"},
 }
 
 // ReplaySpool writes the records of at most limit spool files into the common
-// file, oldest ULID first, and deletes each file after its commit (2.1). A file
-// that cannot be replayed stays, is logged and does not count.
+// file, oldest ULID first, and deletes each file after its commit (2.1). A bad
+// file moves to spool/bad/ (N6). A file that fails for another reason stays and
+// is logged. Neither counts.
 func ReplaySpool(home string, limit int, wait time.Duration, logEvent func(string, map[string]any)) error {
 	dir := filepath.Join(home, "spool")
 	entries, err := os.ReadDir(dir) // sorted by name, so by ULID
@@ -89,6 +96,11 @@ func ReplaySpool(home string, limit int, wait time.Duration, logEvent func(strin
 		if Busy(err) {
 			return err
 		}
+		var why refused
+		if errors.As(err, &why) {
+			quarantine(dir, e.Name(), why, logEvent)
+			continue
+		}
 		if err != nil {
 			logEvent("error", map[string]any{"message": "spool " + e.Name() + ": " + err.Error()})
 			continue
@@ -110,19 +122,15 @@ func replayFile(db *sql.DB, path string, logEvent func(string, map[string]any)) 
 	if err != nil {
 		return nil, err
 	}
-	return records, Apply(db, records, nil, logEvent)
-}
-
-func readSpool(path string) (records []Record, err error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
+	err = apply(db, records, check, nil, logEvent)
+	if constraint(err) {
+		err = badRecord
 	}
-	return records, json.Unmarshal(data, &records)
+	return records, err
 }
 
 // SpooledReceipts gives the payloads of the receipts of chain that wait in the
-// spool. A file that cannot be read is left to the replay, which logs it.
+// spool. A file that cannot be read is left to the replay, which moves it.
 func SpooledReceipts(home, chain string) ([]map[string]any, error) {
 	dir := filepath.Join(home, "spool")
 	entries, err := os.ReadDir(dir)
@@ -151,6 +159,12 @@ func SpooledReceipts(home, chain string) ([]map[string]any, error) {
 // given, runs in it after them. A session whose own chain is missing gets a
 // provisional chain and the project of its cwd (R3).
 func Apply(db *sql.DB, records []Record, more func(*sql.Tx) error, logEvent func(string, map[string]any)) error {
+	return apply(db, records, nil, more, logEvent)
+}
+
+// apply is Apply; check, when given, can turn down a record before its write.
+func apply(db *sql.DB, records []Record, check func(*sql.Tx, Record) error, more func(*sql.Tx) error,
+	logEvent func(string, map[string]any)) error {
 	// git runs before the write lock is taken.
 	roots := map[string]string{}
 	for _, r := range records {
@@ -160,7 +174,9 @@ func Apply(db *sql.DB, records []Record, more func(*sql.Tx) error, logEvent func
 			continue
 		}
 		var known bool
-		if err := db.QueryRow("SELECT EXISTS (SELECT 1 FROM chains WHERE chain = ?)", sid).Scan(&known); err != nil {
+		// A known session keeps its chain, so it needs no new one.
+		if err := db.QueryRow("SELECT EXISTS (SELECT 1 FROM chains WHERE chain = ?1) OR EXISTS (SELECT 1 FROM sessions WHERE sid = ?1)",
+			sid).Scan(&known); err != nil {
 			return err
 		}
 		if known {
@@ -179,6 +195,11 @@ func Apply(db *sql.DB, records []Record, more func(*sql.Tx) error, logEvent func
 	defer tx.Rollback()
 	var created []string
 	for _, r := range records {
+		if check != nil {
+			if err := check(tx, r); err != nil {
+				return err
+			}
+		}
 		if sid, _ := r.Payload["sid"].(string); r.Type == "session" {
 			if root, missing := roots[sid]; missing {
 				added, err := provisionalChain(tx, sid, root, fmt.Sprint(r.Payload["started_at"]))
@@ -266,6 +287,15 @@ func replay(tx *sql.Tx, r Record) error {
 		if seen, err := typedSeen(tx, r.Payload); err != nil || seen {
 			return err
 		}
+	}
+	if r.Type == "compact_marks" {
+		uuids, _ := r.Payload["uuids"].([]any)
+		for _, uuid := range uuids {
+			if err := insert(tx, to, map[string]any{"uuid": uuid, "sid": r.Payload["sid"], "ts": r.Payload["ts"]}); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	return insert(tx, to, r.Payload)
 }

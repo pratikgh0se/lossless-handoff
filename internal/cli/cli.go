@@ -46,15 +46,19 @@ type app struct {
 	queued   []store.Record // for the one spool file of the run (2.1)
 }
 
-// maskFields masks the log fields that can hold a secret in a file or folder name.
+// maskFields masks the log fields that can hold a secret in a file or folder
+// name, and cuts them to 20 lines.
 func maskFields(ev string, fields map[string]any) {
+	cut := func(s string) string {
+		lines := strings.Split(owner.Mask(s), "\n")
+		return strings.Join(lines[:min(len(lines), 20)], "\n")
+	}
 	if ev == "error" {
 		msg, _ := fields["message"].(string)
-		lines := strings.Split(owner.Mask(msg), "\n")
-		fields["message"] = strings.Join(lines[:min(len(lines), 20)], "\n")
+		fields["message"] = cut(msg)
 	}
 	if file, ok := fields["file"].(string); ok {
-		fields["file"] = owner.Mask(file)
+		fields["file"] = cut(file)
 	}
 }
 
