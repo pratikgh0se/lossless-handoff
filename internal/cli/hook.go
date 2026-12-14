@@ -77,11 +77,13 @@ func (a *app) hook(args []string) error {
 	}
 	result, err = a.record(args[0], in)
 	if err == nil && args[0] == "session-start" {
-		result, err = a.sessionStart(in, result)
+		result, err = a.sessionStart(in)
 	}
 	if err == nil && args[0] == "prompt" {
 		result, err = a.prompt(in, result)
 	}
+	// Also after an error: the recorded rows of the run must not be lost.
+	err = errors.Join(err, a.flush(in.SessionID))
 	if err != nil {
 		result = "error"
 	}
@@ -95,6 +97,7 @@ func (a *app) record(event string, in hookInput) (result string, err error) {
 	if event == "session-start" {
 		wait = startWait
 	}
+	a.lockWait = wait
 	if err := store.ReplaySpool(a.home, hookSpoolLimit, wait, a.logEvent); store.Busy(err) {
 		busy = true
 	} else if err != nil {
@@ -180,17 +183,28 @@ func (a *app) record(event string, in hookInput) (result string, err error) {
 			return "", err
 		}
 	}
+	a.queued = records
+	return "spooled", nil
+}
+
+// flush writes the queued records of the run to one spool file (2.1).
+func (a *app) flush(sid string) error {
+	records := a.queued
+	a.queued = nil
+	if len(records) == 0 {
+		return nil
+	}
 	if err := store.WriteSpool(a.home, records, a.now); err != nil {
-		return "", err
+		return err
 	}
 	counts := map[string]int{}
 	for _, r := range records {
 		counts[r.Type]++
 	}
 	for typ, n := range counts {
-		a.logEvent("spool_write", map[string]any{"sid": in.SessionID, "type": typ, "count": n})
+		a.logEvent("spool_write", map[string]any{"sid": sid, "type": typ, "count": n})
 	}
-	return "spooled", nil
+	return nil
 }
 
 // session reads the row of sid. A session without one starts its own chain (R3).

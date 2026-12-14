@@ -40,6 +40,10 @@ type app struct {
 	files    []string // store files that hold a schema
 	stdout   io.Writer
 	logEvent func(string, map[string]any)
+
+	// Of a hook run.
+	lockWait time.Duration  // busy_timeout of the event (1.2)
+	queued   []store.Record // for the one spool file of the run (2.1)
 }
 
 // Run bootstraps PA_HOME, runs one command and returns the exit code.

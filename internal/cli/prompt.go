@@ -26,14 +26,14 @@ const (
 // made of the event.
 func (a *app) prompt(in hookInput, result string) (string, error) {
 	chain, interactive, _, _, err := a.session(in.SessionID, startWait)
-	// interactive is 0 when it is NULL. A busy store has no receipt yet.
-	if err != nil || interactive.Int64 != 1 || result == "spooled" {
+	// interactive is 0 when it is NULL, also for a session with no row yet.
+	if err != nil || interactive.Int64 != 1 {
 		return result, err
 	}
 	if mode, err := config.Mode(a.home); err != nil || mode != "live" {
 		return result, err
 	}
-	started, since, cycle, err := a.startReceipt(in.SessionID, chain)
+	started, since, cycle, waiting, err := a.startReceipt(in.SessionID, chain)
 	if err != nil {
 		return "", err
 	}
@@ -44,26 +44,29 @@ func (a *app) prompt(in hookInput, result string) (string, error) {
 	if since == "" {
 		return result, nil // this cycle has no start block
 	}
-	block, err := a.promptBlock(in.Prompt, chain, since, cycle)
+	block, err := a.promptBlock(in.Prompt, chain, since, cycle, waiting)
 	if err != nil || len(block.sections) == 0 {
 		return result, err
 	}
-	text, err := a.receipt(in, chain, "prompt", block)
-	if store.Busy(err) {
-		return "deferred", nil
+	text, result, err := a.receipt(in, chain, "prompt", block)
+	if err != nil || result == "deferred" {
+		return result, err
 	}
-	if err != nil {
-		return "", err
-	}
-	return "printed", a.printBlock("UserPromptSubmit", text)
+	return result, a.printBlock("UserPromptSubmit", text)
 }
 
 // startReceipt reports whether the session got a start block, and gives the
 // current cycle of the chain with the time of its start block, "" with none.
-func (a *app) startReceipt(sid, chain string) (started bool, since string, cycle int64, err error) {
+// The spooled receipts of the chain count too; waiting is those receipts (I11).
+func (a *app) startReceipt(sid, chain string) (started bool, since string, cycle int64, waiting []map[string]any, err error) {
+	// The spool is read before the store: a replay in between shows in the store.
+	waiting, err = store.SpooledReceipts(a.home, chain)
+	if err != nil {
+		return false, "", 0, nil, err
+	}
 	db, err := store.OpenReadWait(store.Path(a.home, "common"), startWait)
 	if err != nil {
-		return false, "", 0, err
+		return false, "", 0, nil, err
 	}
 	defer db.Close()
 	err = db.QueryRow(`SELECT EXISTS (SELECT 1 FROM receipts WHERE hook = 'start' AND sid = ?1),
@@ -72,7 +75,24 @@ func (a *app) startReceipt(sid, chain string) (started bool, since string, cycle
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
-	return started, since, cycle, err
+	for _, r := range waiting {
+		started = started || r["hook"] == "start" && r["sid"] == sid
+	}
+	cycle, since = lastStart(waiting, cycle, since)
+	return started, since, cycle, waiting, err
+}
+
+// spooledDeliveries are the delivery rows of the spooled receipts.
+func spooledDeliveries(waiting []map[string]any) (out []map[string]any) {
+	for _, r := range waiting {
+		rows, _ := r["deliveries"].([]any)
+		for _, row := range rows {
+			if d, ok := row.(map[string]any); ok {
+				out = append(out, d)
+			}
+		}
+	}
+	return out
 }
 
 // delivered runs a query on the deliveries and gives the set of its values.
@@ -95,7 +115,7 @@ func (a *app) delivered(q string, args ...any) (map[string]bool, error) {
 
 // promptBlock is the per-message block without its marker (5.4). It has no
 // section when there is nothing to say.
-func (a *app) promptBlock(prompt, chain, since string, cycle int64) (b startBlock, err error) {
+func (a *app) promptBlock(prompt, chain, since string, cycle int64, waiting []map[string]any) (b startBlock, err error) {
 	b = startBlock{title: "[Plot Armor] changes from other chats", md: []int64{}}
 	projects, err := a.scopeOf(chain)
 	if err != nil {
@@ -112,6 +132,11 @@ func (a *app) promptBlock(prompt, chain, since string, cycle int64) (b startBloc
 	if err != nil {
 		return b, err
 	}
+	for _, d := range spooledDeliveries(waiting) {
+		if n, _ := d["cycle"].(float64); int64(n) == cycle {
+			shown[fmt.Sprint(d["item"], " ", d["content_hash"])] = true
+		}
+	}
 
 	var head []section
 	if textrules.HasWord(prompt, "do handoff") || textrules.HasWord(prompt, "plot armor handoff") ||
@@ -126,7 +151,7 @@ func (a *app) promptBlock(prompt, chain, since string, cycle int64) (b startBloc
 		head = append(head, section{text: question})
 		b.items = append(b.items, asked)
 	}
-	changes, err := a.changeLines(chain, since, projects, shown)
+	changes, err := a.changeLines(chain, since, projects, shown, waiting)
 	if err != nil {
 		return b, err
 	}
@@ -169,11 +194,17 @@ func oldestFirst(x, y changeLine) int {
 
 // changeLines gives the lines of 5.4 item 3 for what other chats changed after
 // since. An item in shown, keyed "id content_hash", is left out.
-func (a *app) changeLines(chain, since string, projects []scoped, shown map[string]bool) ([]changeLine, error) {
+func (a *app) changeLines(chain, since string, projects []scoped, shown map[string]bool,
+	waiting []map[string]any) ([]changeLine, error) {
 	// An archived or rejected entry is news only to a chat that was shown it.
 	known, err := a.delivered("SELECT item AS v FROM deliveries WHERE chain = ? AND form IN ('full', 'line')", chain)
 	if err != nil {
 		return nil, err
+	}
+	for _, d := range spooledDeliveries(waiting) {
+		if d["form"] == "full" || d["form"] == "line" {
+			known[fmt.Sprint(d["item"])] = true
+		}
 	}
 	var critical, important, normal, notices, notes []changeLine
 	for _, p := range projects {
@@ -285,7 +316,7 @@ func (a *app) changes(args []string) error {
 		}
 		return errRefused
 	}
-	_, since, _, err := a.startReceipt(sid, chain)
+	_, since, _, waiting, err := a.startReceipt(sid, chain)
 	if err != nil || since == "" {
 		return err
 	}
@@ -293,7 +324,7 @@ func (a *app) changes(args []string) error {
 	if err != nil {
 		return err
 	}
-	lines, err := a.changeLines(chain, since, projects, nil)
+	lines, err := a.changeLines(chain, since, projects, nil, waiting)
 	if err != nil {
 		return err
 	}
