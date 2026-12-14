@@ -135,27 +135,38 @@ func (a *app) record(event string, in hookInput) (string, error) {
 	if err := a.build(r); err != nil {
 		return "", err
 	}
-	var seen bool
-	if r.block != nil {
-		var err error
-		if r.project, seen, err = a.readBlock(r.block, r.wait); err != nil {
-			return "", err
-		}
+	seen, err := a.readRunBlock(r)
+	if err != nil {
+		return "", err
 	}
 	result := "empty"
 	if !r.on {
 		result = "not_interactive"
 	}
 	if !busy { // a busy store never joins and never clears (N8 case 4)
-		plan, err := a.planStart(r)
-		if err != nil {
+		if r.start, err = a.planStart(r); err != nil {
 			return "", err
 		}
-		r.start = plan
 	}
 	if r.unchanged() {
 		return result, nil
 	}
+	return a.keep(r, busy, seen, result)
+}
+
+// readRunBlock finds the project of the guard block of a run; seen is true when
+// its log line was written before.
+func (a *app) readRunBlock(r *hookRun) (seen bool, err error) {
+	if r.block == nil {
+		return false, nil
+	}
+	r.project, seen, err = a.readBlock(r.block, r.wait)
+	return seen, err
+}
+
+// keep writes the rows of a run, or spools them when the store is busy or turns
+// them down, and logs a guard block once.
+func (a *app) keep(r *hookRun, busy, seen bool, result string) (string, error) {
 	if !busy {
 		spooled, err := a.writeRun(r)
 		if err != nil {

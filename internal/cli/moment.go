@@ -45,25 +45,34 @@ func classify(event string, in hookInput, ts string) (moment, block *store.Recor
 	command, isText := input.Command.(string)
 	bash := in.ToolName == "Bash" && isText
 
-	var kind string
-	switch {
-	case event == "post-tool":
-		if bash && commitCommand.MatchString(command) {
-			kind = "commit"
-		} else if bash && prCommand.MatchString(command) {
-			kind = "pr"
-		}
-	case strings.HasPrefix(in.Error, "PreToolUse:") && strings.Contains(in.Error, " hook error"):
-		kind = "guard"
+	kind := momentKind(event, in.Error, bash, command)
+	if kind == "guard" {
 		block = guardBlock(in, command, ts)
-	case bash && buildCommand.MatchString(command):
-		kind = "build_fail"
 	}
 	if kind != "" && bash {
 		moment = &store.Record{Type: "key_moment", Payload: map[string]any{"sid": in.SessionID,
 			"tool_use_id": in.ToolUseID, "ts": ts, "type": kind, "detail": cut(owner.Mask(owner.Flatten(command)), 300)}}
 	}
 	return moment, block
+}
+
+// momentKind gives the key moment type of an event (LLD 7.1, 8.1), "" for none.
+func momentKind(event, errText string, bash bool, command string) string {
+	switch {
+	case event == "post-tool":
+		if bash && commitCommand.MatchString(command) {
+			return "commit"
+		}
+		if bash && prCommand.MatchString(command) {
+			return "pr"
+		}
+		return ""
+	case strings.HasPrefix(errText, "PreToolUse:") && strings.Contains(errText, " hook error"):
+		return "guard"
+	case bash && buildCommand.MatchString(command):
+		return "build_fail"
+	}
+	return ""
 }
 
 // guardBlock reads the fields of 8.1 from the error of a blocked call.
@@ -88,7 +97,7 @@ func guardBlock(in hookInput, command, ts string) *store.Record {
 			}
 		}
 	}
-	payload := map[string]any{"tool_use_id": in.ToolUseID, "tool": owner.Clean(tool), "guard": cut(owner.Clean(guard), 24),
+	payload := map[string]any{"tool_use_id": in.ToolUseID, "tool": cut(owner.Clean(tool), 64), "guard": cut(owner.Clean(guard), 24),
 		"reason": cut(owner.Clean(cmp.Or(reason, second)), 120), "shape": cut(shape(command), 120),
 		"sid": in.SessionID, "ts": ts}
 	if in.AgentID != "" {
