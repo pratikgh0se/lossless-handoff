@@ -82,25 +82,35 @@ func (a *app) sessionStart(in hookInput, result string) (string, error) {
 	if err != nil || mode != "live" {
 		return "empty", err
 	}
+	return a.printStart("SessionStart", in, chain)
+}
+
+// printStart builds the start block, writes its receipt and prints it as the
+// output of the hook event.
+func (a *app) printStart(event string, in hookInput, chain string) (string, error) {
 	block, err := a.startBlock(chain, in.Cwd)
 	if err != nil {
 		return "", err
 	}
-	text, err := a.receipt(in, chain, block)
+	text, err := a.receipt(in, chain, "start", block)
 	if store.Busy(err) {
 		return "deferred", nil
 	}
 	if err != nil {
 		return "", err
 	}
+	return "printed", a.printBlock(event, text)
+}
+
+func (a *app) printBlock(event, text string) error {
 	var out struct {
 		Specific struct {
 			Event   string `json:"hookEventName"`
 			Context string `json:"additionalContext"`
 		} `json:"hookSpecificOutput"`
 	}
-	out.Specific.Event, out.Specific.Context = "SessionStart", text
-	return "printed", a.printJSON(out)
+	out.Specific.Event, out.Specific.Context = event, text
+	return a.printJSON(out)
 }
 
 // scopeOf gives the projects of the chain in the order of section 4: the
@@ -348,9 +358,10 @@ func trustMark(trust string) string {
 	return ""
 }
 
-// receipt starts the next cycle of the chain, writes the receipt of the block
-// with its delivery rows and gives the text of the block (5.2).
-func (a *app) receipt(in hookInput, chain string, b startBlock) (string, error) {
+// receipt writes the receipt of the block with its delivery rows and gives the
+// text of the block. A start block also starts the next cycle of the chain
+// (5.2, 5.4).
+func (a *app) receipt(in hookInput, chain, hook string, b startBlock) (string, error) {
 	marker := "PA-R" + newTag(nil)
 	text := strings.Join(append([]string{b.title + " · " + marker}, b.sections...), "\n\n")
 	items := [][]any{}
@@ -375,20 +386,25 @@ func (a *app) receipt(in hookInput, chain string, b startBlock) (string, error) 
 		return "", err
 	}
 	defer tx.Rollback()
+	// A per-message block has no source and no step, and stays in its cycle.
+	next, source, step := "SELECT cycle FROM chains WHERE chain = ?", any(nil), any(nil)
+	if hook == "start" {
+		next, source, step = "UPDATE chains SET cycle = cycle + 1 WHERE chain = ? RETURNING cycle", in.Source, b.step
+	}
 	var cycle int64
-	if err := tx.QueryRow("UPDATE chains SET cycle = cycle + 1 WHERE chain = ? RETURNING cycle", chain).Scan(&cycle); err != nil {
+	if err := tx.QueryRow(next, chain).Scan(&cycle); err != nil {
 		return "", err
 	}
 	id, now := store.NewULID(a.now), a.now.Format(logx.TimeFormat)
 	if _, err := tx.Exec(`INSERT INTO receipts (id, ts, hook, source, sid, chain, cycle, project_id, bytes, step,
-		items, scope, md, sha256, marker) VALUES (?, ?, 'start', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, now, in.Source, in.SessionID, chain, cycle, b.primaryID, len(text), b.step, string(itemsJSON), string(scopeJSON), string(mdJSON),
+		items, scope, md, sha256, marker) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, now, hook, source, in.SessionID, chain, cycle, b.primaryID, len(text), step, string(itemsJSON), string(scopeJSON), string(mdJSON),
 		fmt.Sprintf("%x", sha256.Sum256([]byte(text))), marker); err != nil {
 		return "", err
 	}
 	for _, e := range b.items {
 		if _, err := tx.Exec(`INSERT INTO deliveries (chain, cycle, item, content_hash, form, hook, receipt, ts)
-			VALUES (?, ?, ?, ?, ?, 'start', ?, ?)`, chain, cycle, e.id, e.hash, e.form, id, now); err != nil {
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, chain, cycle, e.id, e.hash, e.form, hook, id, now); err != nil {
 			return "", err
 		}
 	}

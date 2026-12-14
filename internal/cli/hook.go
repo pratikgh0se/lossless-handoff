@@ -36,8 +36,8 @@ type hookInput struct {
 	Source       string          `json:"source"` // of session-start
 }
 
-// hook runs `pa hook session-start`, `prompt` or `post-tool`. Only
-// session-start prints.
+// hook runs `pa hook session-start`, `prompt` or `post-tool`. post-tool
+// prints nothing.
 func (a *app) hook(args []string) error {
 	if len(args) != 1 || (args[0] != "session-start" && args[0] != "prompt" && args[0] != "post-tool") {
 		return usageError("usage: pa hook session-start|prompt|post-tool")
@@ -78,6 +78,9 @@ func (a *app) hook(args []string) error {
 	result, err = a.record(args[0], in)
 	if err == nil && args[0] == "session-start" {
 		result, err = a.sessionStart(in, result)
+	}
+	if err == nil && args[0] == "prompt" {
+		result, err = a.prompt(in, result)
 	}
 	if err != nil {
 		result = "error"

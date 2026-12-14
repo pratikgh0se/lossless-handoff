@@ -108,36 +108,47 @@ func (a *app) handoffNotes(chain string, p scoped) (section string, items []star
 	}
 	section = "Open handoff notes:"
 	for _, r := range rows {
-		text := func(column string) string { return fmt.Sprint(r[column]) }
-		changed, _ := time.Parse(time.RFC3339, text("changed_at")) // a bad time counts as old
-		age := a.now.Sub(changed)
+		line, age := a.noteLine(r)
 		if len(items) == noteShown || age > noteFresh {
 			break // the rows are newest first
 		}
-		since := fmt.Sprintf("%dm", int(age/time.Minute))
-		switch {
-		case age >= 24*time.Hour:
-			since = fmt.Sprintf("%dd", int(age/(24*time.Hour)))
-		case age >= time.Hour:
-			since = fmt.Sprintf("%dh", int(age/time.Hour))
-		}
-		author := text("author_chain")
-		section += fmt.Sprintf("\n- %s [handoff by Claude, not owner-confirmed] from chat %s (%s): %s. Next: %s.",
-			text("id"), author[:min(8, len(author))], since, cut(text("title"), 60), cut(text("next_step"), 140))
-		if v := text("verify"); v != "" {
-			section += " Check: " + cut(v, 50) + "."
-		}
-		if v := text("refs"); v != "" {
-			section += " Refs: " + cut(v, 50) + "."
-		}
-		section += " When done: pa handoff done " + text("id")
-		items = append(items, startEntry{id: text("id"), priority: text("priority"), status: text("status"),
-			hash: text("content_hash"), form: "full", project: p.id})
+		section += "\n" + line
+		items = append(items, noteItem(r, p.id))
 	}
 	if more := len(rows) - len(items); more > 0 {
 		section += fmt.Sprintf("\n- %d more handoff notes (pa handoff list)", more)
 	}
 	return section, items, len(rows), nil
+}
+
+// noteLine is the section 6 line of an open handoff note and the age of the note.
+func (a *app) noteLine(r map[string]any) (string, time.Duration) {
+	text := func(column string) string { return fmt.Sprint(r[column]) }
+	changed, _ := time.Parse(time.RFC3339, text("changed_at")) // a bad time counts as old
+	age := a.now.Sub(changed)
+	since := fmt.Sprintf("%dm", int(age/time.Minute))
+	switch {
+	case age >= 24*time.Hour:
+		since = fmt.Sprintf("%dd", int(age/(24*time.Hour)))
+	case age >= time.Hour:
+		since = fmt.Sprintf("%dh", int(age/time.Hour))
+	}
+	author := text("author_chain")
+	line := fmt.Sprintf("- %s [handoff by Claude, not owner-confirmed] from chat %s (%s): %s. Next: %s.",
+		text("id"), author[:min(8, len(author))], since, cut(text("title"), 60), cut(text("next_step"), 140))
+	if v := text("verify"); v != "" {
+		line += " Check: " + cut(v, 50) + "."
+	}
+	if v := text("refs"); v != "" {
+		line += " Refs: " + cut(v, 50) + "."
+	}
+	return line + " When done: pa handoff done " + text("id"), age
+}
+
+func noteItem(r map[string]any, project int64) startEntry {
+	text := func(column string) string { return fmt.Sprint(r[column]) }
+	return startEntry{id: text("id"), priority: text("priority"), status: text("status"),
+		hash: text("content_hash"), form: "full", project: project}
 }
 
 // mdFile is the CLAUDE.md file that the session loads for a project, with the

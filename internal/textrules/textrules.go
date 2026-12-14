@@ -104,9 +104,12 @@ func wordAt(s, item string) int {
 	}
 }
 
+// HasWord is has_word of the Terms table.
+func HasWord(s, item string) bool { return wordAt(owner.Norm(s), owner.Norm(item)) >= 0 }
+
 // Hard reports a hard word (A.2) in s.
 func Hard(s string) bool {
-	return slices.ContainsFunc(hardWords, func(w string) bool { return wordAt(owner.Norm(s), owner.Norm(w)) >= 0 })
+	return slices.ContainsFunc(hardWords, func(w string) bool { return HasWord(s, w) })
 }
 
 // Jaccard is A.5 for two sets of content tokens.
