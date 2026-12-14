@@ -15,8 +15,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/pratikgh0se/lossless-handoff/internal/logx"
-	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
@@ -93,13 +91,7 @@ func (a *app) hook(args []string) error {
 		a.logEvent("transcript_outside", nil)
 		in.Transcript = "" // missing (4.3)
 	}
-	result, err = a.record(args[0], in)
-	if err == nil && args[0] == "session-start" {
-		result, err = a.sessionStart(in)
-	}
-	if err == nil && args[0] == "prompt" {
-		result, err = a.prompt(in, result)
-	}
+	result, err = a.handle(args[0], in)
 	// Also after an error: the recorded rows of the run must not be lost.
 	err = errors.Join(err, a.flush(in.SessionID))
 	if err != nil {
@@ -108,115 +100,50 @@ func (a *app) hook(args []string) error {
 	return err
 }
 
-// record writes the session and owner-input rows of a main-chat event.
-func (a *app) record(event string, in hookInput) (result string, err error) {
-	// Spooled rows go in first (2.1). A busy store sends this run to the spool.
-	wait, busy := hookWait, false
-	if event == "session-start" || event == "pre-compact" || event == "session-end" {
-		wait = startWait
+// handle records the event, then runs the part that is its own.
+func (a *app) handle(event string, in hookInput) (string, error) {
+	result, err := a.record(event, in)
+	if err == nil && event == "session-start" {
+		result, err = a.sessionStart(in)
 	}
-	a.lockWait = wait
-	if err := store.ReplaySpool(a.home, hookSpoolLimit, wait, a.logEvent); store.Busy(err) {
-		busy = true
-	} else if err != nil {
-		a.logEvent("error", map[string]any{"message": "spool: " + err.Error()})
+	if err == nil && event == "prompt" {
+		result, err = a.prompt(in, result)
 	}
+	return result, err
+}
 
-	chain, value, seen, known, err := a.session(in.SessionID, wait)
-	if err != nil {
+// record writes the session and owner-input rows of a main-chat event.
+func (a *app) record(event string, in hookInput) (string, error) {
+	r := &hookRun{event: event, in: in, wait: hookWait}
+	if event == "session-start" || event == "pre-compact" || event == "session-end" {
+		r.wait = startWait
+	}
+	a.lockWait = r.wait
+	// Spooled rows go in first (2.1). A busy store sends this run to the spool.
+	busy := a.replaySpool(r.wait)
+	if err := a.load(r); err != nil {
 		return "", err
 	}
-	now := a.now.Format(logx.TimeFormat)
-	if event == "post-tool" && seen.String != "" {
-		if t, err := time.Parse(time.RFC3339Nano, seen.String); err == nil && a.now.Sub(t) <= heartbeat {
-			now = seen.String
-		}
+	if err := a.build(r); err != nil {
+		return "", err
 	}
-	var interactive any
-	var why string
-	if value.Valid {
-		interactive = value.Int64
-	} else {
-		rules, err := owner.LoadRules(a.home)
-		if err != nil {
-			return "", err
-		}
-		interactive, why = rules.Hook(os.Getenv("CLAUDE_CODE_ENTRYPOINT"), in.Cwd, in.Transcript)
-	}
-	session := map[string]any{
-		"sid": in.SessionID, "chain": chain, "transcript": in.Transcript, "cwd": in.Cwd,
-		"started_at": a.now.Format(logx.TimeFormat), "last_hook_at": now, "interactive": interactive,
-	}
-	if event == "session-end" {
-		session["ended_at"] = now
-	}
-	records := []store.Record{{Type: "session", Payload: session}}
-	// Marks do not depend on interactive (N7).
-	if event == "pre-compact" {
-		if uuids := a.compactUUIDs(in.Transcript); len(uuids) > 0 {
-			records = append(records, store.Record{Type: "compact_marks", Payload: map[string]any{
-				"sid": in.SessionID, "ts": now, "uuids": uuids,
-			}})
-		}
-	}
-	on := interactive == 1 || interactive == int64(1)
-	if on {
-		switch {
-		case event == "prompt":
-			if r, ok := owner.Typed(in.SessionID, chain, in.PromptID, in.Prompt, a.now); ok {
-				records = append(records, r)
-			}
-		case event == "post-tool" && in.ToolName == "AskUserQuestion":
-			var asked owner.Asked
-			if err := json.Unmarshal(in.ToolResponse, &asked); err != nil {
-				return "", fmt.Errorf("hook tool_response: %w", err)
-			}
-			records = append(records, owner.Popup(in.SessionID, chain, in.ToolUseID, asked, a.now)...)
-		}
-	}
-	result = "empty"
-	if !on {
+	result := "empty"
+	if !r.on {
 		result = "not_interactive"
 	}
-	// Nothing changes for a known session with a fresh heartbeat.
-	if known && len(records) == 1 && event != "session-end" && now == seen.String && (value.Valid || interactive == nil && event == "post-tool") {
+	if r.unchanged() {
 		return result, nil
 	}
-
 	if !busy {
-		skipped := false
-		var more func(*sql.Tx) error
-		// A session that is already 0 was logged when it was decided.
-		if why != "" && (event == "prompt" || interactive != nil) {
-			more = func(tx *sql.Tx) (err error) {
-				skipped, err = owner.FirstSkip(tx, in.SessionID)
-				return err
-			}
-		}
-		db, err := store.OpenWriteWait(store.Path(a.home, "common"), wait)
+		spooled, err := a.writeRun(r)
 		if err != nil {
 			return "", err
 		}
-		defer db.Close()
-		switch err := store.Apply(db, records, more, a.logEvent); {
-		case err == nil:
-			if skipped {
-				a.logEvent("owner_input_skipped", map[string]any{"sid": in.SessionID, "chain": chain,
-					"entrypoint": os.Getenv("CLAUDE_CODE_ENTRYPOINT"), "why": why})
-			}
-			for _, r := range records[1:] {
-				if r.Type != "owner_input" {
-					continue
-				}
-				a.logEvent("owner_input", map[string]any{"sid": in.SessionID, "chain": chain,
-					"source_id": r.Payload["source_id"], "kind": r.Payload["kind"]})
-			}
+		if !spooled {
 			return result, nil
-		case !store.Busy(err):
-			return "", err
 		}
 	}
-	a.queued = records
+	a.queued = r.records
 	return "spooled", nil
 }
 
@@ -230,11 +157,23 @@ func (a *app) compactUUIDs(path string) (uuids []any) {
 		}
 		return nil
 	}
-	found := uuidValue.FindAllSubmatch(data, -1)
-	for _, m := range found[max(0, len(found)-markLimit):] {
+	// A ring keeps the last markLimit spans, so memory stays bounded.
+	var ring [markLimit][2]int
+	n := 0
+	for off := 0; ; {
+		m := uuidValue.FindSubmatchIndex(data[off:])
+		if m == nil {
+			break
+		}
+		ring[n%markLimit] = [2]int{off + m[2], off + m[3]}
+		n++
+		off += m[1]
+	}
+	for i := max(0, n-markLimit); i < n; i++ {
+		span := ring[i%markLimit]
 		// Invalid UTF-8 would grow past 64 bytes in a spool file.
-		if utf8.Valid(m[1]) {
-			uuids = append(uuids, string(m[1]))
+		if v := data[span[0]:span[1]]; utf8.Valid(v) {
+			uuids = append(uuids, string(v))
 		}
 	}
 	return uuids
