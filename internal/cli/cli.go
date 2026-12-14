@@ -46,6 +46,18 @@ type app struct {
 	queued   []store.Record // for the one spool file of the run (2.1)
 }
 
+// maskFields masks the log fields that can hold a secret in a file or folder name.
+func maskFields(ev string, fields map[string]any) {
+	if ev == "error" {
+		msg, _ := fields["message"].(string)
+		lines := strings.Split(owner.Mask(msg), "\n")
+		fields["message"] = strings.Join(lines[:min(len(lines), 20)], "\n")
+	}
+	if file, ok := fields["file"].(string); ok {
+		fields["file"] = owner.Mask(file)
+	}
+}
+
 // Run bootstraps PA_HOME, runs one command and returns the exit code.
 func Run(args []string, stdout, stderr io.Writer) (code int) {
 	var logEvent func(string, map[string]any)
@@ -84,11 +96,7 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 	}
 	now, ignored := paths.Now(home)
 	logEvent = func(ev string, fields map[string]any) {
-		if ev == "error" { // an error text can hold a secret, for example in a file name
-			msg, _ := fields["message"].(string)
-			lines := strings.Split(owner.Mask(msg), "\n")
-			fields["message"] = strings.Join(lines[:min(len(lines), 20)], "\n")
-		}
+		maskFields(ev, fields)
 		if err := logx.Write(home, now, ev, fields); err != nil {
 			fmt.Fprintln(stderr, "pa: log:", err)
 		}
