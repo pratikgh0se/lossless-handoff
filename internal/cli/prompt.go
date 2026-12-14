@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/config"
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
 )
@@ -244,9 +245,9 @@ func (a *app) changeLines(chain, since string, projects []scoped, shown map[stri
 				c.items = []startEntry{e}
 				normal = append(normal, c)
 			default:
-				c.line = fmt.Sprintf("- %s [%s, %s] %s", e.id, e.kind, e.priority, e.text)
-				if e.status != "proposed" && e.why != "" { // a proposed line has no why
-					c.line += " | why: " + e.why
+				c.line = fmt.Sprintf("- %s [%s, %s] %s", e.id, e.kind, e.priority, owner.Deliver(e.text))
+				if why := owner.Deliver(e.why); e.status != "proposed" && why != "" { // a proposed line has no why
+					c.line += " | why: " + why
 				}
 				if e.status == "proposed" {
 					c.line += " (proposed)"

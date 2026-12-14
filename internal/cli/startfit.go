@@ -3,6 +3,8 @@ package cli
 import (
 	"fmt"
 	"strings"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 )
 
 const (
@@ -69,19 +71,19 @@ func (l lines) under(heading string) []section {
 
 func criticalLine(e startEntry) string {
 	// No marks here: a section 4 line is never longer than its md line (5.2).
-	line := fmt.Sprintf("- %s [%s] %s", e.id, e.kind, e.text)
-	if e.why != "" {
-		line += " | why: " + e.why
+	line := fmt.Sprintf("- %s [%s] %s", e.id, e.kind, owner.Deliver(e.text))
+	if why := owner.Deliver(e.why); why != "" {
+		line += " | why: " + why
 	}
 	return line
 }
 
 func commonLine(e startEntry) string {
-	return fmt.Sprintf("- %s [%s] %s", e.id, e.kind, e.text) + trustMark(e.trust)
+	return fmt.Sprintf("- %s [%s] %s", e.id, e.kind, owner.Deliver(e.text)) + trustMark(e.trust)
 }
 
 func indexLine(e startEntry) string {
-	line := fmt.Sprintf("- %s [%s] %s", e.id, e.kind, cut(e.text, indexCut))
+	line := fmt.Sprintf("- %s [%s] %s", e.id, e.kind, cut(owner.Deliver(e.text), indexCut))
 	if e.status == "proposed" {
 		line += " (proposed)"
 	}
