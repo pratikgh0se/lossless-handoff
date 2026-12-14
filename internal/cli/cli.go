@@ -89,6 +89,9 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 			lines := strings.Split(owner.Mask(msg), "\n")
 			fields["message"] = strings.Join(lines[:min(len(lines), 20)], "\n")
 		}
+		if file, ok := fields["file"].(string); ok { // a file or folder name can hold a secret
+			fields["file"] = owner.Mask(file)
+		}
 		if err := logx.Write(home, now, ev, fields); err != nil {
 			fmt.Fprintln(stderr, "pa: log:", err)
 		}
