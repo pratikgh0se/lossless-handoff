@@ -288,5 +288,6 @@ func (a *app) applyStart(db *sql.DB, r *hookRun, more func(*sql.Tx) error) error
 			a.logEvent(name, fields)
 		}
 	}
-	return store.ApplyStart(db, []store.Record{{Type: "session", Payload: session}}, place, after, logEvent)
+	return store.ApplyStart(db, []store.Record{{Type: "session", Payload: session}},
+		store.StartSteps{Place: place, More: after, LogEvent: logEvent})
 }

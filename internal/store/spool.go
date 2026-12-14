@@ -162,11 +162,18 @@ func Apply(db *sql.DB, records []Record, more func(*sql.Tx) error, logEvent func
 	return apply(db, records, applyOpts{more: more, logEvent: logEvent})
 }
 
-// ApplyStart is Apply for a session-start: place runs before each record and
-// may put the new session of a record into another chain (N8).
-func ApplyStart(db *sql.DB, records []Record, place func(*sql.Tx, Record) error, more func(*sql.Tx) error,
-	logEvent func(string, map[string]any)) error {
-	return apply(db, records, applyOpts{check: place, more: more, logEvent: logEvent})
+// StartSteps holds the steps of a session-start write: Place runs before each
+// record and may put its new session into another chain (N8), More runs after
+// the records, LogEvent reports the chains made.
+type StartSteps struct {
+	Place    func(*sql.Tx, Record) error
+	More     func(*sql.Tx) error
+	LogEvent func(string, map[string]any)
+}
+
+// ApplyStart is Apply for a session-start, with the steps of s.
+func ApplyStart(db *sql.DB, records []Record, s StartSteps) error {
+	return apply(db, records, applyOpts{check: s.Place, more: s.More, logEvent: s.LogEvent})
 }
 
 // applyOpts holds the optional steps of apply: check can turn down a record
