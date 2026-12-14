@@ -39,20 +39,20 @@ func (a *app) fileRows(p scoped, q string, args ...any) ([]map[string]any, error
 }
 
 // waiting gives section 3 and its item: the oldest pending question that the
-// chain sees (4.10). The section is "" with no such question.
-func (a *app) waiting(chain string, projects []scoped) (section string, item startEntry, err error) {
+// chain sees (4.10), and how many it sees. The section is "" with no such question.
+func (a *app) waiting(chain string, projects []scoped) (section string, item startEntry, count int, err error) {
 	var visible []map[string]any
 	for _, p := range projects {
 		rows, err := a.fileRows(p, `SELECT q.id, q.chain, q.text, q.options, q.strict, q.asked_at, c.old_id
 			FROM questions q LEFT JOIN conflicts c ON c.id = q.conflict_id WHERE q.status = 'pending'`)
 		if err != nil {
-			return "", item, err
+			return "", item, 0, err
 		}
 		for _, r := range rows {
 			if r["chain"] != nil && r["chain"] != chain {
 				dead, err := a.deadChain(r["chain"])
 				if err != nil {
-					return "", item, err
+					return "", item, 0, err
 				}
 				if !dead {
 					continue
@@ -60,7 +60,7 @@ func (a *app) waiting(chain string, projects []scoped) (section string, item sta
 			}
 			open, err := a.isOpen("pending", r["old_id"])
 			if err != nil {
-				return "", item, err
+				return "", item, 0, err
 			}
 			if open {
 				r["project"] = p.id
@@ -69,7 +69,7 @@ func (a *app) waiting(chain string, projects []scoped) (section string, item sta
 		}
 	}
 	if len(visible) == 0 {
-		return "", item, nil
+		return "", item, 0, nil
 	}
 	q := slices.MinFunc(visible, func(x, y map[string]any) int {
 		return cmp.Or(strings.Compare(fmt.Sprint(x["asked_at"]), fmt.Sprint(y["asked_at"])),
@@ -83,7 +83,7 @@ func (a *app) waiting(chain string, projects []scoped) (section string, item sta
 	} else {
 		var options []string
 		if err := json.Unmarshal([]byte(fmt.Sprint(q["options"])), &options); err != nil {
-			return "", item, err
+			return "", item, 0, err
 		}
 		section += `Ask now, as one question: "` + text + `" Options: ` + strings.Join(options, " / ") + ". Then run: " + answer
 	}
@@ -92,19 +92,19 @@ func (a *app) waiting(chain string, projects []scoped) (section string, item sta
 	}
 	item = startEntry{id: id, status: "pending", form: "question", project: q["project"].(int64),
 		hash: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}
-	return section, item, nil
+	return section, item, len(visible), nil
 }
 
 // handoffNotes gives section 6 and its items: the open notes of the primary
-// project that another chain wrote.
-func (a *app) handoffNotes(chain string, p scoped) (section string, items []startEntry, err error) {
+// project that another chain wrote, and how many such notes are open.
+func (a *app) handoffNotes(chain string, p scoped) (section string, items []startEntry, open int, err error) {
 	rows, err := a.fileRows(p, `SELECT e.id, e.priority, e.status, e.content_hash, e.changed_at,
 			h.title, h.next_step, h.verify, h.refs, h.author_chain
 		FROM handoff_notes h JOIN entries e ON e.id = h.entry_id
 		WHERE h.state = 'open' AND h.author_chain <> ? AND e.status = 'active'
 		ORDER BY e.changed_at DESC, e.num DESC`, chain)
 	if err != nil || len(rows) == 0 {
-		return "", nil, err
+		return "", nil, 0, err
 	}
 	section = "Open handoff notes:"
 	for _, r := range rows {
@@ -137,7 +137,7 @@ func (a *app) handoffNotes(chain string, p scoped) (section string, items []star
 	if more := len(rows) - len(items); more > 0 {
 		section += fmt.Sprintf("\n- %d more handoff notes (pa handoff list)", more)
 	}
-	return section, items, nil
+	return section, items, len(rows), nil
 }
 
 // mdFile is the CLAUDE.md file that the session loads for a project, with the

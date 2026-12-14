@@ -51,9 +51,19 @@ type startBlock struct {
 	sections  []string
 	items     []startEntry // one per entry line, in block order
 	scope     []int64
-	primaryID any              // nil for a chain with no primary project
-	md        []int64          // md-loaded project ids, ascending
-	missing   []map[string]any // md_line_missing log lines, still without the receipt
+	primaryID any     // nil for a chain with no primary project
+	md        []int64 // md-loaded project ids, ascending
+	step      int     // the last adaptive step that ran (5.2)
+	events    []event // log lines, still without the receipt
+}
+
+type event struct {
+	name   string
+	fields map[string]any
+}
+
+func (b *startBlock) log(name string, fields map[string]any) {
+	b.events = append(b.events, event{name, fields})
 }
 
 // sessionStart prints the start block of a recorded SessionStart event, when the
@@ -104,7 +114,7 @@ func (a *app) scopeOf(chain string) ([]scoped, error) {
 	rows, err := db.Query(`SELECT p.id, c.role, p.prefix, p.name, p.project_key, p.root, COALESCE(p.md_file, '')
 		FROM chat_projects c JOIN projects p ON p.id = c.project_id
 		WHERE c.chain = ? AND c.role IN ('primary', 'linked') AND p.id <> 1
-		ORDER BY c.role = 'linked', c.created_at DESC, p.id DESC`, chain)
+		ORDER BY c.role = 'linked', julianday(c.created_at) DESC, c.created_at DESC, c.rowid DESC`, chain)
 	if err != nil {
 		return nil, err
 	}
@@ -235,9 +245,7 @@ func (a *app) startBlock(chain, cwd string) (b startBlock, err error) {
 	name := "not linked to a project"
 	var primary *scoped
 	b.md = []int64{}
-	var critical, common []startEntry
-	var important, normal, tasks []startEntry // index groups 1 to 3
-	var linked [][]startEntry                 // index group 4, one list per linked project
+	var parts startParts
 	inbound := map[string]int64{}
 	var nc, na, np int
 	for _, p := range projects {
@@ -249,8 +257,9 @@ func (a *app) startBlock(chain, cwd string) (b startBlock, err error) {
 			primary = &p
 			name, b.primaryID = fmt.Sprintf("%s (%s)", cut(owner.Clean(p.name), nameCut), p.prefix), p.id
 		}
+		var critical []startEntry
 		if p.role == "linked" {
-			linked = append(linked, nil)
+			parts.linked = append(parts.linked, projectEntries{id: p.id, prefix: p.prefix})
 		}
 		entries, err := a.entriesOf(p, inbound)
 		if err != nil {
@@ -267,13 +276,13 @@ func (a *app) startBlock(chain, cwd string) (b startBlock, err error) {
 					break // CLAUDE.md delivers it
 				}
 				if ok {
-					b.missing = append(b.missing, map[string]any{"entry_id": e.id, "project": p.prefix, "file": f.path})
+					b.log("md_line_missing", map[string]any{"entry_id": e.id, "project": p.prefix, "file": f.path})
 				}
 				critical = append(critical, e)
 			default:
 				na++
 				if p.id == 1 {
-					common = append(common, e)
+					parts.common = append(parts.common, e)
 				}
 			}
 			// The index holds no common-file, critical, held or handoff entry.
@@ -282,15 +291,17 @@ func (a *app) startBlock(chain, cwd string) (b startBlock, err error) {
 			}
 			switch {
 			case p.role == "linked":
-				linked[len(linked)-1] = append(linked[len(linked)-1], e)
+				l := &parts.linked[len(parts.linked)-1]
+				l.entries = append(l.entries, e)
 			case e.kind == "task":
-				tasks = append(tasks, e)
+				parts.tasks = append(parts.tasks, e)
 			case e.priority == "important":
-				important = append(important, e)
+				parts.important = append(parts.important, e)
 			default:
-				normal = append(normal, e)
+				parts.normal = append(parts.normal, e)
 			}
 		}
+		parts.critical = append(parts.critical, projectEntries{p.id, p.prefix, critical})
 	}
 	slices.Sort(b.scope)
 	slices.Sort(b.md)
@@ -298,69 +309,32 @@ func (a *app) startBlock(chain, cwd string) (b startBlock, err error) {
 	if b.primaryID != nil {
 		b.title += fmt.Sprintf(" · %d critical · %d active · %d proposed", nc, na, np)
 	}
-	slices.SortFunc(common, newestFirst)
-	slices.SortFunc(tasks, newestFirst)
+	slices.SortFunc(parts.common, newestFirst)
+	slices.SortFunc(parts.tasks, newestFirst)
 	// Scores come after the loop: a link from any file of the scope counts.
-	byScore := func(entries []startEntry) []startEntry {
+	byScore := func(entries []startEntry) {
 		for i, e := range entries {
 			entries[i].score = a.scoreOf(e, said, inbound[e.id])
 		}
 		slices.SortFunc(entries, scoreFirst)
-		return entries
 	}
-	index := slices.Concat(byScore(important), byScore(normal), tasks)
-	for _, entries := range linked {
-		index = append(index, byScore(entries)...)
+	byScore(parts.important)
+	byScore(parts.normal)
+	for _, l := range parts.linked {
+		byScore(l.entries)
 	}
 
-	b.sections = []string{instructions}
-	section := func(heading, form string, entries []startEntry, line func(startEntry) string) {
-		if len(entries) == 0 {
-			return
-		}
-		for _, e := range entries {
-			heading += "\n" + line(e)
-			e.form = form
-			b.items = append(b.items, e)
-		}
-		b.sections = append(b.sections, heading)
-	}
-	waiting, asked, err := a.waiting(chain, projects)
+	parts.question, parts.asked, parts.questions, err = a.waiting(chain, projects)
 	if err != nil {
 		return b, err
 	}
-	if waiting != "" {
-		b.sections = append(b.sections, waiting)
-		b.items = append(b.items, asked)
-	}
-	// No marks here: a section 4 line is never longer than its md line (5.2).
-	section("Critical (always follow):", "full", critical, func(e startEntry) string {
-		line := fmt.Sprintf("- %s [%s] %s", e.id, e.kind, e.text)
-		if e.why != "" {
-			line += " | why: " + e.why
-		}
-		return line
-	})
-	section("All projects (common file):", "full", common, func(e startEntry) string {
-		return fmt.Sprintf("- %s [%s] %s", e.id, e.kind, e.text) + trustMark(e.trust)
-	})
 	if primary != nil {
-		notes, items, err := a.handoffNotes(chain, *primary)
+		parts.notes, parts.noted, parts.openNotes, err = a.handoffNotes(chain, *primary)
 		if err != nil {
 			return b, err
 		}
-		if notes != "" {
-			b.sections = append(b.sections, notes)
-			b.items = append(b.items, items...)
-		}
 	}
-	section("Index (open one: pa show <id>):", "line", index, func(e startEntry) string {
-		line := fmt.Sprintf("- %s [%s] %s", e.id, e.kind, cut(e.text, indexCut))
-		if e.status == "proposed" {
-			line += " (proposed)"
-		}
-		return line + trustMark(e.trust)
-	})
+	b.fit(parts)
 	return b, nil
 }
 
@@ -407,8 +381,8 @@ func (a *app) receipt(in hookInput, chain string, b startBlock) (string, error) 
 	}
 	id, now := store.NewULID(a.now), a.now.Format(logx.TimeFormat)
 	if _, err := tx.Exec(`INSERT INTO receipts (id, ts, hook, source, sid, chain, cycle, project_id, bytes, step,
-		items, scope, md, sha256, marker) VALUES (?, ?, 'start', ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
-		id, now, in.Source, in.SessionID, chain, cycle, b.primaryID, len(text), string(itemsJSON), string(scopeJSON), string(mdJSON),
+		items, scope, md, sha256, marker) VALUES (?, ?, 'start', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, now, in.Source, in.SessionID, chain, cycle, b.primaryID, len(text), b.step, string(itemsJSON), string(scopeJSON), string(mdJSON),
 		fmt.Sprintf("%x", sha256.Sum256([]byte(text))), marker); err != nil {
 		return "", err
 	}
@@ -421,9 +395,13 @@ func (a *app) receipt(in hookInput, chain string, b startBlock) (string, error) 
 	if err := tx.Commit(); err != nil {
 		return "", err
 	}
-	for _, m := range b.missing {
-		m["receipt"] = id
-		a.logEvent("md_line_missing", m)
+	for _, e := range b.events {
+		e.fields["receipt"] = id
+		e.fields["sid"], e.fields["chain"] = in.SessionID, chain // every log line has sid and chain (Appendix D)
+		if e.name != "md_line_missing" {
+			e.fields["bytes"], e.fields["step"] = len(text), b.step
+		}
+		a.logEvent(e.name, e.fields)
 	}
 	return text, nil
 }
