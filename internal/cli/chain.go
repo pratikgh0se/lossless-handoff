@@ -37,6 +37,8 @@ type transcriptHead struct {
 	Subtype string `json:"subtype"`
 	UUID    string `json:"uuid"`
 	Parent  string `json:"logicalParentUuid"`
+
+	Timestamp string `json:"timestamp"`
 }
 
 // planStart gives the plan of a session-start that may change a chain, else nil.
@@ -145,12 +147,12 @@ func readHead(path string) (parent string, err error) {
 	return "", nil
 }
 
-// runOffset is the offset just after the last copied record of a successor: its
-// run against uuids, counted from the leading boundary (N10).
-func runOffset(path string, uuids map[string]bool) (off int64, err error) {
+// runOffset gives the run of a successor against uuids, counted from the leading
+// boundary, and the offset just after its last record (N10).
+func runOffset(path string, uuids map[string]bool) (run int, off int64, err error) {
 	f, err := openTranscript(path)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer f.Close()
 	boundary := false
@@ -170,10 +172,10 @@ func runOffset(path string, uuids map[string]bool) (off int64, err error) {
 		if !uuids[r.UUID] {
 			return false
 		}
-		off = end
+		run, off = run+1, end
 		return true
 	})
-	return off, err
+	return run, off, err
 }
 
 // predecessor gives the one session that sid can join by the marks of parent,
@@ -225,7 +227,7 @@ func (a *app) findPredecessor(r *hookRun, plan *startPlan) error {
 		uuid, _ := row["uuid"].(string)
 		uuids[uuid] = true
 	}
-	if plan.off, err = runOffset(r.in.Transcript, uuids); err != nil {
+	if _, plan.off, err = runOffset(r.in.Transcript, uuids); err != nil {
 		a.logEvent("error", map[string]any{"message": "transcript: " + err.Error()})
 		return nil // stays unclear
 	}
@@ -271,10 +273,7 @@ func (a *app) applyStart(db *sql.DB, r *hookRun, more func(*sql.Tx) error) error
 			_, err = tx.Exec(`INSERT INTO scan_cursors (path, sid, off) VALUES (?, ?, ?)
 				ON CONFLICT (path) DO UPDATE SET sid = excluded.sid, off = excluded.off`, r.in.Transcript, sid, plan.off)
 		case plan.unclear:
-			_, err = tx.Exec(`INSERT INTO jobs (id, type, sid, trigger, status, created_at)
-				SELECT ?1, 'chain_repair', ?2, '["session-start"]', 'queued', ?3 WHERE NOT EXISTS
-				(SELECT 1 FROM jobs WHERE type = 'chain_repair' AND sid = ?2 AND status = 'queued')`,
-				store.NewULID(a.now), sid, a.now.Format(logx.TimeFormat))
+			err = queueRepair(tx, sid, `["session-start"]`, a.now)
 		default:
 			_, err = tx.Exec("UPDATE chains SET provisional = 0 WHERE chain = ?", sid)
 		}

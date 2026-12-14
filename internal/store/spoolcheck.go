@@ -191,16 +191,29 @@ func checkInput(tx *sql.Tx, p map[string]any) error {
 		if taken {
 			return badRecord
 		}
-		chain, _ = p["sid"].(string)
+		if p["chain"] != p["sid"] {
+			return badRecord
+		}
+		return nil
 	} else if err != nil {
 		return err
 	}
-	if p["chain"] == chain {
-		return nil
-	}
-	// Words spooled before a clear stay with the old chat (N5 rule 5a).
+	// Words spooled before a merge go to the merged chain (N5 rule 5a).
 	sid, _ := p["sid"].(string)
 	old, _ := p["chain"].(string)
+	target, err := mergedChain(tx, old)
+	if err != nil {
+		return err
+	}
+	present, err := mergedChain(tx, chain)
+	if err != nil {
+		return err
+	}
+	p["chain"] = target
+	if target == present {
+		return nil
+	}
+	// Words spooled before a clear stay with the old chat.
 	if k := clearNumber(old, sid); k == 0 || k >= clearNumber(chain, sid) {
 		return badRecord
 	}
@@ -212,6 +225,24 @@ func checkInput(tx *sql.Tx, p map[string]any) error {
 		return badRecord
 	}
 	return nil
+}
+
+// mergedChain follows merged_into from chain, at most 10 hops (N5 rule 5a).
+func mergedChain(tx *sql.Tx, chain string) (string, error) {
+	for hop := 0; ; hop++ {
+		var into sql.NullString
+		err := tx.QueryRow("SELECT merged_into FROM chains WHERE chain = ?", chain).Scan(&into)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !into.Valid {
+			return chain, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if hop == 10 {
+			return "", badRecord
+		}
+		chain = into.String
+	}
 }
 
 // clearNumber is n of the chain <sid>:<n>, 1 for the chain sid and 0 for a
