@@ -183,21 +183,30 @@ func checkInput(tx *sql.Tx, p map[string]any) error {
 	var chain string
 	err := tx.QueryRow("SELECT chain FROM sessions WHERE sid = ?", p["sid"]).Scan(&chain)
 	if errors.Is(err, sql.ErrNoRows) {
-		// An unknown session has only its own chain, if no session is in it.
-		var taken bool
-		if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM sessions WHERE chain = ?)", p["sid"]).Scan(&taken); err != nil {
-			return err
-		}
-		if taken {
-			return badRecord
-		}
-		if p["chain"] != p["sid"] {
-			return badRecord
-		}
-		return nil
+		return checkUnknownInput(tx, p)
 	} else if err != nil {
 		return err
 	}
+	return checkKnownInput(tx, p, chain)
+}
+
+// checkUnknownInput lets an unknown session have only its own chain, if no
+// session is in it.
+func checkUnknownInput(tx *sql.Tx, p map[string]any) error {
+	var taken bool
+	if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM sessions WHERE chain = ?)", p["sid"]).Scan(&taken); err != nil {
+		return err
+	}
+	if taken || p["chain"] != p["sid"] {
+		return badRecord
+	}
+	return nil
+}
+
+// checkKnownInput moves words spooled before a merge to the merged chain, and
+// keeps words spooled before a clear with the old chat. chain is the chain of
+// the session now.
+func checkKnownInput(tx *sql.Tx, p map[string]any, chain string) error {
 	// Words spooled before a merge go to the merged chain (N5 rule 5a).
 	sid, _ := p["sid"].(string)
 	old, _ := p["chain"].(string)

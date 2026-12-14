@@ -54,27 +54,8 @@ func (a *app) repairChains() error {
 	}
 	defer db.Close()
 
-	left, err := store.Rows(db, "SELECT id, sid, attempts FROM jobs WHERE type = 'chain_repair' AND status = 'running'")
-	if err != nil {
+	if err := a.queueProvisional(db); err != nil {
 		return err
-	}
-	for _, job := range left {
-		id, _ := job["id"].(string)
-		sid, _ := job["sid"].(string)
-		attempts, _ := job["attempts"].(int64)
-		if err := a.failRepair(db, id, sid, attempts); err != nil {
-			return err
-		}
-	}
-	chains, err := store.Rows(db, "SELECT chain FROM chains WHERE provisional = 1 ORDER BY created_at, chain")
-	if err != nil {
-		return err
-	}
-	for _, row := range chains {
-		chain, _ := row["chain"].(string)
-		if err := queueRepair(db, chain, `["nightly"]`, a.now); err != nil {
-			return err
-		}
 	}
 
 	now := a.now.Format(logx.TimeFormat)
@@ -101,6 +82,34 @@ func (a *app) repairChains() error {
 			return err
 		}
 	}
+}
+
+// queueProvisional fails the jobs that a stopped run left running, and queues a
+// job for every provisional chain.
+func (a *app) queueProvisional(db *sql.DB) error {
+	left, err := store.Rows(db, "SELECT id, sid, attempts FROM jobs WHERE type = 'chain_repair' AND status = 'running'")
+	if err != nil {
+		return err
+	}
+	for _, job := range left {
+		id, _ := job["id"].(string)
+		sid, _ := job["sid"].(string)
+		attempts, _ := job["attempts"].(int64)
+		if err := a.failRepair(db, id, sid, attempts); err != nil {
+			return err
+		}
+	}
+	chains, err := store.Rows(db, "SELECT chain FROM chains WHERE provisional = 1 ORDER BY created_at, chain")
+	if err != nil {
+		return err
+	}
+	for _, row := range chains {
+		chain, _ := row["chain"].(string)
+		if err := queueRepair(db, chain, `["nightly"]`, a.now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // failRepair puts a job with no result back, or ends it and its provisional
@@ -155,7 +164,11 @@ func (a *app) repair(db *sql.DB, sid string) error {
 	if merged.Valid { // the common file is done already
 		return a.finishMerge(db, sid, merged.String)
 	}
+	return a.repairOpen(db, sid)
+}
 
+// repairOpen decides a provisional chain of sid that no merge has started on.
+func (a *app) repairOpen(db *sql.DB, sid string) error {
 	// finish runs one of the ends that need no predecessor.
 	finish := func(end func(*sql.Tx) error) error {
 		tx, err := db.Begin()
@@ -169,7 +182,7 @@ func (a *app) repair(db *sql.DB, sid string) error {
 		return finish(func(tx *sql.Tx) error { return a.unresolved(tx, sid, fields) })
 	}
 	var transcript, startedAt string
-	err = db.QueryRow("SELECT transcript, started_at FROM sessions WHERE sid = ?", sid).Scan(&transcript, &startedAt)
+	err := db.QueryRow("SELECT transcript, started_at FROM sessions WHERE sid = ?", sid).Scan(&transcript, &startedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return none(nil)
 	}
@@ -212,13 +225,37 @@ func leadingRecord(path string) (lead *transcriptHead, err error) {
 	return lead, err
 }
 
+// predFile is a file that may hold the predecessor of a successor.
+type predFile struct {
+	sid, path string
+	modified  time.Time
+}
+
 // longestRun picks the predecessor of the successor at path among the files of
 // its folder (9.7 rule 4 a to e), with the offset of the run. pred is "" when
 // no file holds U or two share the longest run.
 func (a *app) longestRun(db *sql.DB, path, startedAt string, lead *transcriptHead) (pred string, off int64, err error) {
-	rows, err := store.Rows(db, "SELECT sid, started_at FROM sessions")
+	started, err := startTimes(db)
 	if err != nil {
 		return "", 0, err
+	}
+	boundary, _ := time.Parse(time.RFC3339Nano, lead.Timestamp)
+	candidates, err := olderFiles(path, started, boundary)
+	if err != nil {
+		return "", 0, err
+	}
+	late, err := lateUUIDs(path, startedAt)
+	if err != nil {
+		return "", 0, err
+	}
+	return bestRun(path, lead.Parent, candidates, late)
+}
+
+// startTimes gives the start time of every known session; zero is not known.
+func startTimes(db *sql.DB) (map[string]time.Time, error) {
+	rows, err := store.Rows(db, "SELECT sid, started_at FROM sessions")
+	if err != nil {
+		return nil, err
 	}
 	started := map[string]time.Time{}
 	for _, row := range rows {
@@ -226,32 +263,33 @@ func (a *app) longestRun(db *sql.DB, path, startedAt string, lead *transcriptHea
 		at, _ := row["started_at"].(string)
 		started[sid], _ = time.Parse(time.RFC3339Nano, at) // zero is not known
 	}
-	// firstSeen is the earlier of the two times of a file that are known.
-	firstSeen := func(sid string, info fs.FileInfo) time.Time {
-		at, birth := started[sid], birthTime(info)
-		if at.IsZero() || !birth.IsZero() && birth.Before(at) {
-			return birth
-		}
-		return at
-	}
+	return started, nil
+}
 
+// firstSeen is the earlier of the two times of a file that are known.
+func firstSeen(started map[string]time.Time, sid string, info fs.FileInfo) time.Time {
+	at, birth := started[sid], birthTime(info)
+	if at.IsZero() || !birth.IsZero() && birth.Before(at) {
+		return birth
+	}
+	return at
+}
+
+// olderFiles gives the newest files of the folder of path that were first seen
+// before path and were changed within an hour of boundary, newest first.
+func olderFiles(path string, started map[string]time.Time, boundary time.Time) ([]predFile, error) {
 	own, err := os.Stat(path)
 	if err != nil {
-		return "", 0, err
+		return nil, err
 	}
 	ownName := filepath.Base(path)
-	ownSeen := firstSeen(strings.TrimSuffix(ownName, ".jsonl"), own)
-	boundary, _ := time.Parse(time.RFC3339Nano, lead.Timestamp)
+	ownSeen := firstSeen(started, strings.TrimSuffix(ownName, ".jsonl"), own)
 
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {
-		return "", 0, err
+		return nil, err
 	}
-	type candidate struct {
-		sid, path string
-		modified  time.Time
-	}
-	var candidates []candidate
+	var candidates []predFile
 	for _, e := range entries {
 		sid, ok := strings.CutSuffix(e.Name(), ".jsonl")
 		if !ok || e.Name() == ownName {
@@ -263,40 +301,49 @@ func (a *app) longestRun(db *sql.DB, path, startedAt string, lead *transcriptHea
 			continue
 		}
 		if err != nil {
-			return "", 0, err
+			return nil, err
 		}
-		seen := firstSeen(sid, info)
+		seen := firstSeen(started, sid, info)
 		if !info.Mode().IsRegular() || !seen.IsZero() && !ownSeen.IsZero() && !seen.Before(ownSeen) ||
 			!info.ModTime().After(boundary.Add(-time.Hour)) {
 			continue
 		}
-		candidates = append(candidates, candidate{sid, file, info.ModTime()})
+		candidates = append(candidates, predFile{sid, file, info.ModTime()})
 	}
-	slices.SortStableFunc(candidates, func(x, y candidate) int { return y.modified.Compare(x.modified) })
-	candidates = candidates[:min(len(candidates), candidateLimit)]
+	slices.SortStableFunc(candidates, func(x, y predFile) int { return y.modified.Compare(x.modified) })
+	return candidates[:min(len(candidates), candidateLimit)], nil
+}
 
-	// The records of S that are younger than its session mark a copy of S.
+// lateUUIDs gives the uuids of the records of S that are younger than its
+// session; they mark a copy of S.
+func lateUUIDs(path, startedAt string) ([]string, error) {
 	since, _ := time.Parse(time.RFC3339Nano, startedAt)
 	var late []string
 	f, err := openTranscript(path)
 	if err != nil {
-		return "", 0, err
+		return nil, err
 	}
 	defer f.Close()
-	if err := records(f, func(r *transcriptHead, _ int64) bool {
+	err = records(f, func(r *transcriptHead, _ int64) bool {
 		if r != nil && r.UUID != "" {
 			if at, err := time.Parse(time.RFC3339Nano, r.Timestamp); err == nil && at.After(since) {
 				late = append(late, r.UUID)
 			}
 		}
 		return true
-	}); err != nil {
-		return "", 0, err
+	})
+	if err != nil {
+		return nil, err
 	}
+	return late, nil
+}
 
+// bestRun gives the candidate that holds parent and has the longest run with
+// the file at path, and the offset of the run. pred is "" when two share it.
+func bestRun(path, parent string, candidates []predFile, late []string) (pred string, off int64, err error) {
 	best, tie := -1, false
 	for _, c := range candidates {
-		uuids, holds, err := fileUUIDs(c.path, []byte(`"uuid":"`+lead.Parent+`"`))
+		uuids, holds, err := fileUUIDs(c.path, []byte(`"uuid":"`+parent+`"`))
 		if err != nil {
 			return "", 0, err
 		}
@@ -362,17 +409,9 @@ func (a *app) attach(db *sql.DB, sid, pred, transcript string, off int64) error 
 	if err != nil {
 		return err
 	}
-	cycle := old == sid
-	for seen := map[string]bool{}; !cycle && before.Valid && !seen[before.String]; {
-		cycle = before.String == sid
-		seen[before.String] = true
-		err := tx.QueryRow("SELECT pred_sid FROM sessions WHERE sid = ?", before.String).Scan(&before)
-		if errors.Is(err, sql.ErrNoRows) {
-			break
-		}
-		if err != nil {
-			return err
-		}
+	cycle, err := makesCycle(tx, sid, old, before)
+	if err != nil {
+		return err
 	}
 	if cycle {
 		return a.unresolved(tx, sid, map[string]any{"old_chain": old})
@@ -386,7 +425,7 @@ func (a *app) attach(db *sql.DB, sid, pred, transcript string, off int64) error 
 		return a.fork(tx, sid, pred, old)
 	}
 
-	m, err := planMerge(tx, sid, pred, old, transcript, off, interactive)
+	m, err := planMerge(tx, mergeInput{sid, pred, old, transcript, off, interactive})
 	if err != nil {
 		return err
 	}
@@ -403,6 +442,24 @@ func (a *app) attach(db *sql.DB, sid, pred, transcript string, off int64) error 
 		return err
 	}
 	return a.finishMerge(db, sid, old)
+}
+
+// makesCycle tells if sid is old or is on the line of predecessors that starts
+// at before.
+func makesCycle(tx *sql.Tx, sid, old string, before sql.NullString) (bool, error) {
+	cycle := old == sid
+	for seen := map[string]bool{}; !cycle && before.Valid && !seen[before.String]; {
+		cycle = before.String == sid
+		seen[before.String] = true
+		err := tx.QueryRow("SELECT pred_sid FROM sessions WHERE sid = ?", before.String).Scan(&before)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	return cycle, nil
 }
 
 // fork leaves the chain of sid as a second branch of old (9.7 rule 6).
@@ -437,11 +494,23 @@ type rowChange struct {
 	set map[string]any // the new values; the whole row for an added one
 }
 
-// planRows gives the change of each row of table that set alters. keys are the
-// primary key columns.
-func planRows(db store.Querier, file, table string, keys []string, set func(row, values map[string]any),
-	where string, args ...any) ([]rowChange, error) {
-	rows, err := store.Rows(db, "SELECT * FROM "+table+" WHERE "+where, args...)
+// rowSetter fills values with the new values of row.
+type rowSetter func(row, values map[string]any)
+
+// rowPlan names the rows of table that planRows reads. keys are the primary key
+// columns. set gives the new values of a row.
+type rowPlan struct {
+	file, table string
+	keys        []string
+	set         rowSetter
+	where       string
+	args        []any
+}
+
+// planRows gives the change of each row of the plan that set alters.
+func planRows(db store.Querier, rp rowPlan) ([]rowChange, error) {
+	file, table, keys, set := rp.file, rp.table, rp.keys, rp.set
+	rows, err := store.Rows(db, "SELECT * FROM "+table+" WHERE "+rp.where, rp.args...)
 	if err != nil {
 		return nil, err
 	}
@@ -480,13 +549,14 @@ func planColumns(db store.Querier, file, from, to string) ([]rowChange, error) {
 		{"handoff_notes", "entry_id", "author_chain = ?1 OR closed_by_chain = ?1", []string{"author_chain", "closed_by_chain"}},
 		{"entries", "id", "created_chain = ?1 OR changed_chain = ?1", []string{"created_chain", "changed_chain"}},
 	} {
-		changes, err := planRows(db, file, t.table, []string{t.key}, func(row, values map[string]any) {
-			for _, column := range t.columns {
-				if row[column] == from {
-					values[column] = to
+		changes, err := planRows(db, rowPlan{file: file, table: t.table, keys: []string{t.key},
+			set: func(row, values map[string]any) {
+				for _, column := range t.columns {
+					if row[column] == from {
+						values[column] = to
+					}
 				}
-			}
-		}, t.where, from)
+			}, where: t.where, args: []any{from}})
 		if err != nil {
 			return nil, err
 		}
@@ -527,10 +597,32 @@ type merge struct {
 	common             []rowChange
 }
 
-// planMerge lists what the merge of chain sid into old changes in the common
-// file (N12).
-func planMerge(tx *sql.Tx, sid, pred, old, transcript string, off int64, interactive sql.NullInt64) (*merge, error) {
+// mergeInput is what planMerge needs to know of the merge of chain sid into old.
+type mergeInput struct {
+	sid, pred, old, transcript string
+	off                        int64
+	interactive                sql.NullInt64
+}
+
+// moveSession is the setter of the sessions rows of the merge: the chain of
+// each row, and the predecessor, offset and kind of the session itself.
+func (in mergeInput) moveSession(row, values map[string]any) {
+	if row["chain"] == in.sid {
+		values["chain"] = in.old
+	}
+	if row["sid"] == in.sid {
+		values["pred_sid"], values["distill_off"] = in.pred, in.off
+		if row["interactive"] == nil && in.interactive.Valid { // 4.3 (e)
+			values["interactive"] = in.interactive.Int64
+		}
+	}
+}
+
+// planMerge lists what the merge of chain in.sid into in.old changes in the
+// common file (N12).
+func planMerge(tx *sql.Tx, in mergeInput) (*merge, error) {
 	const file = "common.db"
+	sid, old := in.sid, in.old
 	m := &merge{newChain: sid, oldChain: old}
 	if err := tx.QueryRow("SELECT (SELECT cycle FROM chains WHERE chain = ?), (SELECT cycle FROM chains WHERE chain = ?)",
 		old, sid).Scan(&m.oldCycle, &m.newCycle); err != nil {
@@ -540,16 +632,20 @@ func planMerge(tx *sql.Tx, sid, pred, old, transcript string, off int64, interac
 	add := func(changes []rowChange, failed error) {
 		m.common, err = append(m.common, changes...), errors.Join(err, failed)
 	}
+	// plan reads the rows of table of the common file that match where with arg.
+	plan := func(table string, keys []string, set rowSetter, where, arg string) ([]rowChange, error) {
+		return planRows(tx, rowPlan{file: file, table: table, keys: keys, set: set, where: where, args: []any{arg}})
+	}
 	move := func(_, values map[string]any) { values["chain"] = old }
 	shift := func(row, values map[string]any) {
 		cycle, _ := row["cycle"].(int64)
 		values["chain"], values["cycle"] = old, cycle+m.oldCycle
 	}
-	add(planRows(tx, file, "chains", []string{"chain"}, func(_, values map[string]any) {
+	add(plan("chains", []string{"chain"}, func(_, values map[string]any) {
 		values["cycle"] = m.oldCycle + m.newCycle
 	}, "chain = ?", old))
 	// provisional goes to 0 only after the project files.
-	add(planRows(tx, file, "chains", []string{"chain"}, func(_, values map[string]any) {
+	add(plan("chains", []string{"chain"}, func(_, values map[string]any) {
 		values["merged_into"] = old
 	}, "chain = ?", sid))
 	// The undo record covers that last write too.
@@ -558,29 +654,19 @@ func planMerge(tx *sql.Tx, sid, pred, old, transcript string, off int64, interac
 			m.common[i].Before["provisional"] = int64(1)
 		}
 	}
-	add(planRows(tx, file, "sessions", []string{"sid"}, func(row, values map[string]any) {
-		if row["chain"] == sid {
-			values["chain"] = old
-		}
-		if row["sid"] == sid {
-			values["pred_sid"], values["distill_off"] = pred, off
-			if row["interactive"] == nil && interactive.Valid { // 4.3 (e)
-				values["interactive"] = interactive.Int64
-			}
-		}
-	}, "chain = ?1 OR sid = ?1", sid))
-	add(planRows(tx, file, "receipts", []string{"id"}, shift, "chain = ?", sid))
-	add(planRows(tx, file, "deliveries", []string{"chain", "cycle", "item", "content_hash"}, shift, "chain = ?", sid))
-	add(planRows(tx, file, "owner_inputs", []string{"source_id"}, move, "chain = ?", sid))
+	add(plan("sessions", []string{"sid"}, in.moveSession, "chain = ?1 OR sid = ?1", sid))
+	add(plan("receipts", []string{"id"}, shift, "chain = ?", sid))
+	add(plan("deliveries", []string{"chain", "cycle", "item", "content_hash"}, shift, "chain = ?", sid))
+	add(plan("owner_inputs", []string{"source_id"}, move, "chain = ?", sid))
 	add(missingProjects(tx, sid, old))
-	cursors, failed := store.Rows(tx, "SELECT 1 FROM scan_cursors WHERE path = ?", transcript)
+	cursors, failed := store.Rows(tx, "SELECT 1 FROM scan_cursors WHERE path = ?", in.transcript)
 	if len(cursors) == 0 {
-		add([]rowChange{{File: file, Table: "scan_cursors", Key: map[string]any{"path": transcript},
-			set: map[string]any{"path": transcript, "sid": sid, "off": off}}}, failed)
+		add([]rowChange{{File: file, Table: "scan_cursors", Key: map[string]any{"path": in.transcript},
+			set: map[string]any{"path": in.transcript, "sid": sid, "off": in.off}}}, failed)
 	} else {
-		add(planRows(tx, file, "scan_cursors", []string{"path"}, func(_, values map[string]any) {
-			values["sid"], values["off"] = sid, off
-		}, "path = ?", transcript))
+		add(plan("scan_cursors", []string{"path"}, func(_, values map[string]any) {
+			values["sid"], values["off"] = sid, in.off
+		}, "path = ?", in.transcript))
 	}
 	add(planColumns(tx, file, sid, old))
 	return m, err
