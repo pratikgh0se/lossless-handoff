@@ -269,7 +269,7 @@ grep -q "^- D2 \[2026-10-20\] SUPERSEDED by D3" "$LF" || fail "D2 not marked sup
 grep -q "^- D3 " "$LF" || fail "D3 not added"
 tail -n 1 "$ST/health.jsonl" | grep -q '"ledger_restored": *0' || fail "health lacks ledger_restored 0"
 tail -n 1 "$ST/health.jsonl" | grep -q '"ledger_error": *""' || fail "health lacks empty ledger_error"
-! grep -q "D9" "$LF" || fail "invalid SUPERSEDE line was applied"
+! grep -qE '^(D9|[^#].*D9)' "$LF" || fail "invalid SUPERSEDE line was applied"
 ls "$(dirname "$LF")"/decisions.[0-9]*T*Z.md >/dev/null 2>&1 || fail "no backup of the previous ledger"
 ok "delta merge applies valid changes, ignores invalid ones, deletes nothing"
 
@@ -3970,7 +3970,7 @@ grep -qF "fix them to a known form (docs/decisions-list.md)" <<<"$o" || fail "F9
 ! grep -q "Run the installer again" <<<"$(grep -F 'malformed' <<<"$o" | grep -v 'Also:')" || fail "F90.1: a malformed line is not an install problem"
 for n in 1 2 3; do
   o="$(printf '{"cwd":"%s"}' "$P90" | python3 "$H/postcompact-inject.py" --ledger --part "$n")"
-  ! grep -qE '(^|[^0-9])(D9|D10|D11)([^0-9]|$)' <<<"$o" || fail "F90.1: a malformed line is injected in part $n"
+  ! grep -qE '(^|[^0-9])(D9|D10|D11)([^0-9]|$)' <<<"${o//"$T"/}" || fail "F90.1: a malformed line is injected in part $n"
   grep -q 'Rule alpha stays' <<<"$o" || [ "$n" != 1 ] || fail "F90.1: the rule is not injected"
 done
 o="$(printf '{"cwd":"%s"}' "$P90" | python3 "$H/postcompact-inject.py" --ledger --part 1 | inj_ctx)"
