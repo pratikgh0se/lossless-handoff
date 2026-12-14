@@ -1,0 +1,17 @@
+--- a/internal/cli/startsections.go
++++ b/internal/cli/startsections.go
+@@ -91,10 +91,11 @@
+ 			options[i] = owner.Deliver(o)
+ 		}
+ 		section += `Ask now, as one question: "` + questionText(text, fmt.Sprint(q["tag"])) + `" Options: ` + strings.Join(options, " / ") + ". Then run: " + answer
++		// planted defect F1511: only the non-strict form gets the suffix
++		if len(visible) > 1 {
++			section += fmt.Sprintf(" (%d more after this one)", len(visible)-1)
++		}
+ 	}
+-	if len(visible) > 1 {
+-		section += fmt.Sprintf(" (%d more after this one)", len(visible)-1)
+-	}
+ 	item = startEntry{id: id, status: "pending", form: "question", project: q["project"].(int64),
+ 		hash: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}
+ 	return section, item, len(visible), nil

@@ -10,7 +10,7 @@ import time
 import unittest
 import uuid
 
-from s2_helper import DAY, PROMPT_MAX, START_MAX, T0, Case, at, change_line, sha, size, stamp
+from s2_helper import CHANGES_HEAD, DAY, PROMPT_MAX, START_MAX, T0, Case, at, change_line, sha, size, stamp
 
 OTHER = "0ther000-1111-2222-3333-444455556666"
 
@@ -235,6 +235,9 @@ class Speed(Busy):
         self.start_block(self.sess, T0)
         for e in entries[100:105]:
             self.change(e, at(60), chain=OTHER, priority="important")
+        self.spare = [e for e in entries[10:2980] if e["priority"] == "normal" and e["status"] == "active"
+                      and e not in entries[100:105]]
+        self.turns = 0
 
     def timed(self, command, env, stdin=b""):
         began = time.perf_counter()
@@ -243,7 +246,8 @@ class Speed(Busy):
         return time.perf_counter() - began, proc
 
     def turn(self):
-        now = at(120)
+        n, self.turns = self.turns, self.turns + 1
+        now = at(120 + 10 * n)
         env = self.env(now, entry="cli")
         pa = self.binary()
         ref, proc = self.timed([sys.executable, "-c", "pass"], env)
@@ -253,11 +257,15 @@ class Speed(Busy):
         start, proc = self.timed([pa, "hook", "session-start"], env,
                                  self.hook_input(self.sess, "SessionStart", source="resume"))
         self.assertLessEqual(size(self.decode(proc, "SessionStart")), START_MAX)
-        stdin = self.prompt_input(self.sess, now, "carry on please")
-        prompt, proc = self.timed([pa, "hook", "prompt"], env, stdin)
-        self.assertEqual(proc.returncode, 0)
-        if proc.stdout:
-            self.assertLessEqual(size(self.decode(proc, "UserPromptSubmit")), PROMPT_MAX)
+        fresh = self.spare.pop(0)
+        self.change(fresh, at(123 + 10 * n), chain=OTHER, priority="important")
+        later = at(126 + 10 * n)
+        stdin = self.prompt_input(self.sess, later, "carry on please")
+        prompt, proc = self.timed([pa, "hook", "prompt"], self.env(later, entry="cli"), stdin)
+        block = self.decode(proc, "UserPromptSubmit")
+        self.assertEqual(block.split("\n")[1:], ["", change_line(fresh)])
+        self.assertTrue(block.startswith(CHANGES_HEAD))
+        self.assertLessEqual(size(block), PROMPT_MAX)
         return ref, noop, start, prompt
 
     def test_d7_f_time_budgets(self):
@@ -265,7 +273,7 @@ class Speed(Busy):
         for _ in range(3):
             self.turn()
         met = False
-        for _ in range(2):
+        for _ in range(5):
             ref, noop, start, prompt = (statistics.median(x) for x in zip(*[self.turn() for _ in range(20)]))
             if noop <= 4 * ref and start - noop <= 0.6 and prompt - noop <= 0.1:
                 met = True

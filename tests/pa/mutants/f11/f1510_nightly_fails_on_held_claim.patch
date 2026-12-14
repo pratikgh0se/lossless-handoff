@@ -1,0 +1,13 @@
+--- a/internal/store/claimlock.go
++++ b/internal/store/claimlock.go
+@@ -58,9 +58,7 @@
+ 	}
+ 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+ 		f.Close()
+-		if errors.Is(err, syscall.EWOULDBLOCK) {
+-			err = nil
+-		}
++		// planted defect F1510: a held claim lock is an error, not "not free"
+ 		return nil, false, err
+ 	}
+ 	return f, true, nil

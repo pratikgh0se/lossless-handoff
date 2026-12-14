@@ -123,10 +123,11 @@ class ClaimRace(ClaimCase):
     def test_d1_b_nightly_does_not_release_a_held_claim(self):
         self.fixture()
         row = self.stall()
-        self.pa(["nightly", "--no-backup"], at(self.answer_at + 60), timeout=self.left())
+        nightly = self.pa(["nightly", "--no-backup"], at(self.answer_at + 60), timeout=self.left())
         now_rows = self.sql(self.common, "SELECT state, claim FROM consumed")
         released = self.logs("claim_released")
         code, out = self.finish()
+        self.assertEqual(nightly.returncode, 0)
         self.assertEqual(now_rows, [{"state": "claimed", "claim": row["claim"]}])
         self.assertEqual(released, [])
         self.assertEqual(code, 0)

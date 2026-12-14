@@ -47,6 +47,18 @@ class Waiting(Case):
         self.check_receipt(block, self.sess, at(100), [self.q_item(old)], source="resume", cycle=2,
                            scope=[1, self.p.id], project=self.p.id, hashes=self.hashes(questions=[old]))
 
+    def test_d4_a_strict_oldest_of_three_questions(self):
+        self.fixture()
+        self.question(self.p, 1, self.sess.sid, asked=at(-HOUR), words="newer one")
+        old = self.question(None, 2, self.sess.sid, asked=at(-3 * HOUR), words="oldest one", strict=1)
+        self.question(self.p, 3, None, asked=at(-2 * HOUR), words="middle one")
+        block = self.start_block(self.sess, at(100), "resume")
+        expected = waiting_full(old, 3)
+        self.assertTrue(expected.endswith(" (2 more after this one)"))
+        self.assertEqual(self.waiting(block), [expected])
+        self.check_receipt(block, self.sess, at(100), [self.q_item(old)], source="resume", cycle=2,
+                           scope=[1, self.p.id], project=self.p.id, hashes=self.hashes(questions=[old]))
+
     def shown(self, chain_of, where="p", status="pending"):
         """Return (block, question) for one question; `chain_of` gives questions.chain."""
         self.fixture()
