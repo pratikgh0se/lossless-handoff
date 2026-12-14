@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
@@ -43,7 +45,7 @@ func (a *app) fileRows(p scoped, q string, args ...any) ([]map[string]any, error
 func (a *app) waiting(chain string, projects []scoped) (section string, item startEntry, count int, err error) {
 	var visible []map[string]any
 	for _, p := range projects {
-		rows, err := a.fileRows(p, `SELECT q.id, q.chain, q.text, q.options, q.strict, q.asked_at, c.old_id
+		rows, err := a.fileRows(p, `SELECT q.id, q.chain, q.tag, q.text, q.options, q.strict, q.asked_at, c.old_id
 			FROM questions q LEFT JOIN conflicts c ON c.id = q.conflict_id WHERE q.status = 'pending'`)
 		if err != nil {
 			return "", item, 0, err
@@ -85,7 +87,10 @@ func (a *app) waiting(chain string, projects []scoped) (section string, item sta
 		if err := json.Unmarshal([]byte(fmt.Sprint(q["options"])), &options); err != nil {
 			return "", item, 0, err
 		}
-		section += `Ask now, as one question: "` + text + `" Options: ` + strings.Join(options, " / ") + ". Then run: " + answer
+		for i, o := range options {
+			options[i] = owner.Deliver(o)
+		}
+		section += `Ask now, as one question: "` + questionText(text, fmt.Sprint(q["tag"])) + `" Options: ` + strings.Join(options, " / ") + ". Then run: " + answer
 	}
 	if len(visible) > 1 {
 		section += fmt.Sprintf(" (%d more after this one)", len(visible)-1)
@@ -93,6 +98,18 @@ func (a *app) waiting(chain string, projects []scoped) (section string, item sta
 	item = startEntry{id: id, status: "pending", form: "question", project: q["project"].(int64),
 		hash: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}
 	return section, item, len(visible), nil
+}
+
+var ownTag = regexp.MustCompile(`^[0-9a-f]{8}$`)
+
+// questionText cleans a stored question text. The suffix with the question's
+// own tag is fixed text of the block.
+func questionText(text, tag string) string {
+	suffix := " [q:" + tag + "]"
+	if body, ok := strings.CutSuffix(text, suffix); ok && ownTag.MatchString(tag) {
+		return owner.Deliver(body) + suffix
+	}
+	return owner.Deliver(text)
 }
 
 // handoffNotes gives section 6 and its items: the open notes of the primary
@@ -124,6 +141,7 @@ func (a *app) handoffNotes(chain string, p scoped) (section string, items []star
 // noteLine is the section 6 line of an open handoff note and the age of the note.
 func (a *app) noteLine(r map[string]any) (string, time.Duration) {
 	text := func(column string) string { return fmt.Sprint(r[column]) }
+	field := func(column string) string { return owner.Deliver(text(column)) }
 	changed, _ := time.Parse(time.RFC3339, text("changed_at")) // a bad time counts as old
 	age := a.now.Sub(changed)
 	since := fmt.Sprintf("%dm", int(age/time.Minute))
@@ -135,11 +153,11 @@ func (a *app) noteLine(r map[string]any) (string, time.Duration) {
 	}
 	author := text("author_chain")
 	line := fmt.Sprintf("- %s [handoff by Claude, not owner-confirmed] from chat %s (%s): %s. Next: %s.",
-		text("id"), author[:min(8, len(author))], since, cut(text("title"), 60), cut(text("next_step"), 140))
-	if v := text("verify"); v != "" {
+		text("id"), author[:min(8, len(author))], since, cut(field("title"), 60), cut(field("next_step"), 140))
+	if v := field("verify"); v != "" {
 		line += " Check: " + cut(v, 50) + "."
 	}
-	if v := text("refs"); v != "" {
+	if v := field("refs"); v != "" {
 		line += " Refs: " + cut(v, 50) + "."
 	}
 	return line + " When done: pa handoff done " + text("id"), age

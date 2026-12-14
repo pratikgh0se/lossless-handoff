@@ -36,6 +36,13 @@ func quoteAll(items ...string) string {
 	return strings.Join(items, "|")
 }
 
+// delivery is the reserved strings of 4.2 step 2 with "[q:".
+var delivery = regexp.MustCompile(reserved.String() + `|\[q:`)
+
+// Deliver cleans a stored field before it goes into a block line (I18). It does
+// not mask secrets: that is done at write time.
+func Deliver(s string) string { return delivery.ReplaceAllString(Flatten(s), "[x]") }
+
 // clean is the cleaning of owner words (4.2).
 func clean(s string) string { return mask(reserved.ReplaceAllString(Flatten(s), "[x]")) }
 
