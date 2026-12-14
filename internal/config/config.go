@@ -68,6 +68,9 @@ func read[T any](home, key string) (value T, err error) {
 	return value, nil
 }
 
+// Mode is config.mode: "capture" or "live" (15.2).
+func Mode(home string) (string, error) { return read[string](home, "mode") }
+
 // InteractiveEntrypoints is config.interactive_entrypoints (4.3).
 func InteractiveEntrypoints(home string) ([]string, error) {
 	return read[[]string](home, "interactive_entrypoints")

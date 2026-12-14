@@ -535,13 +535,22 @@ func (a *app) apply(q *asked, eff effect, option, chain, quote string, in owner.
 		return "", err
 	}
 	defer common.Close()
+	// The lock tells recovery that this process still works on the claim (2.1).
+	release, unlock, err := store.LockClaim(a.home, claim)
+	if err != nil {
+		return "", err
+	}
+	defer unlock() // after an error the file stays, for recovery
 	res, err := common.Exec(`INSERT OR IGNORE INTO consumed (source_id, command, target, ts, state, claim)
 		VALUES (?, 'answer', '*', ?, 'claimed', ?)`, in.SourceID, now, claim)
 	if err != nil {
 		return "", err
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return "quote_used", err
+	if n, err := res.RowsAffected(); err != nil {
+		return "", err
+	} else if n == 0 {
+		release()
+		return "quote_used", nil
 	}
 
 	// inFile runs one target transaction with its applied row.
@@ -632,8 +641,11 @@ func (a *app) apply(q *asked, eff effect, option, chain, quote string, in owner.
 		return nil
 	})
 	if errors.Is(err, closed) {
-		_, err = common.Exec("DELETE FROM consumed WHERE claim = ?", claim)
-		return "question_closed", err
+		if _, err := common.Exec("DELETE FROM consumed WHERE claim = ?", claim); err != nil {
+			return "", err
+		}
+		release()
+		return "question_closed", nil
 	}
 	if err != nil {
 		return "", err // recovery releases or finishes the claim
@@ -645,6 +657,18 @@ func (a *app) apply(q *asked, eff effect, option, chain, quote string, in owner.
 			return "", err
 		}
 	}
-	_, err = common.Exec("UPDATE consumed SET state = 'done' WHERE claim = ?", claim)
-	return "", err
+	res, err = common.Exec("UPDATE consumed SET state = 'done' WHERE claim = ?", claim)
+	if err != nil {
+		return "", err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return "", err
+	}
+	release()
+	if n == 0 {
+		a.logEvent("claim_lost", map[string]any{"claim": claim})
+		return "", errors.New("the claim was lost before the finish step")
+	}
+	return "", nil
 }

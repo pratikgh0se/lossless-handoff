@@ -33,13 +33,14 @@ type hookInput struct {
 	ToolName     string          `json:"tool_name"`
 	ToolUseID    string          `json:"tool_use_id"`
 	ToolResponse json.RawMessage `json:"tool_response"`
+	Source       string          `json:"source"` // of session-start
 }
 
-// hook runs `pa hook prompt` or `pa hook post-tool`. It only writes: it prints
-// nothing.
+// hook runs `pa hook session-start`, `prompt` or `post-tool`. post-tool
+// prints nothing.
 func (a *app) hook(args []string) error {
-	if len(args) != 1 || (args[0] != "prompt" && args[0] != "post-tool") {
-		return usageError("usage: pa hook prompt|post-tool")
+	if len(args) != 1 || (args[0] != "session-start" && args[0] != "prompt" && args[0] != "post-tool") {
+		return usageError("usage: pa hook session-start|prompt|post-tool")
 	}
 	if os.Getenv("PA_DISTILLER") == "1" {
 		a.logEvent("distiller_guard_hit", nil)
@@ -53,8 +54,12 @@ func (a *app) hook(args []string) error {
 	var in hookInput
 	result := "error"
 	defer func() {
-		a.logEvent("hook", map[string]any{"event": args[0], "sid": in.SessionID, "agent_id": in.AgentID,
-			"ms": time.Since(start).Milliseconds(), "bytes": len(data), "result": result})
+		fields := map[string]any{"event": args[0], "sid": in.SessionID, "agent_id": in.AgentID,
+			"ms": time.Since(start).Milliseconds(), "bytes": len(data), "result": result}
+		if args[0] == "session-start" {
+			fields["source"] = in.Source
+		}
+		a.logEvent("hook", fields)
 	}()
 	if err := json.Unmarshal(data, &in); err != nil {
 		return fmt.Errorf("hook stdin: %w", err)
@@ -71,6 +76,14 @@ func (a *app) hook(args []string) error {
 		in.Transcript = "" // missing (4.3)
 	}
 	result, err = a.record(args[0], in)
+	if err == nil && args[0] == "session-start" {
+		result, err = a.sessionStart(in)
+	}
+	if err == nil && args[0] == "prompt" {
+		result, err = a.prompt(in, result)
+	}
+	// Also after an error: the recorded rows of the run must not be lost.
+	err = errors.Join(err, a.flush(in.SessionID))
 	if err != nil {
 		result = "error"
 	}
@@ -80,14 +93,18 @@ func (a *app) hook(args []string) error {
 // record writes the session and owner-input rows of a main-chat event.
 func (a *app) record(event string, in hookInput) (result string, err error) {
 	// Spooled rows go in first (2.1). A busy store sends this run to the spool.
-	busy := false
-	if err := store.ReplaySpool(a.home, hookSpoolLimit, hookWait, a.logEvent); store.Busy(err) {
+	wait, busy := hookWait, false
+	if event == "session-start" {
+		wait = startWait
+	}
+	a.lockWait = wait
+	if err := store.ReplaySpool(a.home, hookSpoolLimit, wait, a.logEvent); store.Busy(err) {
 		busy = true
 	} else if err != nil {
 		a.logEvent("error", map[string]any{"message": "spool: " + err.Error()})
 	}
 
-	chain, value, seen, known, err := a.session(in.SessionID)
+	chain, value, seen, known, err := a.session(in.SessionID, wait)
 	if err != nil {
 		return "", err
 	}
@@ -119,7 +136,7 @@ func (a *app) record(event string, in hookInput) (result string, err error) {
 			if r, ok := owner.Typed(in.SessionID, chain, in.PromptID, in.Prompt, a.now); ok {
 				records = append(records, r)
 			}
-		case in.ToolName == "AskUserQuestion":
+		case event == "post-tool" && in.ToolName == "AskUserQuestion":
 			var asked owner.Asked
 			if err := json.Unmarshal(in.ToolResponse, &asked); err != nil {
 				return "", fmt.Errorf("hook tool_response: %w", err)
@@ -146,7 +163,7 @@ func (a *app) record(event string, in hookInput) (result string, err error) {
 				return err
 			}
 		}
-		db, err := store.OpenWriteWait(store.Path(a.home, "common"), hookWait)
+		db, err := store.OpenWriteWait(store.Path(a.home, "common"), wait)
 		if err != nil {
 			return "", err
 		}
@@ -166,22 +183,33 @@ func (a *app) record(event string, in hookInput) (result string, err error) {
 			return "", err
 		}
 	}
+	a.queued = records
+	return "spooled", nil
+}
+
+// flush writes the queued records of the run to one spool file (2.1).
+func (a *app) flush(sid string) error {
+	records := a.queued
+	a.queued = nil
+	if len(records) == 0 {
+		return nil
+	}
 	if err := store.WriteSpool(a.home, records, a.now); err != nil {
-		return "", err
+		return err
 	}
 	counts := map[string]int{}
 	for _, r := range records {
 		counts[r.Type]++
 	}
 	for typ, n := range counts {
-		a.logEvent("spool_write", map[string]any{"sid": in.SessionID, "type": typ, "count": n})
+		a.logEvent("spool_write", map[string]any{"sid": sid, "type": typ, "count": n})
 	}
-	return "spooled", nil
+	return nil
 }
 
 // session reads the row of sid. A session without one starts its own chain (R3).
-func (a *app) session(sid string) (chain string, interactive sql.NullInt64, lastHook sql.NullString, known bool, err error) {
-	db, err := store.OpenReadWait(store.Path(a.home, "common"), hookWait)
+func (a *app) session(sid string, wait time.Duration) (chain string, interactive sql.NullInt64, lastHook sql.NullString, known bool, err error) {
+	db, err := store.OpenReadWait(store.Path(a.home, "common"), wait)
 	if err != nil {
 		return "", interactive, lastHook, false, err
 	}

@@ -27,6 +27,9 @@ func (a *app) nightly(args []string) error {
 	if err := store.RecoverClaims(a.home, a.files, a.now, a.logEvent); err != nil {
 		return err
 	}
+	if err := store.SweepClaimLocks(a.home); err != nil {
+		return err
+	}
 	if err := store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent); err != nil {
 		return err
 	}

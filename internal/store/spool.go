@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,12 +26,21 @@ type Record struct {
 	Payload map[string]any `json:"payload"`
 }
 
-// spooled is, per record type, the table and the columns a payload may set (R6).
-var spooled = map[string]struct {
+// target is where the payload of a record goes.
+type target struct {
 	table    string
 	columns  []string
 	conflict string // what an existing natural key does
-}{
+}
+
+// deliveries takes the rows under the key deliveries of a receipt payload.
+var deliveries = target{"deliveries", []string{"chain", "cycle", "item", "content_hash", "form", "hook", "receipt", "ts"},
+	"(chain, cycle, item, content_hash) DO NOTHING"}
+
+// spooled is, per record type, the table and the columns a payload may set (R6).
+var spooled = map[string]target{
+	"receipt": {"receipts", []string{"id", "ts", "hook", "source", "sid", "chain", "cycle", "project_id", "bytes", "step",
+		"items", "scope", "md", "sha256", "marker"}, "(id) DO NOTHING"},
 	// A known session keeps its row; its spooled heartbeat still counts (1.2
 	// rule 5), and interactive only moves away from NULL (4.3).
 	"session": {"sessions", []string{"sid", "chain", "pred_sid", "transcript", "cwd", "started_at", "ended_at",
@@ -96,15 +106,45 @@ func ReplaySpool(home string, limit int, wait time.Duration, logEvent func(strin
 
 // replayFile writes all records of one file in one transaction.
 func replayFile(db *sql.DB, path string, logEvent func(string, map[string]any)) ([]Record, error) {
+	records, err := readSpool(path)
+	if err != nil {
+		return nil, err
+	}
+	return records, Apply(db, records, nil, logEvent)
+}
+
+func readSpool(path string) (records []Record, err error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	var records []Record
-	if err := json.Unmarshal(data, &records); err != nil {
+	return records, json.Unmarshal(data, &records)
+}
+
+// SpooledReceipts gives the payloads of the receipts of chain that wait in the
+// spool. A file that cannot be read is left to the replay, which logs it.
+func SpooledReceipts(home, chain string) ([]map[string]any, error) {
+	dir := filepath.Join(home, "spool")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
 		return nil, err
 	}
-	return records, Apply(db, records, nil, logEvent)
+	var out []map[string]any
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		records, err := readSpool(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		for _, r := range records {
+			if r.Type == "receipt" && r.Payload["chain"] == chain {
+				out = append(out, r.Payload)
+			}
+		}
+	}
+	return out, nil
 }
 
 // Apply writes records into the common file in one transaction; more, when
@@ -215,29 +255,58 @@ func WriteSpool(home string, records []Record, now time.Time) error {
 }
 
 func replay(tx *sql.Tx, r Record) error {
-	target, ok := spooled[r.Type]
+	to, ok := spooled[r.Type]
 	if !ok {
 		return fmt.Errorf("unknown record type %q", r.Type)
 	}
-	// Only the listed names reach the SQL text; the values are parameters.
-	var columns []string
-	var values []any
-	for k, v := range r.Payload {
-		if !slices.Contains(target.columns, k) {
-			return fmt.Errorf("unknown %s column %q", r.Type, k)
-		}
-		columns, values = append(columns, k), append(values, v)
-	}
-	if len(columns) == 0 {
-		return fmt.Errorf("empty %s payload", r.Type)
+	if r.Type == "receipt" {
+		return PutReceipt(tx, r.Payload)
 	}
 	if r.Type == "owner_input" && r.Payload["kind"] == "typed" {
 		if seen, err := typedSeen(tx, r.Payload); err != nil || seen {
 			return err
 		}
 	}
-	_, err := tx.Exec(fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) ON CONFLICT %s", target.table,
-		strings.Join(columns, ", "), strings.TrimSuffix(strings.Repeat("?, ", len(columns)), ", "), target.conflict),
+	return insert(tx, to, r.Payload)
+}
+
+// PutReceipt writes a receipt with its delivery rows and moves the cycle of its
+// chain up to the cycle of the receipt (2.1). A row that exists stays.
+func PutReceipt(tx *sql.Tx, payload map[string]any) error {
+	row := maps.Clone(payload)
+	rows, _ := row["deliveries"].([]any)
+	delete(row, "deliveries")
+	if err := insert(tx, spooled["receipt"], row); err != nil {
+		return err
+	}
+	for _, d := range rows {
+		delivery, ok := d.(map[string]any)
+		if !ok {
+			return errors.New("a delivery of a receipt is not an object")
+		}
+		if err := insert(tx, deliveries, delivery); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec("UPDATE chains SET cycle = max(cycle, ?) WHERE chain = ?", row["cycle"], row["chain"])
+	return err
+}
+
+func insert(tx *sql.Tx, to target, payload map[string]any) error {
+	// Only the listed names reach the SQL text; the values are parameters.
+	var columns []string
+	var values []any
+	for k, v := range payload {
+		if !slices.Contains(to.columns, k) {
+			return fmt.Errorf("unknown %s column %q", to.table, k)
+		}
+		columns, values = append(columns, k), append(values, v)
+	}
+	if len(columns) == 0 {
+		return fmt.Errorf("empty %s payload", to.table)
+	}
+	_, err := tx.Exec(fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) ON CONFLICT %s", to.table,
+		strings.Join(columns, ", "), strings.TrimSuffix(strings.Repeat("?, ", len(columns)), ", "), to.conflict),
 		values...)
 	return err
 }
