@@ -44,13 +44,15 @@ type hookInput struct {
 	ToolName     string          `json:"tool_name"`
 	ToolUseID    string          `json:"tool_use_id"`
 	ToolResponse json.RawMessage `json:"tool_response"`
+	ToolInput    json.RawMessage `json:"tool_input"`
+	Error        string          `json:"error"`  // of post-tool-failure
 	Source       string          `json:"source"` // of session-start
 }
 
-// hook runs `pa hook session-start`, `prompt`, `post-tool`, `pre-compact` or
-// `session-end`. Only the first two print.
+// hook runs `pa hook session-start`, `prompt`, `post-tool`, `post-tool-failure`,
+// `pre-compact` or `session-end`. Only the first two print.
 func (a *app) hook(args []string) error {
-	events := []string{"session-start", "prompt", "post-tool", "pre-compact", "session-end"}
+	events := []string{"session-start", "prompt", "post-tool", "post-tool-failure", "pre-compact", "session-end"}
 	if len(args) != 1 || !slices.Contains(events, args[0]) {
 		return usageError("usage: pa hook " + strings.Join(events, "|"))
 	}
@@ -82,6 +84,12 @@ func (a *app) hook(args []string) error {
 	}
 	if in.AgentID != "" {
 		result = "subagent"
+		a.lockWait = hookWait
+		// The spool file is written also after an error: it may hold the key moment.
+		if err := errors.Join(a.subagent(args[0], in), a.flush(in.SessionID)); err != nil {
+			result = "error"
+			return err
+		}
 		return nil
 	}
 	if in.Transcript == "" || !filepath.IsAbs(in.Cwd) {
@@ -127,6 +135,13 @@ func (a *app) record(event string, in hookInput) (string, error) {
 	if err := a.build(r); err != nil {
 		return "", err
 	}
+	var seen bool
+	if r.block != nil {
+		var err error
+		if r.project, seen, err = a.readBlock(r.block, r.wait); err != nil {
+			return "", err
+		}
+	}
 	result := "empty"
 	if !r.on {
 		result = "not_interactive"
@@ -147,10 +162,19 @@ func (a *app) record(event string, in hookInput) (string, error) {
 			return "", err
 		}
 		if !spooled {
+			if r.block != nil && !seen {
+				a.logBlock(r.block, r.project)
+			}
 			return result, nil
 		}
 	}
 	a.queued = r.records
+	if r.block != nil {
+		a.queued = spoolBlock(a.queued, r.block, r.project)
+		if !seen {
+			a.logBlock(r.block, r.project)
+		}
+	}
 	return "spooled", nil
 }
 

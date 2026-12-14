@@ -28,7 +28,9 @@ type hookRun struct {
 	why         string
 	on          bool
 	records     []store.Record
-	start       *startPlan // nil unless a session-start decides a chain
+	start       *startPlan    // nil unless a session-start decides a chain
+	block       *store.Record // the guard block of a post-tool-failure
+	project     sql.NullInt64 // the primary project for it
 }
 
 // replaySpool puts spooled rows in. It reports a busy store.
@@ -62,9 +64,12 @@ func (a *app) load(r *hookRun) (err error) {
 	return nil
 }
 
-// heartbeatTime is last_hook_at: a fresh one stays for post-tool.
+// afterTool is true for the two events that run after a tool call.
+func (r *hookRun) afterTool() bool { return r.event == "post-tool" || r.event == "post-tool-failure" }
+
+// heartbeatTime is last_hook_at: a fresh one stays after a tool call.
 func (a *app) heartbeatTime(r *hookRun) string {
-	if r.event == "post-tool" && r.seen.String != "" {
+	if r.afterTool() && r.seen.String != "" {
 		if t, err := time.Parse(time.RFC3339Nano, r.seen.String); err == nil && a.now.Sub(t) <= heartbeat {
 			return r.seen.String
 		}
@@ -83,6 +88,12 @@ func (a *app) build(r *hookRun) error {
 		session["ended_at"] = r.now
 	}
 	r.records = []store.Record{{Type: "session", Payload: session}}
+	// Key moments and guard blocks do not depend on interactive (7.1, 8.1).
+	moment, block := classify(r.event, r.in, a.now.Format(logx.TimeFormat))
+	r.block = block
+	if moment != nil {
+		r.records = append(r.records, *moment)
+	}
 	more, err := a.eventRecords(r)
 	r.records = append(r.records, more...)
 	return err
@@ -122,19 +133,27 @@ func (a *app) compactRecords(r *hookRun) []store.Record {
 
 // unchanged is true for a known session with a fresh heartbeat: nothing changes.
 func (r *hookRun) unchanged() bool {
-	if !r.known || r.start != nil || len(r.records) != 1 || r.event == "session-end" || r.now != r.seen.String {
+	if !r.known || r.start != nil || r.block != nil || len(r.records) != 1 || r.event == "session-end" || r.now != r.seen.String {
 		return false
 	}
-	return r.value.Valid || r.interactive == nil && r.event == "post-tool"
+	return r.value.Valid || r.interactive == nil && r.afterTool()
 }
 
 // writeRun writes the records to the store. It reports a busy store, so the caller spools.
 func (a *app) writeRun(r *hookRun) (spooled bool, err error) {
 	skipped := false
+	var project sql.NullInt64
 	more := func(tx *sql.Tx) (err error) {
 		// A session that is already 0 was logged when it was decided.
 		if r.why != "" && (r.event == "prompt" || r.interactive != nil) {
 			skipped, err = owner.FirstSkip(tx, r.in.SessionID)
+		}
+		// Here, so that an unknown session has its chain and project already.
+		if err == nil && r.block != nil {
+			if project, _, err = blockState(tx, r.block); err == nil && project.Valid {
+				r.block.Payload["project_id"] = project.Int64
+				err = store.PutGuardBlock(tx, r.block.Payload)
+			}
 		}
 		return err
 	}
@@ -149,6 +168,7 @@ func (a *app) writeRun(r *hookRun) (spooled bool, err error) {
 		err = store.Apply(db, r.records, more, a.logEvent)
 	}
 	if err == nil {
+		r.project = project
 		a.logWritten(r, skipped)
 		return false, nil
 	}

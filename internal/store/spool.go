@@ -358,7 +358,32 @@ func replay(tx *sql.Tx, r Record) error {
 		}
 		return nil
 	}
+	if r.Type == "guard_block" {
+		return PutGuardBlock(tx, r.Payload)
+	}
 	return insert(tx, to, r.Payload)
+}
+
+// PutGuardBlock writes a guard block row. A new one queues the guard_line job of
+// its project unless one waits (7.7, 8.1).
+func PutGuardBlock(tx *sql.Tx, payload map[string]any) error {
+	var known bool
+	if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM guard_blocks WHERE tool_use_id = ?)",
+		payload["tool_use_id"]).Scan(&known); err != nil || known {
+		return err
+	}
+	if err := insert(tx, spooled["guard_block"], payload); err != nil {
+		return err
+	}
+	at, err := time.Parse(logx.TimeFormat, fmt.Sprint(payload["ts"]))
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO jobs (id, type, project_id, trigger, status, created_at)
+		SELECT ?1, 'guard_line', ?2, '["guard_block"]', 'queued', ?3 WHERE NOT EXISTS
+		(SELECT 1 FROM jobs WHERE type = 'guard_line' AND project_id = ?2 AND status = 'queued')`,
+		NewULID(at), payload["project_id"], payload["ts"])
+	return err
 }
 
 // PutReceipt writes a receipt with its delivery rows and moves the cycle of its
