@@ -39,7 +39,7 @@ func Detect(cwd string) (root string, ok bool) {
 func git(dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "rev-parse"}, args...)...).Output()
+	out, err := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-C", dir, "rev-parse"}, args...)...).Output()
 	return strings.TrimSuffix(string(out), "\n"), err
 }
 

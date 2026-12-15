@@ -42,19 +42,24 @@ type app struct {
 	logEvent func(string, map[string]any)
 
 	// Of a hook run.
+	storeErr error          // pre-tool only: the store check failed
 	lockWait time.Duration  // busy_timeout of the event (1.2)
 	queued   []store.Record // for the one spool file of the run (2.1)
 }
 
-// maskFields masks the log fields that can hold a secret in a file or folder name.
+// maskFields masks the log fields that can hold a secret in a file or folder
+// name, and cuts them to 20 lines.
 func maskFields(ev string, fields map[string]any) {
+	cut := func(s string) string {
+		lines := strings.Split(owner.Mask(s), "\n")
+		return strings.Join(lines[:min(len(lines), 20)], "\n")
+	}
 	if ev == "error" {
 		msg, _ := fields["message"].(string)
-		lines := strings.Split(owner.Mask(msg), "\n")
-		fields["message"] = strings.Join(lines[:min(len(lines), 20)], "\n")
+		fields["message"] = cut(msg)
 	}
 	if file, ok := fields["file"].(string); ok {
-		fields["file"] = owner.Mask(file)
+		fields["file"] = cut(file)
 	}
 }
 
@@ -107,19 +112,14 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 	if err := config.Ensure(home); err != nil {
 		return fail(err)
 	}
-	// Every file is checked before any file is written.
-	if _, err := store.Files(home, logEvent); err != nil {
-		return fail(err)
-	}
-	if err := store.EnsureCommon(home, now); err != nil {
-		return fail(err)
-	}
-	files, err := store.Files(home, logEvent)
-	if err != nil {
+	files, err := openStores(home, now, logEvent)
+	// The guard of pre-tool reads no store file, so a bad one must not stop it.
+	preTool := isHook && len(args) == 2 && args[1] == "pre-tool"
+	if err != nil && !preTool {
 		return fail(err)
 	}
 
-	a := &app{home: home, now: now, files: files, stdout: stdout, logEvent: logEvent}
+	a := &app{home: home, now: now, files: files, stdout: stdout, logEvent: logEvent, storeErr: err}
 	commands := map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly, "hook": a.hook, "save": a.save, "ask": a.ask,
 		"answer": a.answer, "migrate": a.migrate, "changes": a.changes}
 	if len(args) == 0 || commands[args[0]] == nil {
@@ -131,6 +131,18 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 		return fail(err)
 	}
 	return exitOK
+}
+
+// openStores creates the common file if it is missing and returns the store files.
+func openStores(home string, now time.Time, logEvent func(string, map[string]any)) ([]string, error) {
+	// Every file is checked before any file is written.
+	if _, err := store.Files(home, logEvent); err != nil {
+		return nil, err
+	}
+	if err := store.EnsureCommon(home, now); err != nil {
+		return nil, err
+	}
+	return store.Files(home, logEvent)
 }
 
 // parse reads flags before and after positional arguments.

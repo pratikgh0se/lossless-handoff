@@ -1,17 +1,20 @@
 package cli
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
-	"github.com/pratikgh0se/lossless-handoff/internal/logx"
-	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
@@ -20,6 +23,10 @@ const (
 	hookWait       = 40 * time.Millisecond // then the run goes to the spool
 	hookSpoolLimit = 5                     // 2.1
 	heartbeat      = time.Hour             // post-tool refreshes last_hook_at after this (1.2 rule 5)
+
+	// What pre-compact reads of a transcript (9.7 rule 2).
+	markBytes = 16 << 20
+	markLimit = 5000
 )
 
 // hookInput is the stdin of a hook event (J.2).
@@ -33,14 +40,17 @@ type hookInput struct {
 	ToolName     string          `json:"tool_name"`
 	ToolUseID    string          `json:"tool_use_id"`
 	ToolResponse json.RawMessage `json:"tool_response"`
+	ToolInput    json.RawMessage `json:"tool_input"`
+	Error        string          `json:"error"`  // of post-tool-failure
 	Source       string          `json:"source"` // of session-start
 }
 
-// hook runs `pa hook session-start`, `prompt` or `post-tool`. post-tool
-// prints nothing.
+// hook runs `pa hook session-start`, `prompt`, `post-tool`, `post-tool-failure`,
+// `pre-compact`, `session-end` or `pre-tool`. Only the first two and the last print.
 func (a *app) hook(args []string) error {
-	if len(args) != 1 || (args[0] != "session-start" && args[0] != "prompt" && args[0] != "post-tool") {
-		return usageError("usage: pa hook session-start|prompt|post-tool")
+	events := []string{"session-start", "prompt", "post-tool", "post-tool-failure", "pre-compact", "session-end", "pre-tool"}
+	if len(args) != 1 || !slices.Contains(events, args[0]) {
+		return usageError("usage: pa hook " + strings.Join(events, "|"))
 	}
 	if os.Getenv("PA_DISTILLER") == "1" {
 		a.logEvent("distiller_guard_hit", nil)
@@ -64,24 +74,32 @@ func (a *app) hook(args []string) error {
 	if err := json.Unmarshal(data, &in); err != nil {
 		return fmt.Errorf("hook stdin: %w", err)
 	}
+	// The order of these checks is fixed (N1).
+	if in.SessionID == "" {
+		return errors.New("hook stdin: session_id is missing")
+	}
+	if args[0] == "pre-tool" { // reads only, also of a subagent event (N16)
+		result, err = a.preTool(in)
+		return err
+	}
 	if in.AgentID != "" {
 		result = "subagent"
+		a.lockWait = hookWait
+		// The spool file is written also after an error: it may hold the key moment.
+		if err := errors.Join(a.subagent(args[0], in), a.flush(in.SessionID)); err != nil {
+			result = "error"
+			return err
+		}
 		return nil
 	}
-	if in.SessionID == "" || in.Transcript == "" || !filepath.IsAbs(in.Cwd) {
-		return errors.New("hook stdin: session_id, transcript_path or cwd is missing")
+	if in.Transcript == "" || !filepath.IsAbs(in.Cwd) {
+		return errors.New("hook stdin: transcript_path or cwd is missing")
 	}
 	if !paths.InClaudeProjects(in.Transcript) {
 		a.logEvent("transcript_outside", nil)
 		in.Transcript = "" // missing (4.3)
 	}
-	result, err = a.record(args[0], in)
-	if err == nil && args[0] == "session-start" {
-		result, err = a.sessionStart(in)
-	}
-	if err == nil && args[0] == "prompt" {
-		result, err = a.prompt(in, result)
-	}
+	result, err = a.handle(args[0], in)
 	// Also after an error: the recorded rows of the run must not be lost.
 	err = errors.Join(err, a.flush(in.SessionID))
 	if err != nil {
@@ -90,101 +108,143 @@ func (a *app) hook(args []string) error {
 	return err
 }
 
-// record writes the session and owner-input rows of a main-chat event.
-func (a *app) record(event string, in hookInput) (result string, err error) {
-	// Spooled rows go in first (2.1). A busy store sends this run to the spool.
-	wait, busy := hookWait, false
-	if event == "session-start" {
-		wait = startWait
+// handle records the event, then runs the part that is its own.
+func (a *app) handle(event string, in hookInput) (string, error) {
+	result, err := a.record(event, in)
+	if err == nil && event == "session-start" {
+		result, err = a.sessionStart(in)
 	}
-	a.lockWait = wait
-	if err := store.ReplaySpool(a.home, hookSpoolLimit, wait, a.logEvent); store.Busy(err) {
-		busy = true
-	} else if err != nil {
-		a.logEvent("error", map[string]any{"message": "spool: " + err.Error()})
+	if err == nil && event == "prompt" {
+		result, err = a.prompt(in, result)
 	}
+	return result, err
+}
 
-	chain, value, seen, known, err := a.session(in.SessionID, wait)
+// record writes the session and owner-input rows of a main-chat event.
+func (a *app) record(event string, in hookInput) (string, error) {
+	r := &hookRun{event: event, in: in, wait: hookWait}
+	if event == "session-start" || event == "pre-compact" || event == "session-end" {
+		r.wait = startWait
+	}
+	a.lockWait = r.wait
+	// Spooled rows go in first (2.1). A busy store sends this run to the spool.
+	busy := a.replaySpool(r.wait)
+	if err := a.load(r); err != nil {
+		return "", err
+	}
+	if err := a.build(r); err != nil {
+		return "", err
+	}
+	seen, err := a.readRunBlock(r)
 	if err != nil {
 		return "", err
 	}
-	now := a.now.Format(logx.TimeFormat)
-	if event == "post-tool" && seen.String != "" {
-		if t, err := time.Parse(time.RFC3339Nano, seen.String); err == nil && a.now.Sub(t) <= heartbeat {
-			now = seen.String
-		}
-	}
-	var interactive any
-	var why string
-	if value.Valid {
-		interactive = value.Int64
-	} else {
-		rules, err := owner.LoadRules(a.home)
-		if err != nil {
-			return "", err
-		}
-		interactive, why = rules.Hook(os.Getenv("CLAUDE_CODE_ENTRYPOINT"), in.Cwd, in.Transcript)
-	}
-	records := []store.Record{{Type: "session", Payload: map[string]any{
-		"sid": in.SessionID, "chain": chain, "transcript": in.Transcript, "cwd": in.Cwd,
-		"started_at": a.now.Format(logx.TimeFormat), "last_hook_at": now, "interactive": interactive,
-	}}}
-	on := interactive == 1 || interactive == int64(1)
-	if on {
-		switch {
-		case event == "prompt":
-			if r, ok := owner.Typed(in.SessionID, chain, in.PromptID, in.Prompt, a.now); ok {
-				records = append(records, r)
-			}
-		case event == "post-tool" && in.ToolName == "AskUserQuestion":
-			var asked owner.Asked
-			if err := json.Unmarshal(in.ToolResponse, &asked); err != nil {
-				return "", fmt.Errorf("hook tool_response: %w", err)
-			}
-			records = append(records, owner.Popup(in.SessionID, chain, in.ToolUseID, asked, a.now)...)
-		}
-	}
-	result = "empty"
-	if !on {
+	result := "empty"
+	if !r.on {
 		result = "not_interactive"
 	}
-	// Nothing changes for a known session with a fresh heartbeat.
-	if known && len(records) == 1 && now == seen.String && (value.Valid || interactive == nil && event == "post-tool") {
+	if !busy { // a busy store never joins and never clears (N8 case 4)
+		if r.start, err = a.planStart(r); err != nil {
+			return "", err
+		}
+	}
+	if r.unchanged() {
 		return result, nil
 	}
+	return a.keep(r, busy, seen, result)
+}
 
+// readRunBlock finds the project of the guard block of a run; seen is true when
+// its log line was written before.
+func (a *app) readRunBlock(r *hookRun) (seen bool, err error) {
+	if r.block == nil {
+		return false, nil
+	}
+	r.project, seen, err = a.readBlock(r.block, r.wait)
+	return seen, err
+}
+
+// keep writes the rows of a run, or spools them when the store is busy or turns
+// them down, and logs a guard block once.
+func (a *app) keep(r *hookRun, busy, seen bool, result string) (string, error) {
 	if !busy {
-		skipped := false
-		var more func(*sql.Tx) error
-		// A session that is already 0 was logged when it was decided.
-		if why != "" && (event == "prompt" || interactive != nil) {
-			more = func(tx *sql.Tx) (err error) {
-				skipped, err = owner.FirstSkip(tx, in.SessionID)
-				return err
-			}
-		}
-		db, err := store.OpenWriteWait(store.Path(a.home, "common"), wait)
+		spooled, err := a.writeRun(r)
 		if err != nil {
 			return "", err
 		}
-		defer db.Close()
-		switch err := store.Apply(db, records, more, a.logEvent); {
-		case err == nil:
-			if skipped {
-				a.logEvent("owner_input_skipped", map[string]any{"sid": in.SessionID, "chain": chain,
-					"entrypoint": os.Getenv("CLAUDE_CODE_ENTRYPOINT"), "why": why})
-			}
-			for _, r := range records[1:] {
-				a.logEvent("owner_input", map[string]any{"sid": in.SessionID, "chain": chain,
-					"source_id": r.Payload["source_id"], "kind": r.Payload["kind"]})
+		if !spooled {
+			if r.block != nil && !seen {
+				a.logBlock(r.block, r.project)
 			}
 			return result, nil
-		case !store.Busy(err):
-			return "", err
 		}
 	}
-	a.queued = records
+	a.queued = r.records
+	if r.block != nil {
+		a.queued = spoolBlock(a.queued, r.block, r.project)
+		if !seen {
+			a.logBlock(r.block, r.project)
+		}
+	}
 	return "spooled", nil
+}
+
+// compactUUIDs gives the last markLimit top-level uuid values of the last
+// markBytes of the transcript (N7). A nested "uuid" member (a model-written tool
+// input) gives none. A file that cannot be read gives none: the hook goes on.
+func (a *app) compactUUIDs(path string) (uuids []any) {
+	data, partial, err := tail(path, markBytes)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			a.logEvent("error", map[string]any{"message": "transcript: " + err.Error()})
+		}
+		return nil
+	}
+	if _, rest, ok := bytes.Cut(data, []byte("\n")); partial {
+		data = rest // the first line may be cut
+		if !ok {
+			return nil
+		}
+	}
+	// A ring keeps the last markLimit values, so memory stays bounded.
+	var ring [markLimit]string
+	n := 0
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		var head struct {
+			UUID string `json:"uuid"`
+		}
+		// Invalid UTF-8 would grow past 64 bytes in a spool file.
+		if !utf8.Valid(line) || json.Unmarshal(line, &head) != nil ||
+			len(head.UUID) < 1 || len(head.UUID) > 64 || strings.ContainsAny(head.UUID, "\"\\\n") {
+			continue
+		}
+		ring[n%markLimit] = head.UUID
+		n++
+	}
+	for i := max(0, n-markLimit); i < n; i++ {
+		uuids = append(uuids, ring[i%markLimit])
+	}
+	return uuids
+}
+
+// tail reads the last n bytes of a regular file, the whole of a smaller one;
+// partial is true when the bytes start after the file start.
+func tail(path string, n int64) (data []byte, partial bool, err error) {
+	// Checked before the open: a pipe would block it.
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("%s is not a regular file", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	data, err = io.ReadAll(io.NewSectionReader(f, max(0, info.Size()-n), n))
+	return data, info.Size() > n, err
 }
 
 // flush writes the queued records of the run to one spool file (2.1).
