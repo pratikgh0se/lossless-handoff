@@ -198,32 +198,26 @@ func (a *app) ask(args []string) error {
 	if len(rest) != 1 {
 		return usageError("usage: pa ask <question_id|tag>")
 	}
-	rows, err := a.queryAll(`SELECT q.status, q.text, q.options, c.old_id FROM questions q
-		LEFT JOIN conflicts c ON c.id = q.conflict_id WHERE q.id = ?1 OR q.tag = ?1`, rest[0])
+	q, err := a.firstQuestion(a.files, byIDOrTag, rest[0])
 	if err != nil {
 		return err
 	}
-	if len(rows) == 0 {
+	if q == nil {
 		return usageError("unknown_id: " + rest[0])
 	}
-	r := rows[0]
-	open, err := a.isOpen(r["status"], r["old_id"])
+	closed, err := a.closed(q)
 	if err != nil {
 		return err
 	}
-	if !open {
+	if closed {
 		if err := a.printJSON(map[string]string{"status": "refused", "reason": "question_closed"}); err != nil {
 			return err
 		}
 		return errRefused
 	}
-	var labels []string
-	if err := json.Unmarshal([]byte(fmt.Sprint(r["options"])), &labels); err != nil {
-		return err
+	input := askQuestion{Question: q.text, Header: "Plot Armor"}
+	for _, l := range q.options {
+		input.Options = append(input.Options, askOption{Label: l})
 	}
-	q := askQuestion{Question: fmt.Sprint(r["text"]), Header: "Plot Armor"}
-	for _, l := range labels {
-		q.Options = append(q.Options, askOption{Label: l})
-	}
-	return a.printJSON(map[string]any{"questions": []askQuestion{q}})
+	return a.printJSON(map[string]any{"questions": []askQuestion{input}})
 }
