@@ -107,28 +107,7 @@ func check(tx *sql.Tx, r Record) error {
 	}
 	switch r.Type {
 	case "session":
-		var known bool
-		if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM sessions WHERE sid = ?)", p["sid"]).Scan(&known); err != nil {
-			return err
-		}
-		// A spool record never puts a new session into another chain.
-		if !known && (p["chain"] != p["sid"] || p["pred_sid"] != nil) {
-			return badRecord
-		}
-		if sid, _ := p["sid"].(string); !known && clearForm(sid) {
-			// A clear chain <x>:<n> of another chat has that name.
-			var taken bool
-			if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM chains WHERE chain = ?)", p["sid"]).Scan(&taken); err != nil {
-				return err
-			}
-			if taken {
-				return badRecord
-			}
-		}
-		// The hook path writes only an absolute cwd; the upsert keeps it for a known sid.
-		if cwd, _ := p["cwd"].(string); cwd != "" && !filepath.IsAbs(cwd) {
-			return badRecord
-		}
+		return checkSession(tx, p)
 	case "owner_input":
 		return checkInput(tx, p)
 	case "receipt":
@@ -137,6 +116,34 @@ func check(tx *sql.Tx, r Record) error {
 		return checkBytes(p, map[string]int{"detail": 300})
 	case "guard_block":
 		return checkBytes(p, map[string]int{"guard": 24, "reason": 120, "shape": 120, "alternative": 120})
+	}
+	return nil
+}
+
+// checkSession holds a spooled session record against the sessions and chains
+// that exist (N5 rule 4).
+func checkSession(tx *sql.Tx, p map[string]any) error {
+	var known bool
+	if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM sessions WHERE sid = ?)", p["sid"]).Scan(&known); err != nil {
+		return err
+	}
+	// A spool record never puts a new session into another chain.
+	if !known && (p["chain"] != p["sid"] || p["pred_sid"] != nil) {
+		return badRecord
+	}
+	if sid, _ := p["sid"].(string); !known && clearForm(sid) {
+		// A clear chain <x>:<n> of another chat has that name.
+		var taken bool
+		if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM chains WHERE chain = ?)", p["sid"]).Scan(&taken); err != nil {
+			return err
+		}
+		if taken {
+			return badRecord
+		}
+	}
+	// The hook path writes only an absolute cwd; the upsert keeps it for a known sid.
+	if cwd, _ := p["cwd"].(string); cwd != "" && !filepath.IsAbs(cwd) {
+		return badRecord
 	}
 	return nil
 }
