@@ -236,8 +236,14 @@ func newSessionRoots(db *sql.DB, records []Record, o applyOpts) (map[string]stri
 		}
 		roots[sid] = ""
 		// A record that the replay will refuse does not get git run in its cwd.
-		if o.vet && !passes(db, o.check, r) {
-			continue
+		if o.vet {
+			ok, err := passes(db, o.check, r)
+			if err != nil {
+				return nil, err // a busy store: the run waits, it is not refused
+			}
+			if !ok {
+				continue
+			}
 		}
 		if root, ok := detect(cwd); ok {
 			roots[sid] = root
@@ -250,14 +256,20 @@ func newSessionRoots(db *sql.DB, records []Record, o applyOpts) (map[string]stri
 var detect = project.Detect
 
 // passes holds one record against the store in a transaction that is rolled
-// back, so it writes nothing.
-func passes(db *sql.DB, check func(*sql.Tx, Record) error, r Record) bool {
+// back, so it writes nothing. ok is false only for a refused record; a store
+// error (busy) comes back as err.
+func passes(db *sql.DB, check func(*sql.Tx, Record) error, r Record) (bool, error) {
 	tx, err := db.Begin()
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer tx.Rollback()
-	return check(tx, r) == nil
+	err = check(tx, r)
+	var why refused
+	if errors.As(err, &why) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // writeRecords checks and replays the records in tx. It gives the sessions
