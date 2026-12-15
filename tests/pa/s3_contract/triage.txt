@@ -1,0 +1,1 @@
+test_d2_d_each_start_block_has_its_receipt: CONTRACT - The name points to an S2 clause "D2-D" that this contract does not include and does not say which `source`, session or receipt fields it checks; although I15 requires that each printed or spooled start "has exactly 1 receipt", K9 changes `hook session-start` to follow N8 and N9 (for example, `clear`
