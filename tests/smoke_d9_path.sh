@@ -165,6 +165,13 @@ if make_check "$MARK3" "$W/check3.sh"; then
   run3 "$T3_D311" "$(inj "$T3_D311" "$MENTION")";  expect fail A31 "check F90.a, another entry names D49 and the temp path holds D311 and D49"
   run3 "$T3_D311" "$(printf '%s\n' "full ledger: $T3_D311/home/decisions.md" '- D1 [2026-11-20] [rule] Rule alpha stays | why: a' 'D49 no dash')"
   expect fail A32 "check F90.a, a D49 line is the last of 3 lines and the temp path holds D311 and D49"
+  # an id right after '.' or '/' in the temp path: a fix that only narrows the pattern fails these
+  T3_DOT='/tmp/tmp.D49xD311.q1W2e3'
+  T3_SLASH='/tmp/D311/tmp.D49'
+  run3 "$T3_DOT" "$(inj "$T3_DOT" '')";            expect pass A33 "check F90.a, D49 and D311 are only in the temp path, D49 right after a dot"
+  run3 "$T3_SLASH" "$(inj "$T3_SLASH" '')";        expect pass A34 "check F90.a, D311 and D49 are only in the temp path, each right after a slash or a dot"
+  run3 "$T3_DOT" "$(inj "$T3_DOT" "$E49")";        expect fail A35 "check F90.a, a D49 entry line is injected and D49 is right after a dot in the temp path"
+  run3 "$T3_SLASH" "$(inj "$T3_SLASH" "$E311")";   expect fail A36 "check F90.a, a D311 entry line is injected and D311 is right after a slash in the temp path"
 fi
 
 # --- B. all other lines of tests/smoke.sh are unchanged, the 3 check lines are at their place
