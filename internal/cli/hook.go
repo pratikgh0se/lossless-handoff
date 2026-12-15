@@ -50,9 +50,9 @@ type hookInput struct {
 }
 
 // hook runs `pa hook session-start`, `prompt`, `post-tool`, `post-tool-failure`,
-// `pre-compact` or `session-end`. Only the first two print.
+// `pre-compact`, `session-end` or `pre-tool`. Only the first two and the last print.
 func (a *app) hook(args []string) error {
-	events := []string{"session-start", "prompt", "post-tool", "post-tool-failure", "pre-compact", "session-end"}
+	events := []string{"session-start", "prompt", "post-tool", "post-tool-failure", "pre-compact", "session-end", "pre-tool"}
 	if len(args) != 1 || !slices.Contains(events, args[0]) {
 		return usageError("usage: pa hook " + strings.Join(events, "|"))
 	}
@@ -81,6 +81,10 @@ func (a *app) hook(args []string) error {
 	// The order of these checks is fixed (N1).
 	if in.SessionID == "" {
 		return errors.New("hook stdin: session_id is missing")
+	}
+	if args[0] == "pre-tool" { // reads only, also of a subagent event (N16)
+		result, err = a.preTool(in)
+		return err
 	}
 	if in.AgentID != "" {
 		result = "subagent"
