@@ -133,13 +133,14 @@ func writeCanonical(sb *strings.Builder, v any, indent string) {
 	}
 }
 
-// unifiedDiff is a unified diff with 3 context lines, or "" for equal texts.
-func unifiedDiff(oldText, newText, oldName, newName string) string {
-	if oldText == newText {
-		return ""
-	}
-	a, b := splitLines(oldText), splitLines(newText)
-	// lcs[i][j] = length of the common tail of a[i:] and b[j:]
+// diffOp is one line of a diff: ' ' kept, '+' added, '-' removed.
+type diffOp struct {
+	sign byte
+	text string
+}
+
+// lcsTable: lcs[i][j] = length of the common tail of a[i:] and b[j:]
+func lcsTable(a, b []string) [][]int {
 	lcs := make([][]int, len(a)+1)
 	for i := range lcs {
 		lcs[i] = make([]int, len(b)+1)
@@ -153,25 +154,81 @@ func unifiedDiff(oldText, newText, oldName, newName string) string {
 			}
 		}
 	}
-	type op struct {
-		sign byte
-		text string
-	}
-	var ops []op
+	return lcs
+}
+
+// diffOps walks the LCS table into one op per line.
+func diffOps(a, b []string) []diffOp {
+	lcs := lcsTable(a, b)
+	var ops []diffOp
 	for i, j := 0, 0; i < len(a) || j < len(b); {
 		switch {
 		case i < len(a) && j < len(b) && a[i] == b[j]:
-			ops = append(ops, op{' ', a[i]})
+			ops = append(ops, diffOp{' ', a[i]})
 			i, j = i+1, j+1
 		case j < len(b) && (i == len(a) || lcs[i][j+1] >= lcs[i+1][j]):
-			ops = append(ops, op{'+', b[j]})
+			ops = append(ops, diffOp{'+', b[j]})
 			j++
 		default:
-			ops = append(ops, op{'-', a[i]})
+			ops = append(ops, diffOp{'-', a[i]})
 			i++
 		}
 	}
+	return ops
+}
 
+// hunkEnd is the end of the hunk that starts at the change ops[k]: ctx lines
+// after the last change that is within 2*ctx lines of the next.
+func hunkEnd(ops []diffOp, k, ctx int) int {
+	end, quiet := k, 0
+	for end < len(ops) && quiet <= 2*ctx {
+		if ops[end].sign == ' ' {
+			quiet++
+		} else {
+			quiet = 0
+		}
+		end++
+	}
+	end -= quiet
+	return min(len(ops), end+ctx)
+}
+
+// opCounts is the number of old lines and of new lines in ops.
+func opCounts(ops []diffOp) (oldN, newN int) {
+	for _, o := range ops {
+		if o.sign != '+' {
+			oldN++
+		}
+		if o.sign != '-' {
+			newN++
+		}
+	}
+	return oldN, newN
+}
+
+func hunkRange(at, n int) string {
+	if n == 0 {
+		at--
+	}
+	return strconv.Itoa(at) + "," + strconv.Itoa(n)
+}
+
+// writeHunk prints ops[start:end]; oldAt and newAt are the line numbers of the first line.
+func writeHunk(sb *strings.Builder, ops []diffOp, oldAt, newAt int) {
+	var body strings.Builder
+	for _, o := range ops {
+		body.WriteString(string(o.sign) + o.text + "\n")
+	}
+	oldN, newN := opCounts(ops)
+	sb.WriteString("@@ -" + hunkRange(oldAt, oldN) + " +" + hunkRange(newAt, newN) + " @@\n" + body.String())
+}
+
+// unifiedDiff is a unified diff with 3 context lines, or "" for equal texts.
+func unifiedDiff(oldText, newText, oldName, newName string) string {
+	if oldText == newText {
+		return ""
+	}
+	ops := diffOps(splitLines(oldText), splitLines(newText))
 	const ctx = 3
 	var sb strings.Builder
 	sb.WriteString("--- " + oldName + "\n+++ " + newName + "\n")
@@ -181,47 +238,11 @@ func unifiedDiff(oldText, newText, oldName, newName string) string {
 			k, oldAt, newAt = k+1, oldAt+1, newAt+1
 			continue
 		}
-		// A hunk: from ctx lines before the change to ctx lines after the last
-		// change that is within 2*ctx lines of the next.
 		start := max(0, k-ctx)
-		lead := k - start
-		end, quiet := k, 0
-		for end < len(ops) && quiet <= 2*ctx {
-			if ops[end].sign == ' ' {
-				quiet++
-			} else {
-				quiet = 0
-			}
-			end++
-		}
-		end -= quiet
-		end = min(len(ops), end+ctx)
-		var body strings.Builder
-		oldN, newN := 0, 0
-		for _, o := range ops[start:end] {
-			body.WriteString(string(o.sign) + o.text + "\n")
-			if o.sign != '+' {
-				oldN++
-			}
-			if o.sign != '-' {
-				newN++
-			}
-		}
-		hunk := func(at, n int) string {
-			if n == 0 {
-				at--
-			}
-			return strconv.Itoa(at) + "," + strconv.Itoa(n)
-		}
-		sb.WriteString("@@ -" + hunk(oldAt-lead, oldN) + " +" + hunk(newAt-lead, newN) + " @@\n" + body.String())
-		for ; k < end; k++ {
-			if ops[k].sign != '+' {
-				oldAt++
-			}
-			if ops[k].sign != '-' {
-				newAt++
-			}
-		}
+		end := hunkEnd(ops, k, ctx)
+		writeHunk(&sb, ops[start:end], oldAt-(k-start), newAt-(k-start))
+		oldN, newN := opCounts(ops[k:end])
+		k, oldAt, newAt = end, oldAt+oldN, newAt+newN
 	}
 	return sb.String()
 }

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -166,48 +167,175 @@ func (a *app) restartList(reason string) []map[string]any {
 const installReason = "new hooks load at session start (UNVERIFIED C10); restart this chat to load the Plot Armor hooks; " +
 	"the pre-tool guard can then deny a tool call"
 
-// install is `pa install --capture [--dry-run]` (P19 to P24).
-func (a *app) install(args []string) error {
-	if ok, err := a.notBuilt(args, "--switch"); ok {
-		return err
-	}
+// parseInstallArgs reads the flags of `pa install` and returns --dry-run.
+func parseInstallArgs(args []string) (bool, error) {
 	flags := flag.NewFlagSet("install", flag.ContinueOnError)
 	capture := flags.Bool("capture", false, "")
 	dry := flags.Bool("dry-run", false, "")
 	rest, err := parse(flags, args)
 	if err != nil || len(rest) > 0 || !*capture {
-		return usageError("usage: pa install --capture [--dry-run]")
+		return false, usageError("usage: pa install --capture [--dry-run]")
 	}
+	return *dry, nil
+}
 
+// checkStage is the first P19 refusal: a run must be finished.
+func (a *app) checkStage() error {
 	if done, err := a.finishedRun(); err != nil {
 		return err
 	} else if !done {
 		return a.refuse("wrong_stage", nil)
 	}
+	return nil
+}
+
+// checkPaPath is the second P19 refusal: the path of this binary must be safe.
+func (a *app) checkPaPath() (string, error) {
 	pa, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if pa, err = filepath.Abs(pa); err != nil {
+		return "", err
+	}
+	if !safePathRE.MatchString(pa) || filepath.Base(pa) != "pa" {
+		return "", a.refuse("bad_path", nil)
+	}
+	return pa, nil
+}
+
+// checkCommandFile is the third P19 refusal: commands/pa.md must be absent or ours.
+func (a *app) checkCommandFile(commandFile, pa string) error {
+	if data, err := os.ReadFile(commandFile); err == nil && string(data) != commandText(pa) {
+		return a.refuse("command_exists", nil)
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// checkDoctor is the fourth P19 refusal: doctor must pass.
+func (a *app) checkDoctor() ([]check, map[string]any, error) {
+	checks, failed := a.runChecks()
+	preflight := map[string]any{"ok": len(failed) == 0, "checks": checks}
+	if len(failed) > 0 {
+		return nil, nil, a.refuse("doctor_failed", map[string]any{"doctor": preflight})
+	}
+	return checks, preflight, nil
+}
+
+// settingsPlan is the change to settings.json that install makes.
+type settingsPlan struct {
+	old      []byte
+	existed  bool
+	after    string
+	diff     string
+	added    []map[string]any
+	hooksKey bool
+	events   []string
+}
+
+// planSettings reads settings.json and adds the hooks in memory (P20).
+func planSettings(settings, pa string) (*settingsPlan, error) {
+	p := &settingsPlan{old: []byte("{}")}
+	if data, err := os.ReadFile(settings); err == nil {
+		p.old, p.existed = data, true
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	tree, err := parseOrdered(p.old)
+	if err != nil {
+		return nil, err
+	}
+	root, ok := tree.(*omap)
+	if !ok {
+		return nil, errors.New("settings.json: not an object")
+	}
+	before := canonical(root)
+	if p.added, p.hooksKey, p.events, err = addHooks(root, pa); err != nil {
+		return nil, err
+	}
+	p.after = canonical(root)
+	p.diff = unifiedDiff(before, p.after, "settings.json", "settings.json (after)")
+	return p, nil
+}
+
+// backupIfExisted backs up the old settings.json; the result is nil if there was none.
+func (a *app) backupIfExisted(p *settingsPlan) (any, error) {
+	if !p.existed {
+		return nil, nil
+	}
+	path, err := a.backupSettings(p.old)
+	if err != nil {
+		return nil, err
+	}
+	return path, nil
+}
+
+// writeSettings writes the new settings.json; a link stays and its target is written.
+func writeSettings(settings, after string) error {
+	perm := os.FileMode(0o600)
+	if info, err := os.Stat(settings); err == nil {
+		perm = info.Mode().Perm()
+	}
+	target := settings
+	if resolved, err := filepath.EvalSymlinks(settings); err == nil {
+		target = resolved
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		return err
+	}
+	return writeAtomic(target, []byte(after), perm)
+}
+
+// writeCommandFile writes commands/pa.md (P22).
+func writeCommandFile(commandFile, pa string) error {
+	if err := os.MkdirAll(filepath.Dir(commandFile), 0o755); err != nil {
+		return err
+	}
+	return writeAtomic(commandFile, []byte(commandText(pa)), 0o644)
+}
+
+// installRecord is the text of install.json (P24).
+func (a *app) installRecord(pa, settings, commandFile string, p *settingsPlan, backup any, launchdState any) ([]byte, error) {
+	var shaBefore any
+	if p.existed {
+		shaBefore = sha256Hex(p.old)
+	}
+	return json.MarshalIndent(map[string]any{"version": 1, "mode": "capture", "installed_at": a.now.Format(logx.TimeFormat),
+		"pa": pa, "settings": settings, "settings_existed": p.existed, "backup": backup,
+		"settings_sha256_before": shaBefore, "settings_sha256_after": sha256Hex([]byte(p.after)), "added": p.added,
+		"created": map[string]any{"hooks_key": p.hooksKey, "events": p.events}, "command_file": commandFile,
+		"command_sha256": sha256Hex([]byte(commandText(pa))), "launchd": launchdState}, "", "  ")
+}
+
+// install is `pa install --capture [--dry-run]` (P19 to P24).
+func (a *app) install(args []string) error {
+	if ok, err := a.notBuilt(args, "--switch"); ok {
+		return err
+	}
+	dry, err := parseInstallArgs(args)
 	if err != nil {
 		return err
 	}
-	if pa, err = filepath.Abs(pa); err != nil {
+	if err := a.checkStage(); err != nil {
 		return err
 	}
-	if !safePathRE.MatchString(pa) || filepath.Base(pa) != "pa" {
-		return a.refuse("bad_path", nil)
+	pa, err := a.checkPaPath()
+	if err != nil {
+		return err
 	}
 	claude, err := paths.ClaudeHome()
 	if err != nil {
 		return err
 	}
 	commandFile := filepath.Join(claude, "commands", "pa.md")
-	if data, err := os.ReadFile(commandFile); err == nil && string(data) != commandText(pa) {
-		return a.refuse("command_exists", nil)
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := a.checkCommandFile(commandFile, pa); err != nil {
 		return err
 	}
-	checks, failed := a.runChecks()
-	preflight := map[string]any{"ok": len(failed) == 0, "checks": checks}
-	if len(failed) > 0 {
-		return a.refuse("doctor_failed", map[string]any{"doctor": preflight})
+	checks, preflight, err := a.checkDoctor()
+	if err != nil {
+		return err
 	}
 
 	settings := filepath.Join(claude, "settings.json")
@@ -217,68 +345,45 @@ func (a *app) install(args []string) error {
 	}
 	launchd := map[string]any{"label": launchdLabel, "state": "skipped", "plist_text": plistText(pa),
 		"plist": filepath.Join(home, "Library", "LaunchAgents", launchdLabel+".plist")}
-	out := map[string]any{"status": "applied", "mode": "capture", "dry_run": *dry, "pa": pa, "settings": settings,
+	out := map[string]any{"status": "applied", "mode": "capture", "dry_run": dry, "pa": pa, "settings": settings,
 		"backup": nil, "added": []map[string]any{}, "diff": "", "command_file": commandFile, "launchd": launchd,
 		"restart_list": a.restartList(installReason), "doctor": preflight}
 	if hooks := checks[3]; hooks["state"] == "installed" { // nothing to add: write nothing
 		return a.finishInstall(out, 0)
 	}
 
-	old, existed := []byte("{}"), false
-	if data, err := os.ReadFile(settings); err == nil {
-		old, existed = data, true
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	tree, err := parseOrdered(old)
+	p, err := planSettings(settings, pa)
 	if err != nil {
 		return err
 	}
-	root, ok := tree.(*omap)
-	if !ok {
-		return errors.New("settings.json: not an object")
-	}
-	before := canonical(root)
-	added, hooksKey, events, err := addHooks(root, pa)
-	if err != nil {
-		return err
-	}
-	after := canonical(root)
-	out["added"], out["diff"] = added, unifiedDiff(before, after, "settings.json", "settings.json (after)")
+	out["added"], out["diff"] = p.added, p.diff
 	if os.Getenv("PA_NO_LAUNCHD") != "1" {
 		launchd["state"] = "planned"
 	}
-	if *dry {
+	if dry {
 		out["status"] = "dry_run"
-		return a.finishInstall(out, len(added))
+		return a.finishInstall(out, len(p.added))
 	}
+	return a.applyInstall(out, pa, settings, commandFile, p)
+}
 
-	var backup any
-	if existed {
-		path, err := a.backupSettings(old)
-		if err != nil {
-			return err
-		}
-		backup = path
-	}
-	perm := os.FileMode(0o600)
-	if info, err := os.Stat(settings); err == nil {
-		perm = info.Mode().Perm()
-	}
-	target := settings
-	if resolved, err := filepath.EvalSymlinks(settings); err == nil { // a link stays; its target is written
-		target = resolved
-	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+// applyInstall does the writes of a real install, in this order: backup,
+// settings.json, commands/pa.md, launchd, install.json.
+func (a *app) applyInstall(out map[string]any, pa, settings, commandFile string, p *settingsPlan) error {
+	backup, err := a.backupIfExisted(p)
+	if err != nil {
 		return err
 	}
-	if err := writeAtomic(target, []byte(after), perm); err != nil {
+	if err := writeSettings(settings, p.after); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(commandFile), 0o755); err != nil {
+	if err := writeCommandFile(commandFile, pa); err != nil {
 		return err
 	}
-	if err := writeAtomic(commandFile, []byte(commandText(pa)), 0o644); err != nil {
+	launchd := out["launchd"].(map[string]any)
+	// The record is written before launchctl runs, so that a failed or hung
+	// load leaves a record that uninstall can undo (the state stays planned).
+	if err := a.writeInstallRecord(pa, settings, commandFile, p, backup, launchd["state"]); err != nil {
 		return err
 	}
 	if os.Getenv("PA_NO_LAUNCHD") != "1" {
@@ -286,27 +391,14 @@ func (a *app) install(args []string) error {
 			return err
 		}
 		launchd["state"] = "loaded"
-	}
-
-	var shaBefore any
-	if existed {
-		shaBefore = sha256Hex(old)
-	}
-	record, err := json.MarshalIndent(map[string]any{"version": 1, "mode": "capture", "installed_at": a.now.Format(logx.TimeFormat),
-		"pa": pa, "settings": settings, "settings_existed": existed, "backup": backup,
-		"settings_sha256_before": shaBefore, "settings_sha256_after": sha256Hex([]byte(after)), "added": added,
-		"created": map[string]any{"hooks_key": hooksKey, "events": events}, "command_file": commandFile,
-		"command_sha256": sha256Hex([]byte(commandText(pa))), "launchd": launchd["state"]}, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := a.writeFile(filepath.Join(a.home, "install.json"), append(record, '\n')); err != nil {
-		return err
+		if err := a.writeInstallRecord(pa, settings, commandFile, p, backup, launchd["state"]); err != nil {
+			return err
+		}
 	}
 	out["backup"] = backup
-	checks, failed = a.runChecks()
+	checks, failed := a.runChecks()
 	out["doctor"] = map[string]any{"ok": len(failed) == 0, "checks": checks}
-	return a.finishInstall(out, len(added))
+	return a.finishInstall(out, len(p.added))
 }
 
 // finishInstall logs and prints the result of an install that did not refuse.
@@ -343,8 +435,21 @@ func loadLaunchd(plist, text string) error {
 	if err := writeAtomic(plist, []byte(text), 0o644); err != nil {
 		return err
 	}
-	if out, err := exec.Command("launchctl", "load", plist).CombinedOutput(); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "launchctl", "load", plist)
+	cmd.WaitDelay = 200 * time.Millisecond
+	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("launchctl load: %v: %s", err, out)
 	}
 	return nil
+}
+
+// writeInstallRecord writes PA_HOME/install.json with the given launchd state.
+func (a *app) writeInstallRecord(pa, settings, commandFile string, p *settingsPlan, backup, launchdState any) error {
+	record, err := a.installRecord(pa, settings, commandFile, p, backup, launchdState)
+	if err != nil {
+		return err
+	}
+	return a.writeFile(filepath.Join(a.home, "install.json"), append(record, '\n'))
 }
