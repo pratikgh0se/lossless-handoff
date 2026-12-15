@@ -362,9 +362,25 @@ func (a *app) migrate(args []string) error {
 		return err
 	}
 	p := plan{Version: 1, From: owner.Mask(*from), Ledgers: []*ledger{}, Active: []string{}}
+	if err := a.collectLedgers(&p, *from, entries); err != nil {
+		return err
+	}
+	slices.SortFunc(p.Ledgers, func(x, y *ledger) int { return cmp.Compare(x.Key, y.Key) })
+	if err := a.prefixes(p.Ledgers); err != nil {
+		return err
+	}
+	p.Rules = duplicateRules(p.Ledgers)
+	p.Fable.Calls = int(math.Ceil(float64(p.Fable.Entries) / passBatch))
+	p.Fable.Cost = callBound * float64(p.Fable.Calls)
+
+	return a.writePlan(&p)
+}
+
+// collectLedgers reads each ledger folder of from into p, in entry order.
+func (a *app) collectLedgers(p *plan, from string, entries []os.DirEntry) error {
 	for _, entry := range entries {
 		key := entry.Name()
-		path := filepath.Join(*from, key, "decisions.md")
+		path := filepath.Join(from, key, "decisions.md")
 		info, err := os.Stat(path)
 		if errors.Is(err, fs.ErrNotExist) || !entry.IsDir() {
 			continue
@@ -379,14 +395,7 @@ func (a *app) migrate(args []string) error {
 		if err != nil {
 			return err
 		}
-		skip := ""
-		switch {
-		case slices.ContainsFunc(skippedKeys, func(s string) bool { return strings.HasPrefix(key, s) }):
-			skip = "key_prefix"
-		// A scratch PA_HOME skips nothing (B.5).
-		case l.root != "" && !paths.Scratch(a.home) && paths.Scratch(l.root):
-			skip = "scratch_root"
-		}
+		skip := a.skipReason(key, l)
 		if l.Included = skip == ""; !l.Included {
 			l.Skip = &skip
 		} else {
@@ -394,14 +403,23 @@ func (a *app) migrate(args []string) error {
 		}
 		p.Ledgers = append(p.Ledgers, l)
 	}
-	slices.SortFunc(p.Ledgers, func(x, y *ledger) int { return cmp.Compare(x.Key, y.Key) })
-	if err := a.prefixes(p.Ledgers); err != nil {
-		return err
-	}
-	p.Rules = duplicateRules(p.Ledgers)
-	p.Fable.Calls = int(math.Ceil(float64(p.Fable.Entries) / passBatch))
-	p.Fable.Cost = callBound * float64(p.Fable.Calls)
+	return nil
+}
 
+// skipReason is why a ledger is left out of the plan, or "" when it is in.
+func (a *app) skipReason(key string, l *ledger) string {
+	switch {
+	case slices.ContainsFunc(skippedKeys, func(s string) bool { return strings.HasPrefix(key, s) }):
+		return "key_prefix"
+	// A scratch PA_HOME skips nothing (B.5).
+	case l.root != "" && !paths.Scratch(a.home) && paths.Scratch(l.root):
+		return "scratch_root"
+	}
+	return ""
+}
+
+// writePlan writes plan.json and plan.md and prints the plan sha.
+func (a *app) writePlan(p *plan) error {
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return err

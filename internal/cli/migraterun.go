@@ -50,29 +50,20 @@ func (a *app) migrateRun(sha, fromFlag string) error {
 		return err
 	}
 
-	// bad_from: the tar root must be neither HOME nor above or inside PA_HOME.
 	root := filepath.Dir(from)
-	home, err := filepath.EvalSymlinks(a.home)
+	bad, err := a.badFrom(root)
 	if err != nil {
 		return err
 	}
-	userHome, _ := os.UserHomeDir()
-	if userHome, err = filepath.EvalSymlinks(userHome); err != nil {
-		userHome = ""
-	}
-	if root == "/" || root == userHome || within(home, root) || within(root, home) {
+	if bad {
 		return a.refuse("bad_from", nil)
 	}
 
-	stale, err := a.planStale(data, sha, from)
+	p, ok, err := a.loadPlan(data, sha, from)
 	if err != nil {
 		return err
 	}
-	if stale != nil {
-		return a.refuse("plan_stale", nil)
-	}
-	var p plan
-	if err := json.Unmarshal(data, &p); err != nil {
+	if !ok {
 		return a.refuse("plan_stale", nil)
 	}
 	have, err := a.importedPrefixes(p.Ledgers)
@@ -97,6 +88,32 @@ func (a *app) migrateRun(sha, fromFlag string) error {
 	}
 	return a.printJSON(map[string]any{"status": "applied", "plan": sha,
 		"backup": map[string]any{"tar": tarPath, "settings": settings, "stores": storesDir}})
+}
+
+// badFrom reports bad_from: the tar root must be neither HOME nor above or
+// inside PA_HOME.
+func (a *app) badFrom(root string) (bool, error) {
+	home, err := filepath.EvalSymlinks(a.home)
+	if err != nil {
+		return false, err
+	}
+	userHome, _ := os.UserHomeDir()
+	if userHome, err = filepath.EvalSymlinks(userHome); err != nil {
+		userHome = ""
+	}
+	return root == "/" || root == userHome || within(home, root) || within(root, home), nil
+}
+
+// loadPlan decodes the plan; ok is false when it is stale (P7 check 3).
+func (a *app) loadPlan(data []byte, sha, from string) (p plan, ok bool, err error) {
+	stale, err := a.planStale(data, sha, from)
+	if err != nil || stale != nil {
+		return p, false, err
+	}
+	if err := json.Unmarshal(data, &p); err != nil {
+		return p, false, nil
+	}
+	return p, true, nil
 }
 
 // planStale is non-nil when the plan no longer holds (P7 check 3).
@@ -260,67 +277,75 @@ func writeTar(path, root string) error {
 	if err := f.Chmod(0o600); err != nil {
 		return err
 	}
-	tw := tar.NewWriter(f)
-	base := filepath.Base(root)
-	sizes := map[string]int64{} // regular members and their sizes, by file path
-	names := map[string]string{}
-	err = filepath.WalkDir(root, func(file string, d fs.DirEntry, err error) error {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil // gone while we walk
-		} else if err != nil {
-			return err
-		}
-		info, err := d.Info()
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		} else if err != nil {
-			return err
-		}
-		link := ""
-		if info.Mode()&fs.ModeSymlink != 0 {
-			if link, err = os.Readlink(file); err != nil {
-				return err
-			}
-		}
-		if !info.Mode().IsRegular() && !info.IsDir() && link == "" {
-			return nil
-		}
-		rel, _ := filepath.Rel(root, file)
-		hdr, err := tar.FileInfoHeader(info, link)
-		if err != nil {
-			return err
-		}
-		hdr.Name = filepath.ToSlash(filepath.Join(base, rel))
-		if info.IsDir() {
-			hdr.Name += "/"
-		}
-		var body []byte
-		if info.Mode().IsRegular() {
-			// Read once more when the size moved under us.
-			for try := 0; try < 2; try++ {
-				if body, err = os.ReadFile(file); errors.Is(err, fs.ErrNotExist) {
-					return nil
-				} else if err != nil {
-					return err
-				}
-				if cur, e := os.Lstat(file); e == nil && cur.Size() == int64(len(body)) {
-					break
-				}
-			}
-			hdr.Size = int64(len(body))
-			sizes[file], names[file] = hdr.Size, hdr.Name
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			return err
-		}
-		_, err = tw.Write(body)
-		return err
-	})
-	if err = errors.Join(err, tw.Close(), f.Sync()); err != nil {
+	ts := &tarState{tw: tar.NewWriter(f), root: root, base: filepath.Base(root),
+		sizes: map[string]int64{}, names: map[string]string{}}
+	err = filepath.WalkDir(root, ts.add)
+	if err = errors.Join(err, ts.tw.Close(), f.Sync()); err != nil {
 		return err
 	}
+	return ts.verify(path)
+}
 
-	// List the tar and compare it with the files that were read.
+// tarState is a tar being written. sizes holds the regular members and their
+// sizes, by file path; names holds their member names.
+type tarState struct {
+	tw         *tar.Writer
+	root, base string
+	sizes      map[string]int64
+	names      map[string]string
+}
+
+// add is the WalkDir callback: it writes one member.
+func (ts *tarState) add(file string, d fs.DirEntry, err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // gone while we walk
+	} else if err != nil {
+		return err
+	}
+	info, err := d.Info()
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	hdr, err := ts.header(file, info)
+	if hdr == nil || err != nil {
+		return err
+	}
+	var body []byte
+	if info.Mode().IsRegular() {
+		var gone bool
+		if body, gone, err = readSteady(file); gone || err != nil {
+			return err
+		}
+		hdr.Size = int64(len(body))
+		ts.sizes[file], ts.names[file] = hdr.Size, hdr.Name
+	}
+	if err := ts.tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	_, err = ts.tw.Write(body)
+	return err
+}
+
+// readSteady reads a file once more when its size moved under us. gone is true
+// when the file vanished.
+func readSteady(file string) (body []byte, gone bool, err error) {
+	for try := 0; try < 2; try++ {
+		if body, err = os.ReadFile(file); errors.Is(err, fs.ErrNotExist) {
+			return nil, true, nil
+		} else if err != nil {
+			return nil, false, err
+		}
+		if cur, e := os.Lstat(file); e == nil && cur.Size() == int64(len(body)) {
+			break
+		}
+	}
+	return body, false, nil
+}
+
+// verify lists the tar and compares it with the files that were read.
+func (ts *tarState) verify(path string) error {
 	r, err := os.Open(path)
 	if err != nil {
 		return err
@@ -338,14 +363,39 @@ func writeTar(path, root string) error {
 			listed[hdr.Name] = hdr.Size
 		}
 	}
-	if len(listed) != len(sizes) {
+	if len(listed) != len(ts.sizes) {
 		return errUnstable{}
 	}
-	for file, size := range sizes {
+	for file, size := range ts.sizes {
 		now, err := os.Lstat(file)
-		if listed[names[file]] != size || err != nil || now.Size() != size {
+		if listed[ts.names[file]] != size || err != nil || now.Size() != size {
 			return errUnstable{}
 		}
 	}
 	return nil
+}
+
+// header is the tar header of one entry; it is nil for an entry that is not
+// stored (neither file, folder nor link).
+func (ts *tarState) header(file string, info fs.FileInfo) (*tar.Header, error) {
+	link := ""
+	if info.Mode()&fs.ModeSymlink != 0 {
+		var err error
+		if link, err = os.Readlink(file); err != nil {
+			return nil, err
+		}
+	}
+	if !info.Mode().IsRegular() && !info.IsDir() && link == "" {
+		return nil, nil
+	}
+	rel, _ := filepath.Rel(ts.root, file)
+	hdr, err := tar.FileInfoHeader(info, link)
+	if err != nil {
+		return nil, err
+	}
+	hdr.Name = filepath.ToSlash(filepath.Join(ts.base, rel))
+	if info.IsDir() {
+		hdr.Name += "/"
+	}
+	return hdr, nil
 }
