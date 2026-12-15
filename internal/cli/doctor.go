@@ -116,7 +116,9 @@ func (a *app) checkClaude() check {
 	fail := func(detail string) check { return newCheck("claude", "fail", detail, "version", nil) }
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "--version").Output()
+	cmd := exec.CommandContext(ctx, bin, "--version")
+	cmd.WaitDelay = 200 * time.Millisecond // a child that keeps stdout open must not hold the doctor past the limit
+	out, err := cmd.Output()
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
 		return fail("not_found")
 	}
@@ -167,61 +169,77 @@ func hasKeys(m map[string]any, keys ...string) bool {
 	return true
 }
 
-// checkHooks is the `hooks` check (P17).
-func (a *app) checkHooks() check {
-	mismatch := func(detail string) check { return newCheck("hooks", "fail", detail, "state", "mismatch") }
+type hookHandler struct{ event, matcher, word, path string }
+
+// readHookSettings reads settings.json. ok is false if it is unreadable;
+// missing is true if the file does not exist.
+func readHookSettings() (root map[string]any, missing, ok bool) {
 	claude, err := paths.ClaudeHome()
 	if err != nil {
-		return mismatch("settings_unreadable")
+		return nil, false, false
 	}
 	data, err := os.ReadFile(filepath.Join(claude, "settings.json"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return newCheck("hooks", "ok", "", "state", "not_installed")
+		return nil, true, true
 	}
-	var root map[string]any
 	if err != nil || json.Unmarshal(data, &root) != nil || root == nil {
-		return mismatch("settings_unreadable")
+		return nil, false, false
 	}
+	return root, false, true
+}
 
-	type found struct{ event, matcher, word, path string }
-	var handlers []found
-	valid := true
+// paGroupValid is true for a pa group: its own group, one handler, the keys of P17.
+func paGroupValid(group map[string]any, list []any, handler map[string]any) bool {
+	matcher, hasMatcher := group["matcher"].(string)
+	keys := []string{"hooks"}
+	if _, ok := group["matcher"]; ok {
+		keys = append(keys, "matcher")
+	}
+	if !hasMatcher && slices.Contains(keys, "matcher") || hasMatcher && matcher == "" || !hasKeys(group, keys...) {
+		return false
+	}
+	return len(list) == 1 && hasKeys(handler, "type", "command", "timeout") &&
+		handler["type"] == "command" && handler["timeout"] == float64(10)
+}
+
+// groupHandlers returns the pa handlers of one hook group.
+func groupHandlers(event string, group map[string]any) (handlers []hookHandler, valid bool) {
+	valid = true
+	list, _ := group["hooks"].([]any)
+	for _, h := range list {
+		handler, _ := h.(map[string]any)
+		cmd, _ := handler["command"].(string)
+		m := paHandlerRE.FindStringSubmatch(cmd)
+		if m == nil {
+			continue
+		}
+		matcher, _ := group["matcher"].(string)
+		if !paGroupValid(group, list, handler) {
+			valid = false
+		}
+		handlers = append(handlers, hookHandler{event: event, matcher: matcher, word: m[2], path: m[1]})
+	}
+	return handlers, valid
+}
+
+// paHandlers returns the pa handlers of all events, and whether all are valid.
+func paHandlers(root map[string]any) (handlers []hookHandler, valid bool) {
+	valid = true
 	hooks, _ := root["hooks"].(map[string]any)
 	for event, v := range hooks {
 		groups, _ := v.([]any)
 		for _, g := range groups {
 			group, _ := g.(map[string]any)
-			list, _ := group["hooks"].([]any)
-			for _, h := range list {
-				handler, _ := h.(map[string]any)
-				cmd, _ := handler["command"].(string)
-				m := paHandlerRE.FindStringSubmatch(cmd)
-				if m == nil {
-					continue
-				}
-				f := found{event: event, word: m[2], path: m[1]}
-				// A pa group: its own group, one handler, the keys of P17.
-				matcher, hasMatcher := group["matcher"].(string)
-				keys := []string{"hooks"}
-				if _, ok := group["matcher"]; ok {
-					keys = append(keys, "matcher")
-				}
-				if !hasMatcher && slices.Contains(keys, "matcher") || hasMatcher && matcher == "" || !hasKeys(group, keys...) ||
-					len(list) != 1 || !hasKeys(handler, "type", "command", "timeout") ||
-					handler["type"] != "command" || handler["timeout"] != float64(10) {
-					valid = false
-				}
-				f.matcher = matcher
-				handlers = append(handlers, f)
-			}
+			hs, ok := groupHandlers(event, group)
+			handlers = append(handlers, hs...)
+			valid = valid && ok
 		}
 	}
-	if len(handlers) == 0 {
-		return newCheck("hooks", "ok", "", "state", "not_installed")
-	}
-	if !valid || len(handlers) != len(hookEntries) {
-		return mismatch("")
-	}
+	return handlers, valid
+}
+
+// hookEntriesMatch is true if each expected entry is found once, with one path.
+func hookEntriesMatch(handlers []hookHandler) bool {
 	for _, want := range hookEntries {
 		n := 0
 		for _, h := range handlers {
@@ -230,8 +248,28 @@ func (a *app) checkHooks() check {
 			}
 		}
 		if n != 1 {
-			return mismatch("")
+			return false
 		}
+	}
+	return true
+}
+
+// checkHooks is the `hooks` check (P17).
+func (a *app) checkHooks() check {
+	mismatch := func(detail string) check { return newCheck("hooks", "fail", detail, "state", "mismatch") }
+	root, missing, ok := readHookSettings()
+	if !ok {
+		return mismatch("settings_unreadable")
+	}
+	if missing {
+		return newCheck("hooks", "ok", "", "state", "not_installed")
+	}
+	handlers, valid := paHandlers(root)
+	if len(handlers) == 0 {
+		return newCheck("hooks", "ok", "", "state", "not_installed")
+	}
+	if !valid || len(handlers) != len(hookEntries) || !hookEntriesMatch(handlers) {
+		return mismatch("")
 	}
 	if info, err := os.Stat(handlers[0].path); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 		return mismatch("")
