@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
@@ -81,6 +82,9 @@ func (a *app) list(args []string) error {
 func oneLine(v any) string {
 	return strings.NewReplacer("\r", " ", "\n", " ").Replace(fmt.Sprint(v))
 }
+
+// echo is an argument as an unknown_id error shows it: cleaned, then cut.
+func echo(arg string) string { return cut(owner.Clean(arg), 64) }
 
 // cut limits s to max bytes on a character boundary; the mark counts inside.
 func cut(s string, max int) string {

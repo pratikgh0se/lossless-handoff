@@ -90,7 +90,7 @@ func (a *app) unknownShort(id string, num int64, contextKey string) error {
 			others = append(others, fmt.Sprint(entry["id"]))
 		}
 	}
-	msg := "unknown_id: " + id
+	msg := "unknown_id: " + echo(id)
 	if len(others) > 0 {
 		msg += " (that number is " + strings.Join(others, ", ") + ")"
 	}

@@ -365,7 +365,7 @@ func (a *app) dependencies(ids []string, chain string) ([]string, error) {
 		} else if shortID.MatchString(id) {
 			column = "num"
 			if value, err = strconv.ParseInt(strings.TrimPrefix(id, "D"), 10, 64); err != nil {
-				return nil, usageError("unknown_id: " + id)
+				return nil, usageError("unknown_id: " + echo(id))
 			}
 			_, key, err = a.lookup(primary, chain)
 		}
@@ -379,7 +379,7 @@ func (a *app) dependencies(ids []string, chain string) ([]string, error) {
 			}
 		}
 		if entry == nil {
-			return nil, usageError("unknown_id: " + id)
+			return nil, usageError("unknown_id: " + echo(id))
 		}
 		out = append(out, fmt.Sprint(entry["id"]))
 	}

@@ -104,7 +104,7 @@ func (a *app) findQuestion(ref, chain string) (*asked, error) {
 		}
 	}
 	if err == nil && q == nil {
-		err = usageError("unknown_id: " + ref)
+		err = usageError("unknown_id: " + echo(ref))
 	}
 	return q, err
 }
@@ -326,7 +326,7 @@ func (a *app) reask(q *asked, reasons []string, chain string) (*question, error)
 	}
 	p := questionParts{id: q.entryID, name: info.name, md: info.md, text: q.body, why: q.why, quote: "none", also: also}
 	if quote != "" {
-		p.quote = quote
+		p.quote = owner.Clean(quote)
 	}
 	if slices.Contains(reasons, "flag") {
 		var flags []string

@@ -203,7 +203,7 @@ func (a *app) ask(args []string) error {
 		return err
 	}
 	if q == nil {
-		return usageError("unknown_id: " + rest[0])
+		return usageError("unknown_id: " + echo(rest[0]))
 	}
 	closed, err := a.closed(q)
 	if err != nil {
