@@ -50,24 +50,7 @@ func (a *app) doctor(args []string) error {
 		return usageError("usage: pa doctor [--json]")
 	}
 
-	skipped := func(name string) check { return newCheck(name, "skipped", "not_built") }
-	checks := []check{
-		newCheck("binary", "ok", binaryVersion()),
-		a.checkClaude(),
-		a.checkStores(),
-		a.checkHooks(),
-		a.checkSpool(),
-		skipped("ollama"), skipped("pane"), skipped("distiller_flags"), skipped("md_files"),
-		a.checkOrigin(),
-		a.checkOwnerSkipped(),
-		a.checkLevelDuplicate(),
-	}
-	failed := []string{}
-	for _, c := range checks {
-		if c["status"] == "fail" {
-			failed = append(failed, c["name"].(string))
-		}
-	}
+	checks, failed := a.runChecks()
 	ok := len(failed) == 0
 	a.logEvent("doctor", map[string]any{"ok": ok, "failed": failed})
 
@@ -89,6 +72,29 @@ func (a *app) doctor(args []string) error {
 		return errRefused
 	}
 	return nil
+}
+
+// runChecks runs the 12 checks of P16 and names those that failed.
+func (a *app) runChecks() (checks []check, failed []string) {
+	skipped := func(name string) check { return newCheck(name, "skipped", "not_built") }
+	checks = []check{
+		newCheck("binary", "ok", binaryVersion()),
+		a.checkClaude(),
+		a.checkStores(),
+		a.checkHooks(),
+		a.checkSpool(),
+		skipped("ollama"), skipped("pane"), skipped("distiller_flags"), skipped("md_files"),
+		a.checkOrigin(),
+		a.checkOwnerSkipped(),
+		a.checkLevelDuplicate(),
+	}
+	failed = []string{}
+	for _, c := range checks {
+		if c["status"] == "fail" {
+			failed = append(failed, c["name"].(string))
+		}
+	}
+	return checks, failed
 }
 
 func binaryVersion() string {

@@ -771,14 +771,7 @@ func (a *app) notBuilt(args []string, later ...string) (bool, error) {
 	return false, nil
 }
 
-// install and uninstall hold only their later-stage refusals in step 3.
-func (a *app) install(args []string) error {
-	if ok, err := a.notBuilt(args, "--switch"); ok {
-		return err
-	}
-	return usageError("usage: pa install --capture [--dry-run]")
-}
-
+// uninstall holds only its later-stage refusals until step 6.
 func (a *app) uninstall(args []string) error {
 	if ok, err := a.notBuilt(args, "--purge", "--remove-md"); ok {
 		return err
