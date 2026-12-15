@@ -4,7 +4,7 @@ This page records the security audit of Plot Armor S3 (capture hooks), the fixes
 
 ## Result
 
-The audit confirmed no vulnerability. It found 4 leads that need validation. All 4 are fixed on this branch, and each has a regression test that fails before the fix. A fifth candidate was rejected.
+Run-5 confirmed no vulnerability. It found 4 leads that need validation. All 4 are fixed in c1f931f, and each has a regression test that fails before the fix. A fifth candidate was rejected. Run-7 confirmed no vulnerability and raised no candidate.
 
 | Run | Date (UTC) | Source | Profile | Scope | Agents | Findings |
 |---|---|---|---|---|---|---|
@@ -58,7 +58,7 @@ The first fix refused more records at replay. 2 frozen tests failed with those r
 
 ## Run-7: second pass on the 4 deferred units
 
-Run-7 confirmed no vulnerability, and no hunter raised a candidate. It ran 2 hunter waves and 3 coverage critics, and the final-clean critic was clean. The values that reach the log, chain names and spool records with no cap (`session_id`, `agent_id`, `source`, `tool_name`) come from Claude Code, not from the model. Log lines are JSON-encoded, so a field cannot forge a line.
+Run-7 confirmed no vulnerability, and no hunter raised a candidate. It ran 2 hunter waves and 3 coverage critics. The second critic found 1 more unit, which the budget could not hunt (see the gaps below). The final-clean critic found no more units. Run-7 is a partial pass with source checks only: it does not exhaust these units, and it does not cover the rest of the repository. The values that reach the log, chain names and spool records with no cap (`session_id`, `agent_id`, `source`, `tool_name`) come from Claude Code, not from the model. Log lines are JSON-encoded, so a field cannot forge a line.
 
 ### Run-7 coverage
 
@@ -80,7 +80,7 @@ Run-7 raised no candidate.
 
 - **Deferred:** hook events other than pre-tool stop before `hook()` when a store file cannot be opened, so the owner words of that event are neither written nor spooled. The budget could not pay for a third wave. Owner: f25 (proposed).
 - **Out of scope:** the cost of the brief id check. `badIDs` opens a store once for each distinct id in a model-written prompt, and `tmp/brief` marks have no sweep. Owner: f25 (proposed).
-- **Hardening notes:** caps for log fields and brief ids, a stdin cap, sweeps of `spool/bad`, `tmp/spool-*` and `tmp/brief`, a limit for kept-file retries, the `<x>:<n>` sid form on the direct start, a uuid charset in `checkMarks`, and flock timeouts. None of these crosses a boundary. Owner: f26 (proposed).
+- **Hardening notes:** caps for log fields and brief ids, a limit for kept-file retries, the `<x>:<n>` sid form on the direct start, a uuid charset in `checkMarks`, flock timeouts, the early pre-tool exits that skip the guard when `PA_HOME` or the config cannot be set up, `fixModes` that follows a link, `maskFields` that cuts by lines and not by bytes, a pasted prompt over 1 MiB on a busy store, a busy read that drops a run, a late replay that sets `ended_at` back, two concurrent `/clear` starts, a busy `/clear` that loses the clear, a stale `distill_off`, and `guard_block.tool` with no cap at replay. None of these crosses a boundary. The full list is in section 7 of the run-7 report. Owner: f26 (proposed). The stdin cap and the sweeps of `spool/bad`, `tmp/spool-*` and `tmp/brief` stay with f22 (open hardening notes 4 and 5).
 
 ## Verdicts on the check notes of steps 1 to 6
 
