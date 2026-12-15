@@ -2,6 +2,9 @@ package store
 
 // The DDL of LLD 2.3, with its blen(x) shorthand written out.
 
+// FTSIfMissing makes entries_fts in a store file that was seeded without it (K11).
+const FTSIfMissing = "CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(text, why, labels, content='entries', tokenize='unicode61 remove_diacritics 2')"
+
 // partA is in every store file.
 const partA = `
 CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);   -- 'project_id', 'prefix', 'project_key'

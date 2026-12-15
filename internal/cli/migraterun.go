@@ -3,6 +3,7 @@ package cli
 import (
 	"archive/tar"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,10 +14,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
+	"github.com/pratikgh0se/lossless-handoff/internal/project"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
+	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
 )
 
 // refuse prints a refused object (P1) with the extra keys of the reason.
@@ -37,7 +42,7 @@ func within(path, dir string) bool {
 }
 
 // migrateRun is `pa migrate run --plan <sha>`: the guard of P7 and the backups
-// of P8. It does not import yet.
+// of P8, then the import of P11 to P14.
 func (a *app) migrateRun(sha, fromFlag string) error {
 	data, err := os.ReadFile(filepath.Join(a.home, "migrate", "plan.json"))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -86,8 +91,15 @@ func (a *app) migrateRun(sha, fromFlag string) error {
 	if settingsPath != "" {
 		settings = settingsPath
 	}
-	return a.printJSON(map[string]any{"status": "applied", "plan": sha,
-		"backup": map[string]any{"tar": tarPath, "settings": settings, "stores": storesDir}})
+	backups := map[string]any{"tar": tarPath, "settings": settings, "stores": storesDir}
+	results, err := a.importAll(p, from)
+	if err != nil {
+		return err
+	}
+	if err := a.finishRun(sha, from, backups, results); err != nil {
+		return err
+	}
+	return a.printJSON(map[string]any{"status": "applied", "plan": sha, "backup": backups, "ledgers": results})
 }
 
 // badFrom reports bad_from: the tar root must be neither HOME nor above or
@@ -398,4 +410,318 @@ func (ts *tarState) header(file string, info fs.FileInfo) (*tar.Header, error) {
 		hdr.Name += "/"
 	}
 	return hdr, nil
+}
+
+const (
+	batchSize  = 50  // entries per transaction (P13)
+	maxField   = 300 // bytes of text and why
+	maxReason  = 200 // bytes of the resolved reason
+	minQuote   = 8
+	cutMark    = "…"
+	importedAt = "T00:00:00.000Z"
+)
+
+// ledgerResult is the P9 object of one ledger.
+type ledgerResult struct {
+	Key        string `json:"key"`
+	Prefix     string `json:"prefix"`
+	Status     string `json:"status"`
+	SHA        string `json:"sha256"`
+	Lines      int    `json:"lines"`
+	Parsed     int    `json:"parsed"`
+	Imported   int    `json:"imported"`
+	Unparsed   int    `json:"unparsed"`
+	Duplicates int    `json:"duplicates"`
+	Cut        int    `json:"cut"`
+	NoLink     int    `json:"no_link"`
+	NoSource   int    `json:"no_source"`
+}
+
+// cutText keeps s within max bytes (12.3): the longest prefix of at most max-3
+// bytes that ends before a space, plus the cut mark; with no space, the longest
+// prefix on a char boundary.
+func cutText(s string, max int) (string, bool) {
+	if len(s) <= max {
+		return s, false
+	}
+	n := max - len(cutMark)
+	for !utf8.RuneStart(s[n]) {
+		n--
+	}
+	for k := n; k > 0; k-- {
+		if s[k] == ' ' {
+			n = k
+			break
+		}
+	}
+	return strings.TrimRight(s[:n], " ") + cutMark, true
+}
+
+// importLedger writes one ledger into the project file of its root (P11 to P13).
+// fresh is the ledger read again now; planned is its entry in the plan.
+func (a *app) importLedger(planned, fresh *ledger) (ledgerResult, error) {
+	res := ledgerResult{Key: planned.Key, Prefix: planned.Prefix, Status: "imported", SHA: fresh.SHA, Lines: fresh.lines}
+	if fresh.root == "" {
+		res.Status = "no_root"
+		return res, nil
+	}
+	proj, err := a.registerProject(fresh.root, planned.Prefix)
+	if err != nil {
+		return res, err
+	}
+	res.Prefix = proj.Prefix
+	db, err := store.OpenProject(a.home, proj)
+	if err != nil {
+		return res, err
+	}
+	defer db.Close()
+	if _, err := db.Exec(store.FTSIfMissing); err != nil {
+		return res, err
+	}
+
+	res.Parsed = fresh.parsed
+	res.Duplicates = fresh.extra
+	res.Unparsed = fresh.parsed - len(fresh.accepted) - fresh.extra
+	var rows []entryRow
+	for _, line := range fresh.accepted {
+		row, ok := a.entryOf(proj, planned.Key, line)
+		if !ok {
+			res.Unparsed++
+			continue
+		}
+		rows = append(rows, row)
+		res.Cut += btoi(row.cut)
+		if line.hasQuote && row.source == "" {
+			res.NoSource++
+		}
+	}
+	for i := 0; i < len(rows); i += batchSize {
+		batch := rows[i:min(i+batchSize, len(rows))]
+		if err := writeBatch(db, planned.Key, batch); err != nil {
+			return res, err
+		}
+	}
+	res.Imported = len(rows)
+	if res.NoLink, err = writeLinks(db, rows); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// entryRow is one entries row with the rows that go with it.
+type entryRow struct {
+	id, kind, text, why, priority, status, statusSource string
+	createdAt, changedAt, source, raw                   string
+	num, by                                             int
+	cut                                                 bool
+	line                                                int
+}
+
+// entryOf maps one accepted line (12.3, P12). ok is false when its text is empty
+// after cleaning.
+func (a *app) entryOf(proj store.Project, key string, l fileLine) (row entryRow, ok bool) {
+	text, cutText1 := cutText(owner.Clean(l.text), maxField)
+	why, cutWhy := cutText(owner.Clean(l.why), maxField)
+	if text == "" {
+		return row, false
+	}
+	row = entryRow{id: fmt.Sprintf("%s-D%d", proj.Prefix, l.num), num: l.num, kind: l.kind, text: text, why: why,
+		priority: "important", status: "active", createdAt: l.date + importedAt, changedAt: l.changed + importedAt,
+		cut: cutText1 || cutWhy, raw: owner.Mask(l.raw), line: l.no}
+	if l.kind == "task" {
+		row.priority = "normal"
+	}
+	switch l.form {
+	case "sup":
+		row.status, row.statusSource, row.by = "archived", "import:superseded", l.by
+	case "res":
+		reason, _ := cutText(owner.Clean(l.reason), maxReason)
+		row.status, row.statusSource = "archived", "import:resolved:"+reason
+	}
+	if q := owner.Clean(l.quote); l.hasQuote && len(q) >= minQuote && len(q) <= maxField {
+		row.source = q
+	}
+	return row, true
+}
+
+// writeBatch writes up to 50 entries and their rows in one transaction.
+func writeBatch(db *sql.DB, ledgerKey string, batch []entryRow) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, r := range batch {
+		var statusSource any
+		if r.statusSource != "" {
+			statusSource = r.statusSource
+		}
+		if _, err := tx.Exec(`INSERT INTO entries (id, project_id, num, kind, text, why, tokens, neg, priority, status, hold,
+			trust, origin, labels, imported_unverified, created_at, changed_at, changed_chain, status_source, rev, content_hash)
+			VALUES (?, (SELECT v FROM meta WHERE k = 'project_id'), ?, ?, ?, ?, ?, ?, ?, ?, 0, 'imported', 'migration', '', 1,
+			?, ?, 'migration', ?, 1, ?)`,
+			r.id, r.num, r.kind, r.text, r.why, strings.Join(textrules.Tokens(r.text), " "), textrules.Negative(r.text),
+			r.priority, r.status, r.createdAt, r.changedAt, statusSource,
+			store.ContentHash(r.kind, r.text, r.why, r.priority, r.status, 0, 1)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO entries_fts (rowid, text, why, labels)
+			SELECT rowid, text, why, labels FROM entries WHERE id = ?`, r.id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO import_map (ledger_key, old_id, new_id) VALUES (?, ?, ?)",
+			ledgerKey, fmt.Sprintf("D%d", r.num), r.id); err != nil {
+			return err
+		}
+		if r.source != "" {
+			if err := addSource(tx, r.id, r.source, fmt.Sprintf("import:%s:D%d", ledgerKey, r.num), "imported", false,
+				r.createdAt); err != nil {
+				return err
+			}
+		}
+		if r.cut {
+			if _, err := tx.Exec("INSERT INTO import_lines (ledger, line_no, raw) VALUES (?, ?, ?)",
+				ledgerKey, r.line, r.raw); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+// writeLinks writes the replaces links of a ledger after its last entry. It
+// returns the number of sup lines that got no link.
+func writeLinks(db *sql.DB, rows []entryRow) (none int, err error) {
+	have := map[int]string{}
+	for _, r := range rows {
+		have[r.num] = r.id
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, r := range rows {
+		if r.by == 0 {
+			continue
+		}
+		newer, ok := have[r.by]
+		if !ok || r.by == r.num {
+			none++
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO links (from_id, to_id, type, created_at, source)
+			VALUES (?, ?, 'replaces', ?, 'migration')`, newer, r.id, r.changedAt); err != nil {
+			return 0, err
+		}
+	}
+	return none, tx.Commit()
+}
+
+// registerProject returns the project of root, adding its row with prefix when
+// it is new (P11).
+func (a *app) registerProject(root, prefix string) (store.Project, error) {
+	db, err := store.OpenWrite(store.Path(a.home, "common"))
+	if err != nil {
+		return store.Project{}, err
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		return store.Project{}, err
+	}
+	defer tx.Rollback()
+	p := store.Project{Root: root, Name: filepath.Base(root), Key: project.Key(root)}
+	err = tx.QueryRow("SELECT id, prefix, name, project_key FROM projects WHERE root = ?", root).
+		Scan(&p.ID, &p.Prefix, &p.Name, &p.Key)
+	if errors.Is(err, sql.ErrNoRows) {
+		p.Prefix = prefix
+		var r sql.Result
+		if r, err = tx.Exec("INSERT INTO projects (root, prefix, name, project_key, created_at) VALUES (?, ?, ?, ?, ?)",
+			p.Root, p.Prefix, p.Name, p.Key, a.now.Format(logx.TimeFormat)); err == nil {
+			p.ID, err = r.LastInsertId()
+		}
+	}
+	if err != nil {
+		return p, err
+	}
+	return p, tx.Commit()
+}
+
+// importAll imports the included ledgers of the plan, one after the other, and
+// runs the checks of 12.5 step 3. A failed check is an error.
+func (a *app) importAll(p plan, from string) ([]ledgerResult, error) {
+	results := []ledgerResult{}
+	for _, l := range p.Ledgers {
+		if !l.Included {
+			continue
+		}
+		fresh, _, err := readLedger(l.Key, filepath.Join(from, l.Key, "decisions.md"), a.now)
+		if err != nil {
+			return nil, err
+		}
+		r, err := a.importLedger(l, fresh)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, r)
+	}
+	for i, l := range includedLedgers(p) {
+		data, err := os.ReadFile(filepath.Join(from, l.Key, "decisions.md"))
+		if err != nil {
+			return nil, err
+		}
+		r := results[i]
+		if fmt.Sprintf("%x", sha256.Sum256(data)) != l.SHA || r.Imported+r.Unparsed+r.Duplicates != r.Parsed {
+			return nil, fmt.Errorf("import check failed for ledger %s", l.Key)
+		}
+	}
+	return results, nil
+}
+
+func includedLedgers(p plan) (out []*ledger) {
+	for _, l := range p.Ledgers {
+		if l.Included {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// finishRun writes the record of P14 and the migrate log lines of P13.
+func (a *app) finishRun(sha, from string, backup map[string]any, results []ledgerResult) error {
+	path := filepath.Join(a.home, "migrate", "run.json")
+	record := struct {
+		Version int              `json:"version"`
+		Runs    []map[string]any `json:"runs"`
+	}{Version: 1, Runs: []map[string]any{}}
+	if data, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(data, &record); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	record.Runs = append(record.Runs, map[string]any{"plan": sha, "finished_at": a.now.Format(logx.TimeFormat),
+		"from": owner.Mask(from), "backup": backup, "ledgers": results})
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := a.writeFile(path, append(data, '\n')); err != nil {
+		return err
+	}
+	for _, r := range results {
+		a.logEvent("migrate", map[string]any{"ledger": r.Key, "prefix": r.Prefix, "status": r.Status, "sha256": r.SHA,
+			"lines": r.Lines, "parsed": r.Parsed, "imported": r.Imported, "unparsed": r.Unparsed,
+			"duplicates": r.Duplicates, "cut": r.Cut, "no_link": r.NoLink, "no_source": r.NoSource})
+	}
+	return nil
 }

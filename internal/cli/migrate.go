@@ -37,13 +37,13 @@ var skippedKeys = []string{"p12-", "hook-probe-", "lh-live-test-", "agent-a"}
 // The grammar G1 of B.4.
 const (
 	lineStart = `^- D(\d+) \[(\d{4}-\d{2}-\d{2})\] `
-	edgeDate  = ` \[\d{4}-\d{2}-\d{2}\]: `
+	edgeDate  = ` \[(\d{4}-\d{2}-\d{2})\]: `
 )
 
 var (
-	resolved   = regexp.MustCompile(lineStart + `RESOLVED` + edgeDate + `.+? \| was: .+$`)
-	superseded = regexp.MustCompile(lineStart + `SUPERSEDED by D\d+` + edgeDate + `.+? \| because: .+$`)
-	withWhy    = regexp.MustCompile(lineStart + `(.+?) \| why: .+$`)
+	resolved   = regexp.MustCompile(lineStart + `RESOLVED` + edgeDate + `(.+?) \| was: (.+)$`)
+	superseded = regexp.MustCompile(lineStart + `SUPERSEDED by D(\d+)` + edgeDate + `(.+?) \| because: .+$`)
+	withWhy    = regexp.MustCompile(lineStart + `(.+?) \| why: (.+)$`)
 	noWhy      = regexp.MustCompile(lineStart + `(.+)$`)
 	tagged     = regexp.MustCompile(`^\[(rule|decision|task)\] `)
 	notAText   = regexp.MustCompile(`^(?:SUPERSEDED|RESOLVED|[A-Z]{2,}(?: \[|:| \d{4}-\d{2}-\d{2}))`)
@@ -53,12 +53,18 @@ type ledgerLine struct {
 	num              int
 	form, kind, text string
 	date             string
+	why, reason      string // act: why; res: the text after "| was: "
+	changed          string // sup, res: the second date
+	by               int    // sup: the D number that replaces this one
+	quote            string // the user: suffix
+	hasQuote         bool
 }
 
 // parseLedgerLine reads one trimmed line by G1. A `user:` suffix is split off
 // first (12.3).
 func parseLedgerLine(line string) (l ledgerLine, ok bool) {
 	if i := strings.LastIndex(line, ` | user: "`); i >= 0 && strings.HasSuffix(line[i+len(` | user: "`):], `"`) {
+		l.quote, l.hasQuote = strings.TrimSuffix(line[i+len(` | user: "`):], `"`), true
 		line = line[:i]
 	}
 	var m []string
@@ -79,8 +85,19 @@ func parseLedgerLine(line string) (l ledgerLine, ok bool) {
 		return l, false
 	}
 	l.num, l.date, l.kind = num, m[2], "decision"
+	switch l.form {
+	case "sup":
+		l.by, _ = strconv.Atoi(m[3])
+		l.changed, l.text = m[4], m[5]
+	case "res":
+		l.changed, l.text, l.reason = m[3], m[4], m[5]
+	}
 	if l.form == "act" || l.form == "nowhy" {
 		l.text = m[3]
+		l.changed = l.date
+		if l.form == "act" {
+			l.why = m[4]
+		}
 		if tag := tagged.FindStringSubmatch(l.text); tag != nil {
 			l.kind, l.text = tag[1], l.text[len(tag[0]):]
 		}
@@ -115,6 +132,17 @@ type ledger struct {
 
 	root  string       // unmasked
 	rules []ledgerLine // the active rules
+
+	lines, parsed int        // P10
+	accepted      []fileLine // the first line of each D number, in file order
+	extra         int        // the duplicate lines
+}
+
+// fileLine is a ledger line that G1 accepts.
+type fileLine struct {
+	no  int
+	raw string
+	ledgerLine
 }
 
 type duplicateRule struct {
@@ -148,7 +176,11 @@ func readLedger(key, path string, now time.Time) (l *ledger, active int, err err
 	l.Counts.Kind = map[string]int{"rule": 0, "decision": 0, "task": 0}
 	first := map[int]int{} // D number to its line
 	again := map[int]*duplicateID{}
-	for i, line := range strings.Split(string(data), "\n") {
+	pieces := strings.Split(string(data), "\n")
+	if l.lines = len(pieces); pieces[l.lines-1] == "" {
+		l.lines--
+	}
+	for i, line := range pieces {
 		line = strings.TrimSpace(line)
 		if root, ok := strings.CutPrefix(line, ledgerHeader); ok && l.root == "" {
 			l.root = strings.TrimSpace(root)
@@ -156,6 +188,7 @@ func readLedger(key, path string, now time.Time) (l *ledger, active int, err err
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "<!--") {
 			continue
 		}
+		l.parsed++
 		e, ok := parseLedgerLine(line)
 		if !ok {
 			l.Unparsed = append(l.Unparsed, i+1)
@@ -168,9 +201,11 @@ func readLedger(key, path string, now time.Time) (l *ledger, active int, err err
 				l.Duplicates = append(l.Duplicates, again[e.num])
 			}
 			again[e.num].Other = append(again[e.num].Other, i+1)
+			l.extra++
 			continue
 		}
 		first[e.num] = i + 1
+		l.accepted = append(l.accepted, fileLine{i + 1, line, e})
 		l.Counts.Form[e.form]++
 		l.Counts.Kind[e.kind]++
 		if e.form != "act" && e.form != "nowhy" {
