@@ -771,14 +771,6 @@ func (a *app) notBuilt(args []string, later ...string) (bool, error) {
 	return false, nil
 }
 
-// uninstall holds only its later-stage refusals until step 6.
-func (a *app) uninstall(args []string) error {
-	if ok, err := a.notBuilt(args, "--purge", "--remove-md"); ok {
-		return err
-	}
-	return usageError("usage: pa uninstall [--from-backup]")
-}
-
 // migrateStatus is `pa migrate status` (P15). It writes no store row.
 func (a *app) migrateStatus() error {
 	ledgers, runs := []json.RawMessage{}, 0
