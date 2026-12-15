@@ -81,79 +81,28 @@ func (a *app) deny(reason string) error {
 
 // guardRule gives the rule word that a Bash, Write or Edit call matches, or "".
 func (a *app) guardRule(tool string, input map[string]any) (string, error) {
-	// A field that is missing or not a string stays "", which matches nothing.
-	field := func(key string) string {
-		s, _ := input[key].(string)
-		return s
-	}
-	var command, file, content string
-	switch tool {
-	case "Bash":
-		command = field("command")
-	case "Write":
-		file, content = field("file_path"), field("content")
-	case "Edit":
-		file, content = field("file_path"), field("new_string")
-	default:
+	command, file, content, ok := guardFields(tool, input)
+	if !ok {
 		return "", nil
 	}
 	claude, err := paths.ClaudeHome()
 	if err != nil {
 		return "", err
 	}
-	// full writes out the variable or ~ at the start of a path, and resolves "."
-	// and ".." as text.
-	user := os.Getenv("HOME")
-	full := func(p string) string {
-		name, rest, slash := strings.Cut(p, "/")
-		value := map[string]string{"$PA_HOME": a.home, "${PA_HOME}": a.home,
-			"$PA_CLAUDE_HOME": claude, "${PA_CLAUDE_HOME}": claude,
-			"~": user, "$HOME": user, "${HOME}": user}[name]
-		if value != "" {
-			p = value
-			if slash {
-				p += "/" + rest
-			}
-		}
-		return filepath.Clean(p)
-	}
-	transcript := func(p string) bool { return strings.HasPrefix(full(p), filepath.Join(claude, "projects")+"/") }
-	stored := func(p string) bool {
-		p = full(p)
-		return strings.HasPrefix(p, a.home+"/") &&
-			(strings.HasSuffix(p, ".db") || strings.HasSuffix(p, "pane.token") || strings.HasSuffix(p, "config.json"))
-	}
-
-	if transcript(file) {
+	g := guardPaths{home: a.home, claude: claude, user: os.Getenv("HOME")}
+	if g.transcript(file) {
 		return "transcript_write", nil
 	}
-	if stored(file) { // the whole path: it may hold a space
+	if g.stored(file) { // the whole path: it may hold a space
 		return "store_path", nil
 	}
 	for _, text := range []string{command, content} {
-		for _, at := range commandStart.FindAllStringIndex(text, -1) {
-			m := paCommand.FindStringSubmatch(text[at[1]:])
-			if m == nil {
-				continue
-			}
-			// Another PA_HOME aims the command at another store.
-			other := paHomeWord.FindStringSubmatch(m[1])
-			if other == nil || full(strings.NewReplacer(`"`, "", "'", "").Replace(other[1])) == a.home {
-				return "pa_command", nil
-			}
-		}
-		loader := loaderWord.MatchString(text)
-		for _, token := range pathToken.FindAllString(text, -1) {
-			if stored(token) {
-				return "store_path", nil
-			}
-			if base := filepath.Base(token); loader && (base == "pa" || base == "plotarmor") {
-				return "run_binary", nil
-			}
+		if rule := g.textRule(text); rule != "" {
+			return rule, nil
 		}
 	}
 	for _, m := range writeTarget.FindAllStringSubmatch(command, -1) {
-		if transcript(m[1]) {
+		if g.transcript(m[1]) {
 			return "transcript_write", nil
 		}
 	}
@@ -161,6 +110,84 @@ func (a *app) guardRule(tool string, input map[string]any) (string, error) {
 		return "decode_to_shell", nil
 	}
 	return "", nil
+}
+
+// guardFields gives the command, file and content of a Bash, Write or Edit
+// call; ok is false for another tool. A field that is missing or not a string
+// stays "", which matches nothing.
+func guardFields(tool string, input map[string]any) (command, file, content string, ok bool) {
+	field := func(key string) string {
+		s, _ := input[key].(string)
+		return s
+	}
+	switch tool {
+	case "Bash":
+		return field("command"), "", "", true
+	case "Write":
+		return "", field("file_path"), field("content"), true
+	case "Edit":
+		return "", field("file_path"), field("new_string"), true
+	}
+	return "", "", "", false
+}
+
+// guardPaths holds the folders that the guard rules name.
+type guardPaths struct {
+	home, claude, user string
+}
+
+// full writes out the variable or ~ at the start of a path, and resolves "."
+// and ".." as text.
+func (g guardPaths) full(p string) string {
+	name, rest, slash := strings.Cut(p, "/")
+	value := map[string]string{"$PA_HOME": g.home, "${PA_HOME}": g.home,
+		"$PA_CLAUDE_HOME": g.claude, "${PA_CLAUDE_HOME}": g.claude,
+		"~": g.user, "$HOME": g.user, "${HOME}": g.user}[name]
+	if value != "" {
+		p = value
+		if slash {
+			p += "/" + rest
+		}
+	}
+	return filepath.Clean(p)
+}
+
+// transcript is true for a path under the projects folder of PA_CLAUDE_HOME.
+func (g guardPaths) transcript(p string) bool {
+	return strings.HasPrefix(g.full(p), filepath.Join(g.claude, "projects")+"/")
+}
+
+// stored is true for a live store file under PA_HOME.
+func (g guardPaths) stored(p string) bool {
+	p = g.full(p)
+	return strings.HasPrefix(p, g.home+"/") &&
+		(strings.HasSuffix(p, ".db") || strings.HasSuffix(p, "pane.token") || strings.HasSuffix(p, "config.json"))
+}
+
+// textRule gives the rule word that a command or a written text matches: pa at
+// a command position, a store path, or a loader that runs the pa binary.
+func (g guardPaths) textRule(text string) string {
+	for _, at := range commandStart.FindAllStringIndex(text, -1) {
+		m := paCommand.FindStringSubmatch(text[at[1]:])
+		if m == nil {
+			continue
+		}
+		// Another PA_HOME aims the command at another store.
+		other := paHomeWord.FindStringSubmatch(m[1])
+		if other == nil || g.full(strings.NewReplacer(`"`, "", "'", "").Replace(other[1])) == g.home {
+			return "pa_command"
+		}
+	}
+	loader := loaderWord.MatchString(text)
+	for _, token := range pathToken.FindAllString(text, -1) {
+		if g.stored(token) {
+			return "store_path"
+		}
+		if base := filepath.Base(token); loader && (base == "pa" || base == "plotarmor") {
+			return "run_binary"
+		}
+	}
+	return ""
 }
 
 // briefCheck denies, once per session and text, a main-chat brief that names a
