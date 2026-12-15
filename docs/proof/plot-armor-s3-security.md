@@ -9,7 +9,7 @@ The audit confirmed no vulnerability. It found 4 leads that need validation. All
 | Run | Date (UTC) | Source | Profile | Scope | Agents | Findings |
 |---|---|---|---|---|---|---|
 | run-5 | 2026-12-15 | `18b343f` | full, standard profile, budget-limited partial pass | S3 diff `186263a..18b343f`: hook entry (session-start, pre-compact, session-end, post-tool, post-tool-failure, pre-tool), spool write and replay, chain join, chain repair and merge in `pa nightly`, pre-tool guard and brief id check | 29 of 32 (4 recon, 12 hunters, 4 critics, 5 candidate verifiers, 4 record verifiers); 6 units deferred | 5 |
-| run-7 | 2026-12-15 | `83638dd` | full, standard profile, scoped second pass | the 4 units that run-5 deferred: log writer and masked log fields, pre-tool store-open failure path, hook-run write lifecycle, chain-apply store writes | 13 of 14 (4 recon, 5 hunters, 3 critics) | 0 |
+| run-7 | 2026-12-15 | `83638dd` | full, standard profile, scoped second pass | the 4 units that run-5 deferred: log writer and masked log fields, pre-tool store-open failure path, hook-run write lifecycle, chain-apply store writes | 12 of 14 (4 recon, 5 hunters, 3 critics) | 0 |
 
 Run-7 is a second pass on the 4 units that run-5 deferred (section Run-7 below). Both runs were source checks only. The host could not give a sandbox with all the controls that the audit skill needs, so no target code ran inside the audit. Both validators of the audit skill (`validate-findings.cjs` and `validate-coverage-ledger.cjs`) passed on the final files.
 
