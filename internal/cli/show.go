@@ -46,18 +46,18 @@ func (a *app) show(args []string) error {
 			}
 		}
 		if entry == nil {
-			return usageError("unknown_id: " + id)
+			return usageError("unknown_id: " + echo(id))
 		}
 	} else {
 		if !shortID.MatchString(id) {
-			return usageError("unknown_id: " + id)
+			return usageError("unknown_id: " + echo(id))
 		}
 		if prefix, key, err = a.context(*project); err != nil {
 			return err
 		}
 		num, numErr := strconv.ParseInt(strings.TrimPrefix(id, "D"), 10, 64)
 		if numErr != nil {
-			return usageError("unknown_id: " + id)
+			return usageError("unknown_id: " + echo(id))
 		}
 		if entry, err = a.entry(key, "num", num); err != nil {
 			return err

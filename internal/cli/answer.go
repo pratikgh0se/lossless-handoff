@@ -43,26 +43,40 @@ type asked struct {
 	hold, rev                      int
 }
 
+// byIDOrTag matches the questions that a question id or a tag names.
+const byIDOrTag = "id = ?1 OR tag = ?1"
+
+// firstQuestion reads the question of the first file of paths with a row that
+// where matches: of several rows the pending one, then the highest id. nil when
+// no file has one.
+func (a *app) firstQuestion(paths []string, where string, value any) (*asked, error) {
+	const order = " ORDER BY status = 'pending' DESC, id DESC LIMIT 1"
+	for _, path := range paths {
+		if !slices.Contains(a.files, path) {
+			continue
+		}
+		rows, err := query(path, "SELECT id FROM questions WHERE "+where+order, value)
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) > 0 {
+			return readQuestion(path, rows[0]["id"])
+		}
+	}
+	return nil, nil
+}
+
+// closed reports a question that takes no answer: it is not open, or its entry
+// is neither proposed nor active.
+func (a *app) closed(q *asked) (bool, error) {
+	open, err := a.isOpen(q.status, q.oldID)
+	return !open || q.state != "proposed" && q.state != "active", err
+}
+
 // findQuestion reads the question that ref names: a question id, a tag, an entry
 // id or a conflict id (G.1). Of several, the pending one.
 func (a *app) findQuestion(ref, chain string) (*asked, error) {
-	const order = " ORDER BY status = 'pending' DESC, id DESC LIMIT 1"
-	find := func(paths []string, where string, value any) (*asked, error) {
-		for _, path := range paths {
-			if !slices.Contains(a.files, path) {
-				continue
-			}
-			rows, err := query(path, "SELECT id FROM questions WHERE "+where+order, value)
-			if err != nil {
-				return nil, err
-			}
-			if len(rows) > 0 {
-				return readQuestion(path, rows[0]["id"])
-			}
-		}
-		return nil, nil
-	}
-	q, err := find(a.files, "id = ?1 OR tag = ?1", ref)
+	q, err := a.firstQuestion(a.files, byIDOrTag, ref)
 	if err != nil || q != nil {
 		return q, err
 	}
@@ -76,13 +90,13 @@ func (a *app) findQuestion(ref, chain string) (*asked, error) {
 		if err != nil {
 			return nil, err
 		}
-		q, err = find([]string{store.Path(a.home, key)}, "conflict_id = ?", m[2])
+		q, err = a.firstQuestion([]string{store.Path(a.home, key)}, "conflict_id = ?", m[2])
 	} else if fullID.MatchString(ref) || shortID.MatchString(ref) {
 		ids, err := a.dependencies([]string{ref}, chain)
 		if err != nil {
 			return nil, err
 		}
-		if q, err = find(a.files, "entry_id = ?", ids[0]); err != nil {
+		if q, err = a.firstQuestion(a.files, "entry_id = ?", ids[0]); err != nil {
 			return nil, err
 		}
 		if q == nil {
@@ -90,7 +104,7 @@ func (a *app) findQuestion(ref, chain string) (*asked, error) {
 		}
 	}
 	if err == nil && q == nil {
-		err = usageError("unknown_id: " + ref)
+		err = usageError("unknown_id: " + echo(ref))
 	}
 	return q, err
 }
@@ -312,7 +326,7 @@ func (a *app) reask(q *asked, reasons []string, chain string) (*question, error)
 	}
 	p := questionParts{id: q.entryID, name: info.name, md: info.md, text: q.body, why: q.why, quote: "none", also: also}
 	if quote != "" {
-		p.quote = quote
+		p.quote = owner.Clean(quote)
 	}
 	if slices.Contains(reasons, "flag") {
 		var flags []string
@@ -405,11 +419,11 @@ func (a *app) answer(args []string) error {
 			log["choice"] = o
 		}
 	}
-	open, err := a.isOpen(q.status, q.oldID)
+	closed, err := a.closed(q)
 	if err != nil {
 		return err
 	}
-	if !open || q.state != "proposed" && q.state != "active" {
+	if closed {
 		return refuse("question_closed")
 	}
 	// 2: wrong_chain.

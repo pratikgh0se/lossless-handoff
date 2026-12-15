@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
@@ -56,7 +58,7 @@ func RecoverClaims(home string, files []string, now time.Time, logEvent func(str
 	// Before the common file is locked: it can be the second target.
 	for _, claim := range claims {
 		if applied[claim] {
-			if err := finishArchive(files, claim, now); err != nil {
+			if err := finishArchive(home, files, claim, now); err != nil {
 				return err
 			}
 		}
@@ -95,9 +97,9 @@ func RecoverClaims(home string, files []string, now time.Time, logEvent func(str
 }
 
 // finishArchive retires each old entry that the answer of claim replaced and
-// that is still live. The answer closed its conflict at the time of its applied
-// row.
-func finishArchive(files []string, claim string, now time.Time) error {
+// that is still live, only in the file that the prefix of its id names, as pa
+// answer does. The answer closed its conflict at the time of its applied row.
+func finishArchive(home string, files []string, claim string, now time.Time) error {
 	for _, path := range files {
 		db, err := OpenRead(path)
 		if err != nil {
@@ -110,15 +112,38 @@ func finishArchive(files []string, claim string, now time.Time) error {
 			return err
 		}
 		for _, r := range rows {
-			for _, target := range files {
-				if err := retireIn(target, fmt.Sprint(r["old_id"]), now,
-					fmt.Sprint(r["changed_chain"]), fmt.Sprint(r["close_source"])); err != nil {
-					return err
-				}
+			id := fmt.Sprint(r["old_id"])
+			target, err := fileOf(home, id)
+			if err != nil {
+				return err
+			}
+			// No row, or a row whose file holds no schema: nothing to retire.
+			if !slices.Contains(files, target) {
+				continue
+			}
+			if err := retireIn(target, id, now,
+				fmt.Sprint(r["changed_chain"]), fmt.Sprint(r["close_source"])); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
+}
+
+// fileOf is the store file of the prefix of an entry id, or "" for a prefix
+// that has no project.
+func fileOf(home, id string) (string, error) {
+	db, err := OpenRead(Path(home, "common"))
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	prefix, _, _ := strings.Cut(id, "-")
+	keys, err := column(db, "SELECT project_key FROM projects WHERE prefix = ?", prefix)
+	if err != nil || len(keys) == 0 {
+		return "", err
+	}
+	return Path(home, keys[0]), nil
 }
 
 func retireIn(path, id string, now time.Time, chain, source string) error {

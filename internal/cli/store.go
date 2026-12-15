@@ -186,7 +186,7 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 	switch {
 	case in.replaces != "":
 		if old = replaced(); old == nil {
-			return "", usageError("unknown_id: --replaces takes an active or proposed rule or decision: " + in.replaces)
+			return "", usageError("unknown_id: --replaces takes an active or proposed rule or decision: " + echo(in.replaces))
 		}
 		kind, why, score = "replace", "explicit", textrules.Jaccard(in.tokens, old.tokens)
 	case s.kind == "rule" || s.kind == "decision":
