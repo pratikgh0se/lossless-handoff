@@ -4068,7 +4068,7 @@ for shape in '- D49 [2026-10-27] SUPERSEDED by D154 [2026-11-02] (reason): text'
   grep -qF "decisions list: 1 malformed lines" <<<"$o" || fail "F90.a: not reported as malformed: $shape: $o"
   for n in 1 2 3; do
     o="$(printf '{"cwd":"%s"}' "$P90" | python3 "$H/postcompact-inject.py" --ledger --part "$n")"
-    ! grep -qE '(^|[^0-9])(D49|D311)([^0-9]|$)' <<<"$o" || fail "F90.a: injected as active: $shape"
+    ! grep -qE '(^|[^0-9])(D49|D311)([^0-9]|$)' <<<"${o//"$T"/}" || fail "F90.a: injected as active: $shape"
   done
 done
 python3 - "$ROOT/hooks/lossless_handoff/grammar.py" <<'PY'
