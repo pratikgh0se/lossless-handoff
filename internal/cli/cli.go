@@ -100,12 +100,7 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 		return fail(err)
 	}
 	now, ignored := paths.Now(home)
-	logEvent = func(ev string, fields map[string]any) {
-		maskFields(ev, fields)
-		if err := logx.Write(home, now, ev, fields); err != nil {
-			fmt.Fprintln(stderr, "pa: log:", err)
-		}
-	}
+	logEvent = newLogger(home, now, stderr)
 	if ignored {
 		logEvent("pa_now_ignored", nil)
 	}
@@ -120,6 +115,11 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 	}
 
 	a := &app{home: home, now: now, files: files, stdout: stdout, logEvent: logEvent, storeErr: err}
+	return a.dispatch(args, fail)
+}
+
+// dispatch runs the command that args name and returns the exit code.
+func (a *app) dispatch(args []string, fail func(error) int) int {
 	commands := a.commands()
 	if len(args) == 0 || commands[args[0]] == nil {
 		return fail(usageError("usage: pa list|show|nightly|hook|save|ask|answer|migrate|changes|install|uninstall"))
@@ -130,6 +130,16 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 		return fail(err)
 	}
 	return exitOK
+}
+
+// newLogger returns the function that masks and writes one log line.
+func newLogger(home string, now time.Time, stderr io.Writer) func(string, map[string]any) {
+	return func(ev string, fields map[string]any) {
+		maskFields(ev, fields)
+		if err := logx.Write(home, now, ev, fields); err != nil {
+			fmt.Fprintln(stderr, "pa: log:", err)
+		}
+	}
 }
 
 // openStores creates the common file if it is missing and returns the store files.
