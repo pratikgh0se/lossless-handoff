@@ -357,6 +357,9 @@ func (a *app) install(args []string) error {
 		"backup": nil, "added": []map[string]any{}, "diff": "", "command_file": commandFile, "launchd": launchd,
 		"restart_list": a.restartList(installReason), "doctor": preflight}
 	if hooks := checks[3]; hooks["state"] == "installed" { // nothing to add: write nothing
+		if dry {
+			out["status"] = "dry_run"
+		}
 		return a.finishInstall(out, 0)
 	}
 
@@ -376,7 +379,8 @@ func (a *app) install(args []string) error {
 }
 
 // applyInstall does the writes of a real install, in this order: backup,
-// settings.json, commands/pa.md, launchd, install.json.
+// settings.json, install.json (launchd planned), commands/pa.md, launchd,
+// install.json again (launchd loaded).
 func (a *app) applyInstall(out map[string]any, pa, settings, commandFile string, p *settingsPlan) error {
 	backup, err := a.backupIfExisted(p)
 	if err != nil {
@@ -385,14 +389,15 @@ func (a *app) applyInstall(out map[string]any, pa, settings, commandFile string,
 	if err := writeSettings(settings, p.after); err != nil {
 		return err
 	}
-	if err := writeCommandFile(commandFile, pa); err != nil {
-		return err
-	}
 	launchd := out["launchd"].(map[string]any)
 	files := installFiles{pa: pa, settings: settings, commandFile: commandFile, plan: p, backup: backup}
-	// The record is written before launchctl runs, so that a failed or hung
-	// load leaves a record that uninstall can undo (the state stays planned).
+	// The record is written right after settings.json, before commands/pa.md
+	// and launchctl, so that a failed pa.md write or a failed or hung load
+	// leaves a record that uninstall can undo (the launchd state stays planned).
 	if err := a.writeInstallRecord(files, launchd["state"]); err != nil {
+		return err
+	}
+	if err := writeCommandFile(commandFile, pa); err != nil {
 		return err
 	}
 	if os.Getenv("PA_NO_LAUNCHD") != "1" {

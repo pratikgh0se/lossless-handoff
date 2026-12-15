@@ -115,7 +115,10 @@ func (a *app) badFrom(root string) (bool, error) {
 	if userHome, err = filepath.EvalSymlinks(userHome); err != nil {
 		userHome = ""
 	}
-	return root == "/" || root == userHome || within(home, root) || within(root, home), nil
+	// Compare in one letter case: the macOS disk is case-insensitive, so
+	// /Users/X and /users/x name the same folder (F84).
+	r, h, u := strings.ToLower(root), strings.ToLower(home), strings.ToLower(userHome)
+	return r == "/" || (u != "" && r == u) || within(h, r) || within(r, h), nil
 }
 
 // loadPlan decodes the plan; ok is false when it is stale (P7 check 3).
