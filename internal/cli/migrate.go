@@ -309,28 +309,57 @@ func (a *app) writeFile(path string, data []byte) error {
 	return os.Rename(f.Name(), path)
 }
 
-// migrate runs `pa migrate plan` (12.2). It reads the ledgers and writes only
-// migrate/plan.json and plan.md.
+// resolveFrom makes the --from folder absolute and resolves its links (P7). The
+// default is the 0.25 projects folder under HOME.
+func resolveFrom(from string) (string, error) {
+	if from == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		from = filepath.Join(home, ".local", "state", "claude-handoffs", "projects")
+	}
+	abs, err := filepath.Abs(from)
+	if err == nil {
+		abs, err = filepath.EvalSymlinks(abs)
+	}
+	if err == nil {
+		var info os.FileInfo
+		if info, err = os.Stat(abs); err == nil && !info.IsDir() {
+			err = errors.New("not a folder")
+		}
+	}
+	if err != nil {
+		return "", usageError("usage: --from: " + err.Error())
+	}
+	return abs, nil
+}
+
+// migrate runs `pa migrate plan` (12.2) or `pa migrate run`. The plan reads the
+// ledgers and writes only migrate/plan.json and plan.md.
 func (a *app) migrate(args []string) error {
 	flags := flag.NewFlagSet("migrate", flag.ContinueOnError)
 	from := flags.String("from", "", "")
+	planSHA := flags.String("plan", "", "")
 	rest, err := parse(flags, args)
 	if err != nil {
 		return err
 	}
-	if len(rest) != 1 || rest[0] != "plan" {
-		return usageError("usage: pa migrate plan [--from <folder>]")
-	}
-	if *from == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
+	if len(rest) == 1 && rest[0] == "run" {
+		if *planSHA == "" {
+			return usageError("usage: pa migrate run --plan <sha> [--from <folder>]")
 		}
-		*from = filepath.Join(home, ".local", "state", "claude-handoffs", "projects")
+		return a.migrateRun(*planSHA, *from)
+	}
+	if len(rest) != 1 || rest[0] != "plan" {
+		return usageError("usage: pa migrate plan|run [--from <folder>]")
+	}
+	if *from, err = resolveFrom(*from); err != nil {
+		return err
 	}
 	entries, err := os.ReadDir(*from) // sorted by name, so by key
 	if err != nil {
-		return usageError("usage: --from: " + err.Error())
+		return err
 	}
 	p := plan{Version: 1, From: owner.Mask(*from), Ledgers: []*ledger{}, Active: []string{}}
 	for _, entry := range entries {
@@ -377,13 +406,14 @@ func (a *app) migrate(args []string) error {
 	if err != nil {
 		return err
 	}
+	data = append(data, '\n')
 	dir := filepath.Join(a.home, "migrate")
-	if err := a.writeFile(filepath.Join(dir, "plan.json"), append(data, '\n')); err != nil {
+	if err := a.writeFile(filepath.Join(dir, "plan.json"), data); err != nil {
 		return err
 	}
 	if err := a.writeFile(filepath.Join(dir, "plan.md"), []byte(p.markdown())); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.stdout, "%s: %d ledgers\n", filepath.Join(dir, "plan.json"), len(p.Ledgers))
+	fmt.Fprintf(a.stdout, "%s: %d ledgers\nsha256 %x\n", filepath.Join(dir, "plan.json"), len(p.Ledgers), sha256.Sum256(data))
 	return nil
 }

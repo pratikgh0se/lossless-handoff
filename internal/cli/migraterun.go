@@ -1,0 +1,351 @@
+package cli
+
+import (
+	"archive/tar"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
+	"github.com/pratikgh0se/lossless-handoff/internal/paths"
+	"github.com/pratikgh0se/lossless-handoff/internal/store"
+)
+
+// refuse prints a refused object (P1) with the extra keys of the reason.
+func (a *app) refuse(reason string, extra map[string]any) error {
+	out := map[string]any{"status": "refused", "reason": reason}
+	for k, v := range extra {
+		out[k] = v
+	}
+	if err := a.printJSON(out); err != nil {
+		return err
+	}
+	return errRefused
+}
+
+// within reports path equal to dir or inside it.
+func within(path, dir string) bool {
+	return path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, "/")+"/")
+}
+
+// migrateRun is `pa migrate run --plan <sha>`: the guard of P7 and the backups
+// of P8. It does not import yet.
+func (a *app) migrateRun(sha, fromFlag string) error {
+	data, err := os.ReadFile(filepath.Join(a.home, "migrate", "plan.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return a.refuse("no_plan", nil)
+	} else if err != nil {
+		return err
+	}
+	from, err := resolveFrom(fromFlag)
+	if err != nil {
+		return err
+	}
+
+	// bad_from: the tar root must be neither HOME nor above or inside PA_HOME.
+	root := filepath.Dir(from)
+	home, err := filepath.EvalSymlinks(a.home)
+	if err != nil {
+		return err
+	}
+	userHome, _ := os.UserHomeDir()
+	if userHome, err = filepath.EvalSymlinks(userHome); err != nil {
+		userHome = ""
+	}
+	if root == "/" || root == userHome || within(home, root) || within(root, home) {
+		return a.refuse("bad_from", nil)
+	}
+
+	stale, err := a.planStale(data, sha, from)
+	if err != nil {
+		return err
+	}
+	if stale != nil {
+		return a.refuse("plan_stale", nil)
+	}
+	var p plan
+	if err := json.Unmarshal(data, &p); err != nil {
+		return a.refuse("plan_stale", nil)
+	}
+	have, err := a.importedPrefixes(p.Ledgers)
+	if err != nil {
+		return err
+	}
+	if len(have) > 0 {
+		return a.refuse("already_imported", map[string]any{"prefixes": have})
+	}
+
+	tarPath, settingsPath, storesDir, err := a.backup(root)
+	if err != nil {
+		var unstable errUnstable
+		if errors.As(err, &unstable) {
+			return a.refuse("backup_unstable", nil)
+		}
+		return err
+	}
+	var settings any // null when there is no settings.json
+	if settingsPath != "" {
+		settings = settingsPath
+	}
+	return a.printJSON(map[string]any{"status": "applied", "plan": sha,
+		"backup": map[string]any{"tar": tarPath, "settings": settings, "stores": storesDir}})
+}
+
+// planStale is non-nil when the plan no longer holds (P7 check 3).
+func (a *app) planStale(data []byte, sha, from string) (stale error, err error) {
+	var p plan
+	if fmt.Sprintf("%x", sha256.Sum256(data)) != sha || json.Unmarshal(data, &p) != nil || p.From != owner.Mask(from) {
+		return errors.New("stale"), nil
+	}
+	registered, err := query(store.Path(a.home, "common"), "SELECT root, prefix FROM projects")
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range p.Ledgers {
+		if !l.Included {
+			continue
+		}
+		file, err := os.ReadFile(filepath.Join(from, l.Key, "decisions.md"))
+		if err != nil || fmt.Sprintf("%x", sha256.Sum256(file)) != l.SHA {
+			return errors.New("stale"), nil
+		}
+		for _, r := range registered {
+			root := ""
+			if l.Root != nil {
+				root = *l.Root
+			}
+			if fmt.Sprint(r["prefix"]) == l.Prefix && fmt.Sprint(r["root"]) != root {
+				return errors.New("stale"), nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+// importedPrefixes returns the sorted prefixes of included ledgers whose project
+// file already holds an entry (P7 check 4).
+func (a *app) importedPrefixes(ledgers []*ledger) ([]string, error) {
+	have := []string{}
+	for _, l := range ledgers {
+		if !l.Included {
+			continue
+		}
+		rows, err := query(store.Path(a.home, "common"), "SELECT project_key FROM projects WHERE prefix = ?", l.Prefix)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			path := store.Path(a.home, fmt.Sprint(r["project_key"]))
+			if _, err := os.Stat(path); err != nil {
+				continue
+			}
+			n, err := query(path, "SELECT COUNT(*) AS n FROM entries")
+			if err != nil {
+				return nil, err
+			}
+			if fmt.Sprint(n[0]["n"]) != "0" {
+				have = append(have, l.Prefix)
+			}
+		}
+	}
+	slices.Sort(have)
+	return slices.Compact(have), nil
+}
+
+type errUnstable struct{}
+
+func (errUnstable) Error() string {
+	return "backup_unstable: the 0.25 state changed while it was copied"
+}
+
+// backup writes the three backups of P8 under PA_HOME/backups in order. root is
+// the 0.25 state folder. settingsPath is empty when settings.json is missing.
+func (a *app) backup(root string) (tarPath, settingsPath, storesDir string, err error) {
+	dir := filepath.Join(a.home, "backups")
+	if err = os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	if err = os.Chmod(dir, 0o700); err != nil {
+		return
+	}
+	ts := a.now.Format("20060102T150405Z")
+	// free is the first unused name: name, then -2, -3 ... before the extension.
+	free := func(base, ext string) string {
+		path := filepath.Join(dir, base+ext)
+		for n := 2; ; n++ {
+			if _, e := os.Lstat(path); errors.Is(e, fs.ErrNotExist) {
+				return path
+			}
+			path = filepath.Join(dir, base+"-"+strconv.Itoa(n)+ext)
+		}
+	}
+
+	tarPath = free("lh025-"+ts, ".tar")
+	for try := 0; ; try++ { // a live folder gets one more try
+		if err = writeTar(tarPath, root); err == nil {
+			break
+		}
+		os.Remove(tarPath)
+		if _, ok := err.(errUnstable); !ok || try == 1 {
+			return
+		}
+	}
+
+	claude, err := paths.ClaudeHome()
+	if err != nil {
+		return
+	}
+	if data, e := os.ReadFile(filepath.Join(claude, "settings.json")); e == nil {
+		settingsPath = free("lh025-"+ts+".settings", ".json")
+		if err = writeNew(settingsPath, data); err != nil {
+			return
+		}
+	} else if !errors.Is(e, fs.ErrNotExist) {
+		err = e
+		return
+	}
+
+	storesDir = free("pre-import-"+ts, "")
+	if err = os.Mkdir(storesDir, 0o700); err != nil {
+		return
+	}
+	for _, path := range a.files {
+		if err = copyStore(path, filepath.Join(storesDir, filepath.Base(path))); err != nil {
+			return
+		}
+	}
+	return
+}
+
+// writeNew writes a new file with mode 0600; it never overwrites.
+func writeNew(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	return errors.Join(err, f.Chmod(0o600), f.Close())
+}
+
+// copyStore makes one consistent copy of a store file.
+func copyStore(src, dst string) error {
+	db, err := store.OpenRead(src)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if _, err := db.Exec("VACUUM INTO ?", dst); err != nil {
+		return err
+	}
+	return os.Chmod(dst, 0o600)
+}
+
+// writeTar writes an uncompressed tar of the folder root into path (mode 0600).
+// Members are named <base of root>/<relative path>; links are stored as links.
+// It then lists the tar and compares it with what it read (P8).
+func writeTar(path, root string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := f.Chmod(0o600); err != nil {
+		return err
+	}
+	tw := tar.NewWriter(f)
+	base := filepath.Base(root)
+	sizes := map[string]int64{} // regular members and their sizes, by file path
+	names := map[string]string{}
+	err = filepath.WalkDir(root, func(file string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // gone while we walk
+		} else if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		link := ""
+		if info.Mode()&fs.ModeSymlink != 0 {
+			if link, err = os.Readlink(file); err != nil {
+				return err
+			}
+		}
+		if !info.Mode().IsRegular() && !info.IsDir() && link == "" {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, file)
+		hdr, err := tar.FileInfoHeader(info, link)
+		if err != nil {
+			return err
+		}
+		hdr.Name = filepath.ToSlash(filepath.Join(base, rel))
+		if info.IsDir() {
+			hdr.Name += "/"
+		}
+		var body []byte
+		if info.Mode().IsRegular() {
+			// Read once more when the size moved under us.
+			for try := 0; try < 2; try++ {
+				if body, err = os.ReadFile(file); errors.Is(err, fs.ErrNotExist) {
+					return nil
+				} else if err != nil {
+					return err
+				}
+				if cur, e := os.Lstat(file); e == nil && cur.Size() == int64(len(body)) {
+					break
+				}
+			}
+			hdr.Size = int64(len(body))
+			sizes[file], names[file] = hdr.Size, hdr.Name
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		_, err = tw.Write(body)
+		return err
+	})
+	if err = errors.Join(err, tw.Close(), f.Sync()); err != nil {
+		return err
+	}
+
+	// List the tar and compare it with the files that were read.
+	r, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	listed := map[string]int64{}
+	for tr := tar.NewReader(r); ; {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		} else if err != nil {
+			return err
+		}
+		if hdr.Typeflag == tar.TypeReg {
+			listed[hdr.Name] = hdr.Size
+		}
+	}
+	if len(listed) != len(sizes) {
+		return errUnstable{}
+	}
+	for file, size := range sizes {
+		now, err := os.Lstat(file)
+		if listed[names[file]] != size || err != nil || now.Size() != size {
+			return errUnstable{}
+		}
+	}
+	return nil
+}
