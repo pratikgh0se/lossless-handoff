@@ -501,7 +501,12 @@ func (a *app) importLedger(planned, fresh *ledger) (ledgerResult, error) {
 			return res, err
 		}
 	}
-	res.Imported = len(rows)
+	// Count the imported entries from the file, not from memory, so that the
+	// 12.5 step 3 sum check sees a lost row.
+	if err := db.QueryRow("SELECT COUNT(*) FROM import_map m JOIN entries e ON e.id = m.new_id WHERE m.ledger_key = ?",
+		planned.Key).Scan(&res.Imported); err != nil {
+		return res, err
+	}
 	if res.NoLink, err = writeLinks(db, rows); err != nil {
 		return res, err
 	}

@@ -63,23 +63,12 @@ type ledgerLine struct {
 // parseLedgerLine reads one trimmed line by G1. A `user:` suffix is split off
 // first (12.3).
 func parseLedgerLine(line string) (l ledgerLine, ok bool) {
-	if i := strings.LastIndex(line, ` | user: "`); i >= 0 && strings.HasSuffix(line[i+len(` | user: "`):], `"`) {
-		l.quote, l.hasQuote = strings.TrimSuffix(line[i+len(` | user: "`):], `"`), true
-		line = line[:i]
-	}
-	var m []string
-	switch {
-	case resolved.MatchString(line):
-		m, l.form = resolved.FindStringSubmatch(line), "res"
-	case superseded.MatchString(line):
-		m, l.form = superseded.FindStringSubmatch(line), "sup"
-	case withWhy.MatchString(line):
-		m, l.form = withWhy.FindStringSubmatch(line), "act"
-	case noWhy.MatchString(line):
-		m, l.form = noWhy.FindStringSubmatch(line), "nowhy"
-	default:
+	line = l.splitQuote(line)
+	m, form := matchLedgerForm(line)
+	if m == nil {
 		return l, false
 	}
+	l.form = form
 	num, err := strconv.Atoi(m[1])
 	if err != nil || num < 1 {
 		return l, false
@@ -93,19 +82,47 @@ func parseLedgerLine(line string) (l ledgerLine, ok bool) {
 		l.changed, l.text, l.reason = m[3], m[4], m[5]
 	}
 	if l.form == "act" || l.form == "nowhy" {
-		l.text = m[3]
-		l.changed = l.date
-		if l.form == "act" {
-			l.why = m[4]
-		}
-		if tag := tagged.FindStringSubmatch(l.text); tag != nil {
-			l.kind, l.text = tag[1], l.text[len(tag[0]):]
-		}
-		if notAText.MatchString(l.text) {
-			return l, false
-		}
+		return l, l.fillActive(m)
 	}
 	return l, true
+}
+
+// splitQuote removes a `user:` suffix from line and keeps it in l.
+func (l *ledgerLine) splitQuote(line string) string {
+	if i := strings.LastIndex(line, ` | user: "`); i >= 0 && strings.HasSuffix(line[i+len(` | user: "`):], `"`) {
+		l.quote, l.hasQuote = strings.TrimSuffix(line[i+len(` | user: "`):], `"`), true
+		line = line[:i]
+	}
+	return line
+}
+
+// matchLedgerForm returns the match of the first form that fits, or nil.
+func matchLedgerForm(line string) (m []string, form string) {
+	switch {
+	case resolved.MatchString(line):
+		return resolved.FindStringSubmatch(line), "res"
+	case superseded.MatchString(line):
+		return superseded.FindStringSubmatch(line), "sup"
+	case withWhy.MatchString(line):
+		return withWhy.FindStringSubmatch(line), "act"
+	case noWhy.MatchString(line):
+		return noWhy.FindStringSubmatch(line), "nowhy"
+	}
+	return nil, ""
+}
+
+// fillActive sets the fields of an act or nowhy line. It reports false when the
+// text is not a text.
+func (l *ledgerLine) fillActive(m []string) bool {
+	l.text = m[3]
+	l.changed = l.date
+	if l.form == "act" {
+		l.why = m[4]
+	}
+	if tag := tagged.FindStringSubmatch(l.text); tag != nil {
+		l.kind, l.text = tag[1], l.text[len(tag[0]):]
+	}
+	return !notAText.MatchString(l.text)
 }
 
 type duplicateID struct {
@@ -170,10 +187,7 @@ func readLedger(key, path string, now time.Time) (l *ledger, active int, err err
 	if err != nil {
 		return nil, 0, err
 	}
-	l = &ledger{Key: owner.Mask(key), Path: owner.Mask(path), SHA: fmt.Sprintf("%x", sha256.Sum256(data)),
-		Unparsed: []int{}, Duplicates: []*duplicateID{}, Stale: []string{}}
-	l.Counts.Form = map[string]int{"act": 0, "nowhy": 0, "sup": 0, "res": 0}
-	l.Counts.Kind = map[string]int{"rule": 0, "decision": 0, "task": 0}
+	l = newLedger(key, path, data)
 	first := map[int]int{} // D number to its line
 	again := map[int]*duplicateID{}
 	pieces := strings.Split(string(data), "\n")
@@ -194,31 +208,15 @@ func readLedger(key, path string, now time.Time) (l *ledger, active int, err err
 			l.Unparsed = append(l.Unparsed, i+1)
 			continue
 		}
-		id := fmt.Sprintf("D%d", e.num)
-		if kept, seen := first[e.num]; seen {
-			if again[e.num] == nil {
-				again[e.num] = &duplicateID{ID: id, Kept: kept}
-				l.Duplicates = append(l.Duplicates, again[e.num])
-			}
-			again[e.num].Other = append(again[e.num].Other, i+1)
-			l.extra++
+		if l.noteDuplicate(e, i+1, first, again) {
 			continue
 		}
-		first[e.num] = i + 1
 		l.accepted = append(l.accepted, fileLine{i + 1, line, e})
 		l.Counts.Form[e.form]++
 		l.Counts.Kind[e.kind]++
-		if e.form != "act" && e.form != "nowhy" {
-			continue
-		}
-		active++
-		switch e.kind {
-		case "rule":
-			l.rules = append(l.rules, e)
-		case "task":
-			if date, err := time.Parse(time.DateOnly, e.date); err == nil && now.Sub(date) > staleTask {
-				l.Stale = append(l.Stale, id)
-			}
+		if e.form == "act" || e.form == "nowhy" {
+			active++
+			l.noteActive(e, now)
 		}
 	}
 	if l.root != "" {
@@ -226,6 +224,44 @@ func readLedger(key, path string, now time.Time) (l *ledger, active int, err err
 		l.Root = &masked
 	}
 	return l, active, nil
+}
+
+// newLedger makes an empty ledger for the file data.
+func newLedger(key, path string, data []byte) *ledger {
+	l := &ledger{Key: owner.Mask(key), Path: owner.Mask(path), SHA: fmt.Sprintf("%x", sha256.Sum256(data)),
+		Unparsed: []int{}, Duplicates: []*duplicateID{}, Stale: []string{}}
+	l.Counts.Form = map[string]int{"act": 0, "nowhy": 0, "sup": 0, "res": 0}
+	l.Counts.Kind = map[string]int{"rule": 0, "decision": 0, "task": 0}
+	return l
+}
+
+// noteDuplicate records a repeated D number and reports true. For a new D number
+// it records the line in first and reports false.
+func (l *ledger) noteDuplicate(e ledgerLine, line int, first map[int]int, again map[int]*duplicateID) bool {
+	kept, seen := first[e.num]
+	if !seen {
+		first[e.num] = line
+		return false
+	}
+	if again[e.num] == nil {
+		again[e.num] = &duplicateID{ID: fmt.Sprintf("D%d", e.num), Kept: kept}
+		l.Duplicates = append(l.Duplicates, again[e.num])
+	}
+	again[e.num].Other = append(again[e.num].Other, line)
+	l.extra++
+	return true
+}
+
+// noteActive keeps an active rule and lists an active task that is stale.
+func (l *ledger) noteActive(e ledgerLine, now time.Time) {
+	switch e.kind {
+	case "rule":
+		l.rules = append(l.rules, e)
+	case "task":
+		if date, err := time.Parse(time.DateOnly, e.date); err == nil && now.Sub(date) > staleTask {
+			l.Stale = append(l.Stale, fmt.Sprintf("D%d", e.num))
+		}
+	}
 }
 
 // duplicateRules groups the active rules that two or more included ledgers hold
