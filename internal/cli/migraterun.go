@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
@@ -729,4 +731,119 @@ func (a *app) finishRun(sha, from string, backup map[string]any, results []ledge
 			"duplicates": r.Duplicates, "cut": r.Cut, "no_link": r.NoLink, "no_source": r.NoSource})
 	}
 	return nil
+}
+
+// migrateCmd is the entry of `pa migrate`. It refuses the commands of a later
+// stage (P4) before every other check, runs `pa migrate status`, and passes
+// every other form to migrate.
+func (a *app) migrateCmd(args []string) error {
+	if ok, err := a.notBuilt(args, "review", "fable-pass", "rollback"); ok {
+		return err
+	}
+	flags := flag.NewFlagSet("migrate", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.String("from", "", "")
+	flags.String("plan", "", "")
+	if rest, err := parse(flags, args); err == nil && len(rest) == 1 && rest[0] == "status" {
+		return a.migrateStatus()
+	}
+	return a.migrate(args)
+}
+
+// notBuilt prints the refusal of P4 when args hold a command or flag of a later
+// stage. It runs before every other check, so before flag parsing.
+func (a *app) notBuilt(args []string, later ...string) (bool, error) {
+	for _, arg := range args {
+		for _, word := range later {
+			if arg == word || (word[0] == '-' && len(arg) > len(word) && arg[:len(word)+1] == word+"=") {
+				return true, a.refuse("not_built", nil)
+			}
+		}
+	}
+	return false, nil
+}
+
+// install and uninstall hold only their later-stage refusals in step 3.
+func (a *app) install(args []string) error {
+	if ok, err := a.notBuilt(args, "--switch"); ok {
+		return err
+	}
+	return usageError("usage: pa install --capture [--dry-run]")
+}
+
+func (a *app) uninstall(args []string) error {
+	if ok, err := a.notBuilt(args, "--purge", "--remove-md"); ok {
+		return err
+	}
+	return usageError("usage: pa uninstall [--from-backup]")
+}
+
+// migrateStatus is `pa migrate status` (P15). It writes no store row.
+func (a *app) migrateStatus() error {
+	ledgers, runs := []json.RawMessage{}, 0
+	data, err := os.ReadFile(filepath.Join(a.home, "migrate", "run.json"))
+	if err == nil {
+		var rec struct {
+			Runs []struct {
+				Ledgers []json.RawMessage `json:"ledgers"`
+			} `json:"runs"`
+		}
+		if err := json.Unmarshal(data, &rec); err != nil {
+			return err
+		}
+		runs = len(rec.Runs)
+		for _, r := range rec.Runs {
+			ledgers = append(ledgers, r.Ledgers...)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	active, err := a.activeProjects()
+	if err != nil {
+		return err
+	}
+	projects, err := query(store.Path(a.home, "common"), "SELECT id, prefix, project_key FROM projects")
+	if err != nil {
+		return err
+	}
+	total, reviewed, unreviewed := 0, 0, []string{}
+	for _, p := range projects {
+		path := store.Path(a.home, fmt.Sprint(p["project_key"]))
+		if !slices.Contains(a.files, path) {
+			continue
+		}
+		rows, err := query(path, `SELECT count(*) AS n, coalesce(sum(EXISTS (SELECT 1 FROM questions q
+			WHERE q.entry_id = e.id AND q.status = 'answered' AND q.reasons LIKE '%"review"%')), 0) AS done
+			FROM entries e WHERE origin = 'migration' AND kind = 'rule' AND status = 'active'`)
+		if err != nil {
+			return err
+		}
+		n, done := rows[0]["n"].(int64), rows[0]["done"].(int64)
+		total, reviewed = total+int(n), reviewed+int(done)
+		if n > done && active[p["id"].(int64)] {
+			unreviewed = append(unreviewed, fmt.Sprint(p["prefix"]))
+		}
+	}
+	slices.Sort(unreviewed)
+
+	return a.printJSON(map[string]any{"import_done": runs > 0, "ledgers": ledgers, "rules_total": total,
+		"rules_reviewed": reviewed, "active_projects_unreviewed": unreviewed, "switch_ready": false})
+}
+
+// activeProjects is the set of project ids of 12.4: a primary or linked project
+// of the chain of an interactive session with a hook in the last 30 days.
+func (a *app) activeProjects() (map[int64]bool, error) {
+	since := a.now.Add(-30 * 24 * time.Hour).Format(logx.TimeFormat)
+	rows, err := query(store.Path(a.home, "common"), `SELECT DISTINCT c.project_id FROM sessions s
+		JOIN chat_projects c ON c.chain = s.chain AND c.role IN ('primary', 'linked')
+		WHERE s.interactive = 1 AND s.last_hook_at >= ?`, since)
+	if err != nil {
+		return nil, err
+	}
+	ids := map[int64]bool{}
+	for _, r := range rows {
+		ids[r["project_id"].(int64)] = true
+	}
+	return ids, nil
 }
