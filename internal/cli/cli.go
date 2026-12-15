@@ -110,7 +110,9 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 	files, err := openStores(home, now, logEvent)
 	// The guard of pre-tool reads no store file, so a bad one must not stop it.
 	preTool := isHook && len(args) == 2 && args[1] == "pre-tool"
-	if err != nil && !preTool {
+	// The doctor reports a bad store file as a check, so it runs on one.
+	doctor := len(args) > 0 && args[0] == "doctor"
+	if err != nil && !preTool && !doctor {
 		return fail(err)
 	}
 
@@ -122,7 +124,7 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 func (a *app) dispatch(args []string, fail func(error) int) int {
 	commands := a.commands()
 	if len(args) == 0 || commands[args[0]] == nil {
-		return fail(usageError("usage: pa list|show|nightly|hook|save|ask|answer|migrate|changes|install|uninstall"))
+		return fail(usageError("usage: pa list|show|nightly|hook|save|ask|answer|migrate|changes|install|uninstall|doctor"))
 	}
 	if err := commands[args[0]](args[1:]); errors.Is(err, errRefused) {
 		return exitRefused
@@ -179,5 +181,5 @@ func (a *app) printJSON(v any) error {
 func (a *app) commands() map[string]func([]string) error {
 	return map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly, "hook": a.hook, "save": a.save, "ask": a.ask,
 		"answer": a.answer, "migrate": a.migrateCmd, "changes": a.changes,
-		"install": a.install, "uninstall": a.uninstall}
+		"install": a.install, "uninstall": a.uninstall, "doctor": a.doctor}
 }
