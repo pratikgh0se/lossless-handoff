@@ -753,9 +753,17 @@ func (a *app) migrateCmd(args []string) error {
 // notBuilt prints the refusal of P4 when args hold a command or flag of a later
 // stage. It runs before every other check, so before flag parsing.
 func (a *app) notBuilt(args []string, later ...string) (bool, error) {
+	value := false // the arg is the value of the flag before it
 	for _, arg := range args {
+		isValue := value
+		isFlag := strings.HasPrefix(arg, "-")
+		name, _, hasValue := strings.Cut(arg, "=")
+		if isFlag && !strings.HasPrefix(arg, "--") {
+			name = "-" + name // Go flags accept -name as --name
+		}
+		value = isFlag && !hasValue // the flags of these commands take a value
 		for _, word := range later {
-			if arg == word || (word[0] == '-' && len(arg) > len(word) && arg[:len(word)+1] == word+"=") {
+			if (word[0] == '-' && isFlag && name == word) || (word[0] != '-' && !isValue && arg == word) {
 				return true, a.refuse("not_built", nil)
 			}
 		}

@@ -120,9 +120,7 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 	}
 
 	a := &app{home: home, now: now, files: files, stdout: stdout, logEvent: logEvent, storeErr: err}
-	commands := map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly, "hook": a.hook, "save": a.save, "ask": a.ask,
-		"answer": a.answer, "migrate": a.migrateCmd, "changes": a.changes,
-		"install": a.install, "uninstall": a.uninstall}
+	commands := a.commands()
 	if len(args) == 0 || commands[args[0]] == nil {
 		return fail(usageError("usage: pa list|show|nightly|hook|save|ask|answer|migrate|changes|install|uninstall"))
 	}
@@ -165,4 +163,11 @@ func (a *app) printJSON(v any) error {
 	enc := json.NewEncoder(a.stdout)
 	enc.SetEscapeHTML(false)
 	return enc.Encode(v)
+}
+
+// commands maps each command name of `pa` to its function.
+func (a *app) commands() map[string]func([]string) error {
+	return map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly, "hook": a.hook, "save": a.save, "ask": a.ask,
+		"answer": a.answer, "migrate": a.migrateCmd, "changes": a.changes,
+		"install": a.install, "uninstall": a.uninstall}
 }
