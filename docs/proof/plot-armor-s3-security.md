@@ -9,8 +9,9 @@ The audit confirmed no vulnerability. It found 4 leads that need validation. All
 | Run | Date (UTC) | Source | Profile | Scope | Agents | Findings |
 |---|---|---|---|---|---|---|
 | run-5 | 2026-12-15 | `18b343f` | full, standard profile, budget-limited partial pass | S3 diff `186263a..18b343f`: hook entry (session-start, pre-compact, session-end, post-tool, post-tool-failure, pre-tool), spool write and replay, chain join, chain repair and merge in `pa nightly`, pre-tool guard and brief id check | 29 of 32 (4 recon, 12 hunters, 4 critics, 5 candidate verifiers, 4 record verifiers); 6 units deferred | 5 |
+| run-7 | 2026-12-15 | `83638dd` | full, standard profile, scoped second pass | the 4 units that run-5 deferred: log writer and masked log fields, pre-tool store-open failure path, hook-run write lifecycle, chain-apply store writes | 13 of 14 (4 recon, 5 hunters, 3 critics) | 0 |
 
-The run was a source check only. The host could not give a sandbox with all the controls that the audit skill needs, so no target code ran inside the audit. Both validators of the audit skill (`validate-findings.cjs` and `validate-coverage-ledger.cjs`) passed on the final files.
+Run-7 is a second pass on the 4 units that run-5 deferred (section Run-7 below). Both runs were source checks only. The host could not give a sandbox with all the controls that the audit skill needs, so no target code ran inside the audit. Both validators of the audit skill (`validate-findings.cjs` and `validate-coverage-ledger.cjs`) passed on the final files.
 
 ## Findings
 
@@ -48,12 +49,38 @@ The first fix refused more records at replay. 2 frozen tests failed with those r
 - **Deferred units** (wave 3 was the last hunter wave of the budget plan):
   1. A hook write that read the chain before a nightly merge commits can leave an `owner_inputs`, `receipts` or `deliveries` row on the merged-away chain. Owner: f21.
   2. Replay does not bind the project and sid of a spooled `key_moment` or `guard_block`. No reader of these rows exists in S3, and the guard now covers `spool/`. Owner: f22.
-  3. The order and concurrency of spool replay across parallel hook processes (a record applied twice, a partial apply after a crash, `keep()` when the store is busy). Owner: f23.
-  4. The log writer and the masks of the new log fields (line size, file mode, link on the log path, a newline in a session id). Owner: f23.
-  5. The pre-tool path after a store-open failure: whether the guard still denies, and what store setup does with a planted file in `PA_HOME/stores`. Owner: f23.
-  6. The write side of chain apply in `spool.go` (join, clear and provisional chain SQL) under a model-chosen sequence of valid session records. Owner: f23.
+  3. The order and concurrency of spool replay across parallel hook processes (a record applied twice, a partial apply after a crash, `keep()` when the store is busy). Owner: f23, covered by run-7.
+  4. The log writer and the masks of the new log fields (line size, file mode, link on the log path, a newline in a session id). Owner: f23, covered by run-7.
+  5. The pre-tool path after a store-open failure: whether the guard still denies, and what store setup does with a planted file in `PA_HOME/stores`. Owner: f23, covered by run-7.
+  6. The write side of chain apply in `spool.go` (join, clear and provisional chain SQL) under a model-chosen sequence of valid session records. Owner: f23, covered by run-7.
 - **Partial coverage:** this run is budget-limited and calls itself a partial pass. It makes no claim of complete coverage.
 - **Out of scope:** files outside the S3 diff, the Python 0.25 hooks, `install.sh` and `tests/`. The same-user tamper limits of LLD 11.5 are accepted by the owner and are not findings.
+
+## Run-7: second pass on the 4 deferred units
+
+Run-7 confirmed no vulnerability, and no hunter raised a candidate. It ran 2 hunter waves and 3 coverage critics, and the final-clean critic was clean. The values that reach the log, chain names and spool records with no cap (`session_id`, `agent_id`, `source`, `tool_name`) come from Claude Code, not from the model. Log lines are JSON-encoded, so a field cannot forge a line.
+
+### Run-7 coverage
+
+| Unit | Area | Status | Note |
+|---|---|---|---|
+| U701 | log writer and masked log fields | covered | json lines stop forged lines; no cap for each field |
+| U702 | pre-tool store-open failure path | covered | deny rules run before the store error; brief and interactive checks skip |
+| U703 | hook-run write lifecycle | covered | double replay is idempotent; wave 2 added the stdin read and the spool folder |
+| U704 | chain-apply store writes | covered | join re-checks its predecessor under the write lock |
+
+### Run-7 findings
+
+| # | Finding | Unit | Verdict | Owner |
+|---|---|---|---|---|
+
+Run-7 raised no candidate.
+
+### Run-7 gaps and notes
+
+- **Deferred:** hook events other than pre-tool stop before `hook()` when a store file cannot be opened, so the owner words of that event are neither written nor spooled. The budget could not pay for a third wave. Owner: f25 (proposed).
+- **Out of scope:** the cost of the brief id check. `badIDs` opens a store once for each distinct id in a model-written prompt, and `tmp/brief` marks have no sweep. Owner: f25 (proposed).
+- **Hardening notes:** caps for log fields and brief ids, a stdin cap, sweeps of `spool/bad`, `tmp/spool-*` and `tmp/brief`, a limit for kept-file retries, the `<x>:<n>` sid form on the direct start, a uuid charset in `checkMarks`, and flock timeouts. None of these crosses a boundary. Owner: f26 (proposed).
 
 ## Verdicts on the check notes of steps 1 to 6
 
@@ -82,5 +109,6 @@ The first fix refused more records at replay. 2 frozen tests failed with those r
 ## Sources
 
 - run-5 report: `~/security-audit-skill/lossless-handoff/run-5/REPORT.md` (local, not in the repo)
+- run-7 report: `~/security-audit-skill/lossless-handoff/run-7/REPORT.md` (local, not in the repo)
 - Contract change v5 with rulings O8 to O11: approved by the owner (zenkai D21 of `s3-capture-hooks`).
 - Relaxed-rule proof: `.zenkai/s3-capture-hooks/evidence/s07-relaxed-rules.txt`.
