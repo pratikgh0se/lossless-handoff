@@ -37,13 +37,13 @@ var skippedKeys = []string{"p12-", "hook-probe-", "lh-live-test-", "agent-a"}
 // The grammar G1 of B.4.
 const (
 	lineStart = `^- D(\d+) \[(\d{4}-\d{2}-\d{2})\] `
-	edgeDate  = ` \[\d{4}-\d{2}-\d{2}\]: `
+	edgeDate  = ` \[(\d{4}-\d{2}-\d{2})\]: `
 )
 
 var (
-	resolved   = regexp.MustCompile(lineStart + `RESOLVED` + edgeDate + `.+? \| was: .+$`)
-	superseded = regexp.MustCompile(lineStart + `SUPERSEDED by D\d+` + edgeDate + `.+? \| because: .+$`)
-	withWhy    = regexp.MustCompile(lineStart + `(.+?) \| why: .+$`)
+	resolved   = regexp.MustCompile(lineStart + `RESOLVED` + edgeDate + `(.+?) \| was: (.+)$`)
+	superseded = regexp.MustCompile(lineStart + `SUPERSEDED by D(\d+)` + edgeDate + `(.+?) \| because: .+$`)
+	withWhy    = regexp.MustCompile(lineStart + `(.+?) \| why: (.+)$`)
 	noWhy      = regexp.MustCompile(lineStart + `(.+)$`)
 	tagged     = regexp.MustCompile(`^\[(rule|decision|task)\] `)
 	notAText   = regexp.MustCompile(`^(?:SUPERSEDED|RESOLVED|[A-Z]{2,}(?: \[|:| \d{4}-\d{2}-\d{2}))`)
@@ -53,42 +53,76 @@ type ledgerLine struct {
 	num              int
 	form, kind, text string
 	date             string
+	why, reason      string // act: why; res: the text after "| was: "
+	changed          string // sup, res: the second date
+	by               int    // sup: the D number that replaces this one
+	quote            string // the user: suffix
+	hasQuote         bool
 }
 
 // parseLedgerLine reads one trimmed line by G1. A `user:` suffix is split off
 // first (12.3).
 func parseLedgerLine(line string) (l ledgerLine, ok bool) {
-	if i := strings.LastIndex(line, ` | user: "`); i >= 0 && strings.HasSuffix(line[i+len(` | user: "`):], `"`) {
-		line = line[:i]
-	}
-	var m []string
-	switch {
-	case resolved.MatchString(line):
-		m, l.form = resolved.FindStringSubmatch(line), "res"
-	case superseded.MatchString(line):
-		m, l.form = superseded.FindStringSubmatch(line), "sup"
-	case withWhy.MatchString(line):
-		m, l.form = withWhy.FindStringSubmatch(line), "act"
-	case noWhy.MatchString(line):
-		m, l.form = noWhy.FindStringSubmatch(line), "nowhy"
-	default:
+	line = l.splitQuote(line)
+	m, form := matchLedgerForm(line)
+	if m == nil {
 		return l, false
 	}
+	l.form = form
 	num, err := strconv.Atoi(m[1])
 	if err != nil || num < 1 {
 		return l, false
 	}
 	l.num, l.date, l.kind = num, m[2], "decision"
+	switch l.form {
+	case "sup":
+		l.by, _ = strconv.Atoi(m[3])
+		l.changed, l.text = m[4], m[5]
+	case "res":
+		l.changed, l.text, l.reason = m[3], m[4], m[5]
+	}
 	if l.form == "act" || l.form == "nowhy" {
-		l.text = m[3]
-		if tag := tagged.FindStringSubmatch(l.text); tag != nil {
-			l.kind, l.text = tag[1], l.text[len(tag[0]):]
-		}
-		if notAText.MatchString(l.text) {
-			return l, false
-		}
+		return l, l.fillActive(m)
 	}
 	return l, true
+}
+
+// splitQuote removes a `user:` suffix from line and keeps it in l.
+func (l *ledgerLine) splitQuote(line string) string {
+	if i := strings.LastIndex(line, ` | user: "`); i >= 0 && strings.HasSuffix(line[i+len(` | user: "`):], `"`) {
+		l.quote, l.hasQuote = strings.TrimSuffix(line[i+len(` | user: "`):], `"`), true
+		line = line[:i]
+	}
+	return line
+}
+
+// matchLedgerForm returns the match of the first form that fits, or nil.
+func matchLedgerForm(line string) (m []string, form string) {
+	switch {
+	case resolved.MatchString(line):
+		return resolved.FindStringSubmatch(line), "res"
+	case superseded.MatchString(line):
+		return superseded.FindStringSubmatch(line), "sup"
+	case withWhy.MatchString(line):
+		return withWhy.FindStringSubmatch(line), "act"
+	case noWhy.MatchString(line):
+		return noWhy.FindStringSubmatch(line), "nowhy"
+	}
+	return nil, ""
+}
+
+// fillActive sets the fields of an act or nowhy line. It reports false when the
+// text is not a text.
+func (l *ledgerLine) fillActive(m []string) bool {
+	l.text = m[3]
+	l.changed = l.date
+	if l.form == "act" {
+		l.why = m[4]
+	}
+	if tag := tagged.FindStringSubmatch(l.text); tag != nil {
+		l.kind, l.text = tag[1], l.text[len(tag[0]):]
+	}
+	return !notAText.MatchString(l.text)
 }
 
 type duplicateID struct {
@@ -115,6 +149,17 @@ type ledger struct {
 
 	root  string       // unmasked
 	rules []ledgerLine // the active rules
+
+	lines, parsed int        // P10
+	accepted      []fileLine // the first line of each D number, in file order
+	extra         int        // the duplicate lines
+}
+
+// fileLine is a ledger line that G1 accepts.
+type fileLine struct {
+	no  int
+	raw string
+	ledgerLine
 }
 
 type duplicateRule struct {
@@ -142,13 +187,14 @@ func readLedger(key, path string, now time.Time) (l *ledger, active int, err err
 	if err != nil {
 		return nil, 0, err
 	}
-	l = &ledger{Key: owner.Mask(key), Path: owner.Mask(path), SHA: fmt.Sprintf("%x", sha256.Sum256(data)),
-		Unparsed: []int{}, Duplicates: []*duplicateID{}, Stale: []string{}}
-	l.Counts.Form = map[string]int{"act": 0, "nowhy": 0, "sup": 0, "res": 0}
-	l.Counts.Kind = map[string]int{"rule": 0, "decision": 0, "task": 0}
+	l = newLedger(key, path, data)
 	first := map[int]int{} // D number to its line
 	again := map[int]*duplicateID{}
-	for i, line := range strings.Split(string(data), "\n") {
+	pieces := strings.Split(string(data), "\n")
+	if l.lines = len(pieces); pieces[l.lines-1] == "" {
+		l.lines--
+	}
+	for i, line := range pieces {
 		line = strings.TrimSpace(line)
 		if root, ok := strings.CutPrefix(line, ledgerHeader); ok && l.root == "" {
 			l.root = strings.TrimSpace(root)
@@ -156,34 +202,21 @@ func readLedger(key, path string, now time.Time) (l *ledger, active int, err err
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "<!--") {
 			continue
 		}
+		l.parsed++
 		e, ok := parseLedgerLine(line)
 		if !ok {
 			l.Unparsed = append(l.Unparsed, i+1)
 			continue
 		}
-		id := fmt.Sprintf("D%d", e.num)
-		if kept, seen := first[e.num]; seen {
-			if again[e.num] == nil {
-				again[e.num] = &duplicateID{ID: id, Kept: kept}
-				l.Duplicates = append(l.Duplicates, again[e.num])
-			}
-			again[e.num].Other = append(again[e.num].Other, i+1)
+		if l.noteDuplicate(e, i+1, first, again) {
 			continue
 		}
-		first[e.num] = i + 1
+		l.accepted = append(l.accepted, fileLine{i + 1, line, e})
 		l.Counts.Form[e.form]++
 		l.Counts.Kind[e.kind]++
-		if e.form != "act" && e.form != "nowhy" {
-			continue
-		}
-		active++
-		switch e.kind {
-		case "rule":
-			l.rules = append(l.rules, e)
-		case "task":
-			if date, err := time.Parse(time.DateOnly, e.date); err == nil && now.Sub(date) > staleTask {
-				l.Stale = append(l.Stale, id)
-			}
+		if e.form == "act" || e.form == "nowhy" {
+			active++
+			l.noteActive(e, now)
 		}
 	}
 	if l.root != "" {
@@ -191,6 +224,44 @@ func readLedger(key, path string, now time.Time) (l *ledger, active int, err err
 		l.Root = &masked
 	}
 	return l, active, nil
+}
+
+// newLedger makes an empty ledger for the file data.
+func newLedger(key, path string, data []byte) *ledger {
+	l := &ledger{Key: owner.Mask(key), Path: owner.Mask(path), SHA: fmt.Sprintf("%x", sha256.Sum256(data)),
+		Unparsed: []int{}, Duplicates: []*duplicateID{}, Stale: []string{}}
+	l.Counts.Form = map[string]int{"act": 0, "nowhy": 0, "sup": 0, "res": 0}
+	l.Counts.Kind = map[string]int{"rule": 0, "decision": 0, "task": 0}
+	return l
+}
+
+// noteDuplicate records a repeated D number and reports true. For a new D number
+// it records the line in first and reports false.
+func (l *ledger) noteDuplicate(e ledgerLine, line int, first map[int]int, again map[int]*duplicateID) bool {
+	kept, seen := first[e.num]
+	if !seen {
+		first[e.num] = line
+		return false
+	}
+	if again[e.num] == nil {
+		again[e.num] = &duplicateID{ID: fmt.Sprintf("D%d", e.num), Kept: kept}
+		l.Duplicates = append(l.Duplicates, again[e.num])
+	}
+	again[e.num].Other = append(again[e.num].Other, line)
+	l.extra++
+	return true
+}
+
+// noteActive keeps an active rule and lists an active task that is stale.
+func (l *ledger) noteActive(e ledgerLine, now time.Time) {
+	switch e.kind {
+	case "rule":
+		l.rules = append(l.rules, e)
+	case "task":
+		if date, err := time.Parse(time.DateOnly, e.date); err == nil && now.Sub(date) > staleTask {
+			l.Stale = append(l.Stale, fmt.Sprintf("D%d", e.num))
+		}
+	}
 }
 
 // duplicateRules groups the active rules that two or more included ledgers hold
@@ -309,33 +380,78 @@ func (a *app) writeFile(path string, data []byte) error {
 	return os.Rename(f.Name(), path)
 }
 
-// migrate runs `pa migrate plan` (12.2). It reads the ledgers and writes only
-// migrate/plan.json and plan.md.
+// resolveFrom makes the --from folder absolute and resolves its links (P7). The
+// default is the 0.25 projects folder under HOME.
+func resolveFrom(from string) (string, error) {
+	if from == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		from = filepath.Join(home, ".local", "state", "claude-handoffs", "projects")
+	}
+	abs, err := filepath.Abs(from)
+	if err == nil {
+		abs, err = filepath.EvalSymlinks(abs)
+	}
+	if err == nil {
+		var info os.FileInfo
+		if info, err = os.Stat(abs); err == nil && !info.IsDir() {
+			err = errors.New("not a folder")
+		}
+	}
+	if err != nil {
+		return "", usageError("usage: --from: " + err.Error())
+	}
+	return abs, nil
+}
+
+// migrate runs `pa migrate plan` (12.2) or `pa migrate run`. The plan reads the
+// ledgers and writes only migrate/plan.json and plan.md.
 func (a *app) migrate(args []string) error {
 	flags := flag.NewFlagSet("migrate", flag.ContinueOnError)
 	from := flags.String("from", "", "")
+	planSHA := flags.String("plan", "", "")
 	rest, err := parse(flags, args)
 	if err != nil {
 		return err
 	}
-	if len(rest) != 1 || rest[0] != "plan" {
-		return usageError("usage: pa migrate plan [--from <folder>]")
-	}
-	if *from == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
+	if len(rest) == 1 && rest[0] == "run" {
+		if *planSHA == "" {
+			return usageError("usage: pa migrate run --plan <sha> [--from <folder>]")
 		}
-		*from = filepath.Join(home, ".local", "state", "claude-handoffs", "projects")
+		return a.migrateRun(*planSHA, *from)
+	}
+	if len(rest) != 1 || rest[0] != "plan" {
+		return usageError("usage: pa migrate plan|run [--from <folder>]")
+	}
+	if *from, err = resolveFrom(*from); err != nil {
+		return err
 	}
 	entries, err := os.ReadDir(*from) // sorted by name, so by key
 	if err != nil {
-		return usageError("usage: --from: " + err.Error())
+		return err
 	}
 	p := plan{Version: 1, From: owner.Mask(*from), Ledgers: []*ledger{}, Active: []string{}}
+	if err := a.collectLedgers(&p, *from, entries); err != nil {
+		return err
+	}
+	slices.SortFunc(p.Ledgers, func(x, y *ledger) int { return cmp.Compare(x.Key, y.Key) })
+	if err := a.prefixes(p.Ledgers); err != nil {
+		return err
+	}
+	p.Rules = duplicateRules(p.Ledgers)
+	p.Fable.Calls = int(math.Ceil(float64(p.Fable.Entries) / passBatch))
+	p.Fable.Cost = callBound * float64(p.Fable.Calls)
+
+	return a.writePlan(&p)
+}
+
+// collectLedgers reads each ledger folder of from into p, in entry order.
+func (a *app) collectLedgers(p *plan, from string, entries []os.DirEntry) error {
 	for _, entry := range entries {
 		key := entry.Name()
-		path := filepath.Join(*from, key, "decisions.md")
+		path := filepath.Join(from, key, "decisions.md")
 		info, err := os.Stat(path)
 		if errors.Is(err, fs.ErrNotExist) || !entry.IsDir() {
 			continue
@@ -350,14 +466,7 @@ func (a *app) migrate(args []string) error {
 		if err != nil {
 			return err
 		}
-		skip := ""
-		switch {
-		case slices.ContainsFunc(skippedKeys, func(s string) bool { return strings.HasPrefix(key, s) }):
-			skip = "key_prefix"
-		// A scratch PA_HOME skips nothing (B.5).
-		case l.root != "" && !paths.Scratch(a.home) && paths.Scratch(l.root):
-			skip = "scratch_root"
-		}
+		skip := a.skipReason(key, l)
 		if l.Included = skip == ""; !l.Included {
 			l.Skip = &skip
 		} else {
@@ -365,25 +474,35 @@ func (a *app) migrate(args []string) error {
 		}
 		p.Ledgers = append(p.Ledgers, l)
 	}
-	slices.SortFunc(p.Ledgers, func(x, y *ledger) int { return cmp.Compare(x.Key, y.Key) })
-	if err := a.prefixes(p.Ledgers); err != nil {
-		return err
-	}
-	p.Rules = duplicateRules(p.Ledgers)
-	p.Fable.Calls = int(math.Ceil(float64(p.Fable.Entries) / passBatch))
-	p.Fable.Cost = callBound * float64(p.Fable.Calls)
+	return nil
+}
 
+// skipReason is why a ledger is left out of the plan, or "" when it is in.
+func (a *app) skipReason(key string, l *ledger) string {
+	switch {
+	case slices.ContainsFunc(skippedKeys, func(s string) bool { return strings.HasPrefix(key, s) }):
+		return "key_prefix"
+	// A scratch PA_HOME skips nothing (B.5).
+	case l.root != "" && !paths.Scratch(a.home) && paths.Scratch(l.root):
+		return "scratch_root"
+	}
+	return ""
+}
+
+// writePlan writes plan.json and plan.md and prints the plan sha.
+func (a *app) writePlan(p *plan) error {
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return err
 	}
+	data = append(data, '\n')
 	dir := filepath.Join(a.home, "migrate")
-	if err := a.writeFile(filepath.Join(dir, "plan.json"), append(data, '\n')); err != nil {
+	if err := a.writeFile(filepath.Join(dir, "plan.json"), data); err != nil {
 		return err
 	}
 	if err := a.writeFile(filepath.Join(dir, "plan.md"), []byte(p.markdown())); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.stdout, "%s: %d ledgers\n", filepath.Join(dir, "plan.json"), len(p.Ledgers))
+	fmt.Fprintf(a.stdout, "%s: %d ledgers\nsha256 %x\n", filepath.Join(dir, "plan.json"), len(p.Ledgers), sha256.Sum256(data))
 	return nil
 }

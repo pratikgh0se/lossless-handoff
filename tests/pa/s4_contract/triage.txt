@@ -1,0 +1,1 @@
+test_i1_c1d_already_imported: CODE - P7 check 4 says "`already_imported`: the project file of the prefix of an included ledger holds at least one `entries` row", with `"prefixes":["AL"]` and exit 1, and C1-D asserts exactly this, so the test follows the clause and the code breaks it.

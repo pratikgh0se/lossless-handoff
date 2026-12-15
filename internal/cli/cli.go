@@ -100,12 +100,7 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 		return fail(err)
 	}
 	now, ignored := paths.Now(home)
-	logEvent = func(ev string, fields map[string]any) {
-		maskFields(ev, fields)
-		if err := logx.Write(home, now, ev, fields); err != nil {
-			fmt.Fprintln(stderr, "pa: log:", err)
-		}
-	}
+	logEvent = newLogger(home, now, stderr)
 	if ignored {
 		logEvent("pa_now_ignored", nil)
 	}
@@ -115,15 +110,21 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 	files, err := openStores(home, now, logEvent)
 	// The guard of pre-tool reads no store file, so a bad one must not stop it.
 	preTool := isHook && len(args) == 2 && args[1] == "pre-tool"
-	if err != nil && !preTool {
+	// The doctor reports a bad store file as a check, so it runs on one.
+	doctor := len(args) > 0 && args[0] == "doctor"
+	if err != nil && !preTool && !doctor {
 		return fail(err)
 	}
 
 	a := &app{home: home, now: now, files: files, stdout: stdout, logEvent: logEvent, storeErr: err}
-	commands := map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly, "hook": a.hook, "save": a.save, "ask": a.ask,
-		"answer": a.answer, "migrate": a.migrate, "changes": a.changes}
+	return a.dispatch(args, fail)
+}
+
+// dispatch runs the command that args name and returns the exit code.
+func (a *app) dispatch(args []string, fail func(error) int) int {
+	commands := a.commands()
 	if len(args) == 0 || commands[args[0]] == nil {
-		return fail(usageError("usage: pa list|show|nightly|hook|save|ask|answer|migrate|changes"))
+		return fail(usageError("usage: pa list|show|nightly|hook|save|ask|answer|migrate|changes|install|uninstall|doctor"))
 	}
 	if err := commands[args[0]](args[1:]); errors.Is(err, errRefused) {
 		return exitRefused
@@ -131,6 +132,16 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 		return fail(err)
 	}
 	return exitOK
+}
+
+// newLogger returns the function that masks and writes one log line.
+func newLogger(home string, now time.Time, stderr io.Writer) func(string, map[string]any) {
+	return func(ev string, fields map[string]any) {
+		maskFields(ev, fields)
+		if err := logx.Write(home, now, ev, fields); err != nil {
+			fmt.Fprintln(stderr, "pa: log:", err)
+		}
+	}
 }
 
 // openStores creates the common file if it is missing and returns the store files.
@@ -164,4 +175,11 @@ func (a *app) printJSON(v any) error {
 	enc := json.NewEncoder(a.stdout)
 	enc.SetEscapeHTML(false)
 	return enc.Encode(v)
+}
+
+// commands maps each command name of `pa` to its function.
+func (a *app) commands() map[string]func([]string) error {
+	return map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly, "hook": a.hook, "save": a.save, "ask": a.ask,
+		"answer": a.answer, "migrate": a.migrateCmd, "changes": a.changes,
+		"install": a.install, "uninstall": a.uninstall, "doctor": a.doctor}
 }
