@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
@@ -157,11 +158,16 @@ func (g guardPaths) transcript(p string) bool {
 	return strings.HasPrefix(g.full(p), filepath.Join(g.claude, "projects")+"/")
 }
 
-// stored is true for a live store file under PA_HOME.
+// stored is true for a live store file under PA_HOME, or a path in its spool.
 func (g guardPaths) stored(p string) bool {
 	p = g.full(p)
+	if p == g.home+"/spool" || strings.HasPrefix(p, g.home+"/spool/") {
+		return true
+	}
+	lower := strings.ToLower(p)
 	return strings.HasPrefix(p, g.home+"/") &&
-		(strings.HasSuffix(p, ".db") || strings.HasSuffix(p, "pane.token") || strings.HasSuffix(p, "config.json"))
+		(slices.ContainsFunc([]string{".db", ".db-wal", ".db-shm", ".db-journal", "pane.token", "config.json"},
+			func(suffix string) bool { return strings.HasSuffix(lower, suffix) }))
 }
 
 // textRule gives the rule word that a command or a written text matches: pa at

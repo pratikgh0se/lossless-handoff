@@ -3,11 +3,11 @@ package owner
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
 // Flatten is step 1 of cleaning (4.2).
@@ -180,15 +180,7 @@ func mask(s string) string {
 	return out.String() + s[done:]
 }
 
-var quotes = strings.NewReplacer("’", "'", "‘", "'", "“", `"`, "”", `"`)
-
 // Norm is norm(s) of the Terms table.
-func Norm(s string) string {
-	s = strings.Join(strings.Fields(quotes.Replace(strings.ToLower(s))), " ")
-	return strings.TrimRight(s, ".,;:!? ")
-}
+func Norm(s string) string { return store.Norm(s) }
 
-func textSHA(words string) string {
-	sum := sha256.Sum256([]byte(Norm(words)))
-	return hex.EncodeToString(sum[:])
-}
+func textSHA(words string) string { return store.TextSHA(words) }

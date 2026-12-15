@@ -3,12 +3,9 @@ package cli
 // chain_repair of pa nightly (LLD 9.7 rules 4 and 6; contract N11, N12, N20).
 
 import (
-	"bufio"
-	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -196,6 +193,9 @@ func (a *app) repairOpen(db *sql.DB, sid string) error {
 	if err != nil {
 		return err
 	}
+	if transcript != "" && !paths.InClaudeProjects(transcript) {
+		return none(map[string]any{"why": "no_file"})
+	}
 	lead, err := leadingRecord(transcript)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -303,7 +303,7 @@ func olderFiles(path string, started map[string]time.Time, boundary time.Time) (
 			continue
 		}
 		file := filepath.Join(filepath.Dir(path), e.Name())
-		info, err := os.Stat(file)
+		info, err := os.Lstat(file) // a link is no regular file
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -350,7 +350,7 @@ func lateUUIDs(path, startedAt string) ([]string, error) {
 func bestRun(path, parent string, candidates []predFile, late []string) (pred string, off int64, err error) {
 	best, tie := -1, false
 	for _, c := range candidates {
-		uuids, holds, err := fileUUIDs(c.path, []byte(`"uuid":"`+parent+`"`))
+		uuids, holds, err := fileUUIDs(c.path, parent)
 		if err != nil {
 			return "", 0, err
 		}
@@ -374,27 +374,26 @@ func bestRun(path, parent string, candidates []predFile, late []string) (pred st
 	return pred, off, nil
 }
 
-// fileUUIDs gives the uuid values of a transcript and whether it holds needle.
-func fileUUIDs(path string, needle []byte) (uuids map[string]bool, holds bool, err error) {
+// fileUUIDs gives the top-level uuid of each record of a transcript and
+// whether one of them is parent.
+func fileUUIDs(path, parent string) (uuids map[string]bool, holds bool, err error) {
 	f, err := openTranscript(path)
 	if err != nil {
 		return nil, false, err
 	}
 	defer f.Close()
 	uuids = map[string]bool{}
-	for lines := bufio.NewReader(f); ; {
-		line, err := lines.ReadBytes('\n')
-		holds = holds || bytes.Contains(line, needle)
-		for _, m := range uuidValue.FindAllSubmatch(line, -1) {
-			uuids[string(m[1])] = true
+	err = records(f, func(r *transcriptHead, _ int64) bool {
+		if r != nil && r.UUID != "" {
+			uuids[r.UUID] = true
+			holds = holds || r.UUID == parent
 		}
-		if errors.Is(err, io.EOF) {
-			return uuids, holds, nil
-		}
-		if err != nil {
-			return nil, false, err
-		}
+		return true
+	})
+	if err != nil {
+		return nil, false, err
 	}
+	return uuids, holds, nil
 }
 
 // attach forks or merges the provisional chain of sid once its predecessor is

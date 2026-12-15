@@ -115,6 +115,20 @@ func check(tx *sql.Tx, r Record) error {
 		if !known && (p["chain"] != p["sid"] || p["pred_sid"] != nil) {
 			return badRecord
 		}
+		if sid, _ := p["sid"].(string); !known && clearForm(sid) {
+			// A clear chain <x>:<n> of another chat has that name.
+			var taken bool
+			if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM chains WHERE chain = ?)", p["sid"]).Scan(&taken); err != nil {
+				return err
+			}
+			if taken {
+				return badRecord
+			}
+		}
+		// The hook path writes only an absolute cwd; the upsert keeps it for a known sid.
+		if cwd, _ := p["cwd"].(string); cwd != "" && !filepath.IsAbs(cwd) {
+			return badRecord
+		}
 	case "owner_input":
 		return checkInput(tx, p)
 	case "receipt":
@@ -179,6 +193,11 @@ func checkInput(tx *sql.Tx, p map[string]any) error {
 	}
 	if v, present := p["confirmed"]; present && v != float64(0) {
 		return badRecord
+	}
+	// The scan confirms a typed row by its hash, so the hash is the one of its words.
+	if p["kind"] == "typed" {
+		words, _ := p["words"].(string)
+		p["text_sha"] = TextSHA(words)
 	}
 	var chain string
 	err := tx.QueryRow("SELECT chain FROM sessions WHERE sid = ?", p["sid"]).Scan(&chain)
@@ -252,6 +271,12 @@ func mergedChain(tx *sql.Tx, chain string) (string, error) {
 		}
 		chain = into.String
 	}
+}
+
+// clearForm is true for a sid of the form <x>:<n>, the name of a clear chain.
+func clearForm(sid string) bool {
+	i := strings.LastIndex(sid, ":")
+	return i > 0 && clearNumber(sid, sid[:i]) > 0
 }
 
 // clearNumber is n of the chain <sid>:<n>, 1 for the chain sid and 0 for a

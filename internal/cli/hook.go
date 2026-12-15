@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -9,7 +10,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -28,10 +28,6 @@ const (
 	markBytes = 16 << 20
 	markLimit = 5000
 )
-
-// uuidValue is a uuid of at most 64 bytes, the most a compact_marks record holds
-// (N5). The quote before uuid keeps parentUuid and logicalParentUuid out.
-var uuidValue = regexp.MustCompile(`"uuid":"([^"\\\n]{1,64})"`)
 
 // hookInput is the stdin of a hook event (J.2).
 type hookInput struct {
@@ -193,54 +189,62 @@ func (a *app) keep(r *hookRun, busy, seen bool, result string) (string, error) {
 	return "spooled", nil
 }
 
-// compactUUIDs gives the last markLimit uuid values of the last markBytes of the
-// transcript (N7). A file that cannot be read gives none: the hook goes on.
+// compactUUIDs gives the last markLimit top-level uuid values of the last
+// markBytes of the transcript (N7). A nested "uuid" member (a model-written tool
+// input) gives none. A file that cannot be read gives none: the hook goes on.
 func (a *app) compactUUIDs(path string) (uuids []any) {
-	data, err := tail(path, markBytes)
+	data, partial, err := tail(path, markBytes)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			a.logEvent("error", map[string]any{"message": "transcript: " + err.Error()})
 		}
 		return nil
 	}
-	// A ring keeps the last markLimit spans, so memory stays bounded.
-	var ring [markLimit][2]int
-	n := 0
-	for off := 0; ; {
-		m := uuidValue.FindSubmatchIndex(data[off:])
-		if m == nil {
-			break
+	if _, rest, ok := bytes.Cut(data, []byte("\n")); partial {
+		data = rest // the first line may be cut
+		if !ok {
+			return nil
 		}
-		ring[n%markLimit] = [2]int{off + m[2], off + m[3]}
+	}
+	// A ring keeps the last markLimit values, so memory stays bounded.
+	var ring [markLimit]string
+	n := 0
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		var head struct {
+			UUID string `json:"uuid"`
+		}
+		// Invalid UTF-8 would grow past 64 bytes in a spool file.
+		if !utf8.Valid(line) || json.Unmarshal(line, &head) != nil ||
+			len(head.UUID) < 1 || len(head.UUID) > 64 || strings.ContainsAny(head.UUID, "\"\\\n") {
+			continue
+		}
+		ring[n%markLimit] = head.UUID
 		n++
-		off += m[1]
 	}
 	for i := max(0, n-markLimit); i < n; i++ {
-		span := ring[i%markLimit]
-		// Invalid UTF-8 would grow past 64 bytes in a spool file.
-		if v := data[span[0]:span[1]]; utf8.Valid(v) {
-			uuids = append(uuids, string(v))
-		}
+		uuids = append(uuids, ring[i%markLimit])
 	}
 	return uuids
 }
 
-// tail reads the last n bytes of a regular file, the whole of a smaller one.
-func tail(path string, n int64) ([]byte, error) {
+// tail reads the last n bytes of a regular file, the whole of a smaller one;
+// partial is true when the bytes start after the file start.
+func tail(path string, n int64) (data []byte, partial bool, err error) {
 	// Checked before the open: a pipe would block it.
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
+		return nil, false, fmt.Errorf("%s is not a regular file", path)
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer f.Close()
-	return io.ReadAll(io.NewSectionReader(f, max(0, info.Size()-n), n))
+	data, err = io.ReadAll(io.NewSectionReader(f, max(0, info.Size()-n), n))
+	return data, info.Size() > n, err
 }
 
 // flush writes the queued records of the run to one spool file (2.1).
