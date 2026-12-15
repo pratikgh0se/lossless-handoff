@@ -296,8 +296,16 @@ func writeCommandFile(commandFile, pa string) error {
 	return writeAtomic(commandFile, []byte(commandText(pa)), 0o644)
 }
 
+// installFiles names the files of one install, for its record.
+type installFiles struct {
+	pa, settings, commandFile string
+	plan                      *settingsPlan
+	backup                    any
+}
+
 // installRecord is the text of install.json (P24).
-func (a *app) installRecord(pa, settings, commandFile string, p *settingsPlan, backup any, launchdState any) ([]byte, error) {
+func (a *app) installRecord(f installFiles, launchdState any) ([]byte, error) {
+	pa, settings, commandFile, p, backup := f.pa, f.settings, f.commandFile, f.plan, f.backup
 	var shaBefore any
 	if p.existed {
 		shaBefore = sha256Hex(p.old)
@@ -381,9 +389,10 @@ func (a *app) applyInstall(out map[string]any, pa, settings, commandFile string,
 		return err
 	}
 	launchd := out["launchd"].(map[string]any)
+	files := installFiles{pa: pa, settings: settings, commandFile: commandFile, plan: p, backup: backup}
 	// The record is written before launchctl runs, so that a failed or hung
 	// load leaves a record that uninstall can undo (the state stays planned).
-	if err := a.writeInstallRecord(pa, settings, commandFile, p, backup, launchd["state"]); err != nil {
+	if err := a.writeInstallRecord(files, launchd["state"]); err != nil {
 		return err
 	}
 	if os.Getenv("PA_NO_LAUNCHD") != "1" {
@@ -391,7 +400,7 @@ func (a *app) applyInstall(out map[string]any, pa, settings, commandFile string,
 			return err
 		}
 		launchd["state"] = "loaded"
-		if err := a.writeInstallRecord(pa, settings, commandFile, p, backup, launchd["state"]); err != nil {
+		if err := a.writeInstallRecord(files, launchd["state"]); err != nil {
 			return err
 		}
 	}
@@ -446,8 +455,8 @@ func loadLaunchd(plist, text string) error {
 }
 
 // writeInstallRecord writes PA_HOME/install.json with the given launchd state.
-func (a *app) writeInstallRecord(pa, settings, commandFile string, p *settingsPlan, backup, launchdState any) error {
-	record, err := a.installRecord(pa, settings, commandFile, p, backup, launchdState)
+func (a *app) writeInstallRecord(f installFiles, launchdState any) error {
+	record, err := a.installRecord(f, launchdState)
 	if err != nil {
 		return err
 	}
