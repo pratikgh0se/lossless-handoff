@@ -39,8 +39,8 @@ class F6Step1Example(PaCase):
         self.seed_entry(common, "ALL-D1", 1, 1, "Deploy only from the main branch", status="active",
                         changed_chain=CHAIN, changed_at=ANSWERED_AT, status_source=SOURCE)
         self.seed_entry(self.lh, "LH-D1", 2, 1, "Deploy from any branch")
-        # The same id in the store file of another project (a later import path can make one).
-        self.seed_entry(self.xx, "LH-D1", 3, 1, "Keep the changelog short")
+        # The same id and the same project id in the store file of another project (a later import path can make one).
+        self.seed_entry(self.xx, "LH-D1", 2, 1, "Keep the changelog short")
         self.stale_use_new_claim(common, "ALL-D1", "LH-D1")
         other_before = self.entry(self.xx, "LH-D1")
 
