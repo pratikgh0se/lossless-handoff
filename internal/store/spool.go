@@ -122,7 +122,7 @@ func replayFile(db *sql.DB, path string, logEvent func(string, map[string]any)) 
 	if err != nil {
 		return nil, err
 	}
-	err = apply(db, records, applyOpts{check: check, logEvent: logEvent})
+	err = apply(db, records, applyOpts{check: check, vet: true, logEvent: logEvent})
 	if constraint(err) {
 		err = badRecord
 	}
@@ -180,13 +180,14 @@ func ApplyStart(db *sql.DB, records []Record, s StartSteps) error {
 // before its write, more runs after the records, logEvent reports the chains made.
 type applyOpts struct {
 	check    func(*sql.Tx, Record) error
+	vet      bool // check a session record before git runs in its cwd (spool replay)
 	more     func(*sql.Tx) error
 	logEvent func(string, map[string]any)
 }
 
 // apply is Apply; o.check, when given, can turn down a record before its write.
 func apply(db *sql.DB, records []Record, o applyOpts) error {
-	roots, err := newSessionRoots(db, records)
+	roots, err := newSessionRoots(db, records, o)
 	if err != nil {
 		return err
 	}
@@ -216,7 +217,7 @@ func apply(db *sql.DB, records []Record, o applyOpts) error {
 // newSessionRoots gives, for each session record of an unknown session that
 // has its own chain, the project root of its cwd ("" for none). git runs here,
 // before the write lock is taken.
-func newSessionRoots(db *sql.DB, records []Record) (map[string]string, error) {
+func newSessionRoots(db *sql.DB, records []Record, o applyOpts) (map[string]string, error) {
 	roots := map[string]string{}
 	for _, r := range records {
 		sid, _ := r.Payload["sid"].(string)
@@ -234,11 +235,29 @@ func newSessionRoots(db *sql.DB, records []Record) (map[string]string, error) {
 			continue
 		}
 		roots[sid] = ""
-		if root, ok := project.Detect(cwd); ok {
+		// A record that the replay will refuse does not get git run in its cwd.
+		if o.vet && !passes(db, o.check, r) {
+			continue
+		}
+		if root, ok := detect(cwd); ok {
 			roots[sid] = root
 		}
 	}
 	return roots, nil
+}
+
+// detect finds the project root of a folder; a test can replace it.
+var detect = project.Detect
+
+// passes holds one record against the store in a transaction that is rolled
+// back, so it writes nothing.
+func passes(db *sql.DB, check func(*sql.Tx, Record) error, r Record) bool {
+	tx, err := db.Begin()
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback()
+	return check(tx, r) == nil
 }
 
 // writeRecords checks and replays the records in tx. It gives the sessions
