@@ -182,26 +182,40 @@ func openCopy(path string, wait time.Duration) (*sql.DB, error) {
 	mem.SetMaxOpenConns(1) // a second connection would be another empty database
 	src := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
 	if _, err = mem.Exec("ATTACH ? AS src", src.String()); err == nil {
-		var tables []map[string]any
-		if tables, err = Rows(mem, `SELECT sql FROM src.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
-			AND name NOT LIKE 'entries_fts%' AND sql NOT LIKE 'CREATE VIRTUAL%'`); err == nil {
-			for _, t := range tables {
-				if _, err = mem.Exec(t["sql"].(string)); err != nil {
-					break
-				}
-			}
-		}
-	}
-	for _, copyRows := range []string{"INSERT INTO chains SELECT * FROM src.chains", "INSERT INTO sessions SELECT * FROM src.sessions"} {
-		if err == nil {
-			_, err = mem.Exec(copyRows)
-		}
+		err = copyFrom(mem)
 	}
 	if err != nil {
 		mem.Close()
 		return nil, err
 	}
 	return mem, nil
+}
+
+// copyFrom makes the tables of src in mem and copies its chains and sessions.
+// One transaction reads src at one snapshot, so a session that a writer adds
+// between two reads cannot lack its chain in the copy.
+func copyFrom(mem *sql.DB) error {
+	tx, err := mem.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	tables, err := Rows(tx, `SELECT sql FROM src.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+		AND name NOT LIKE 'entries_fts%' AND sql NOT LIKE 'CREATE VIRTUAL%'`)
+	if err != nil {
+		return err
+	}
+	for _, t := range tables {
+		if _, err := tx.Exec(t["sql"].(string)); err != nil {
+			return err
+		}
+	}
+	for _, copyRows := range []string{"INSERT INTO chains SELECT * FROM src.chains", "INSERT INTO sessions SELECT * FROM src.sessions"} {
+		if _, err := tx.Exec(copyRows); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // accepted runs the replay of one file on the memory copy and keeps its rows
