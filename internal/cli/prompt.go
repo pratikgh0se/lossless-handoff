@@ -138,16 +138,40 @@ func (a *app) promptBlock(prompt, chain, since string, cycle int64, waiting []ma
 		}
 	}
 	slices.Sort(b.scope)
-	shown, err := a.delivered("SELECT item || ' ' || content_hash AS v FROM deliveries WHERE chain = ? AND cycle = ?", chain, cycle)
+	shown, err := a.shownItems(chain, cycle, waiting)
 	if err != nil {
 		return b, err
+	}
+	head, err := a.promptHead(&b, prompt, chain, projects, shown)
+	if err != nil {
+		return b, err
+	}
+	changes, err := a.changeLines(chain, since, projects, shown, waiting)
+	if err != nil {
+		return b, err
+	}
+	b.fitLines(head, changes)
+	return b, nil
+}
+
+// shownItems is the set of "item content_hash" the chain got in this cycle,
+// from the store and from the spooled receipts.
+func (a *app) shownItems(chain string, cycle int64, waiting []map[string]any) (map[string]bool, error) {
+	shown, err := a.delivered("SELECT item || ' ' || content_hash AS v FROM deliveries WHERE chain = ? AND cycle = ?", chain, cycle)
+	if err != nil {
+		return nil, err
 	}
 	for _, d := range spooledDeliveries(waiting) {
 		if n, _ := d["cycle"].(float64); int64(n) == cycle {
 			shown[fmt.Sprint(d["item"], " ", d["content_hash"])] = true
 		}
 	}
+	return shown, nil
+}
 
+// promptHead gives the sections before the change lines: the handoff reminder
+// and the open question. A question that is shown joins b.items.
+func (a *app) promptHead(b *startBlock, prompt, chain string, projects []scoped, shown map[string]bool) ([]section, error) {
 	var head []section
 	if textrules.HasWord(prompt, "do handoff") || textrules.HasWord(prompt, "plot armor handoff") ||
 		strings.HasPrefix(prompt, "/pa handoff") {
@@ -155,65 +179,72 @@ func (a *app) promptBlock(prompt, chain, since string, cycle int64, waiting []ma
 	}
 	question, asked, _, err := a.waiting(chain, projects)
 	if err != nil {
-		return b, err
+		return nil, err
 	}
 	if question != "" && !shown[asked.id+" "+asked.hash] {
 		head = append(head, section{text: question})
 		b.items = append(b.items, asked)
 	}
-	changes, err := a.changeLines(chain, since, projects, shown, waiting)
-	if err != nil {
-		return b, err
-	}
+	return head, nil
+}
 
-	// Lines are cut from the end until the block fits; the count line is part
-	// of what has to fit.
+// fitLines puts head and the change lines in b. Lines are cut from the end until
+// the block fits; the count line is part of what has to fit.
+func (b *startBlock) fitLines(head []section, changes []changeLine) {
 	for n := len(changes); ; n-- {
-		var text []string
-		for _, c := range changes[:n] {
-			text = append(text, c.line)
-		}
+		text := changeTexts(changes[:n])
 		if n < len(changes) {
-			text = append(text, fmt.Sprintf("- %d more changes (pa changes)", len(changes)-n))
+			text = append(text, moreLine(len(changes)-n))
 		}
 		sections := slices.Clone(head)
 		if len(text) > 0 {
 			sections = append(sections, section{text: strings.Join(text, "\n")})
 		}
 		if n == 0 || b.size(sections) <= promptMax {
-			for _, s := range sections {
-				b.sections = append(b.sections, s.text)
-			}
-			for _, c := range changes[:n] {
-				b.items = append(b.items, c.items...)
-			}
-			return b, nil
+			b.take(sections, changes[:n], nil)
+			return
 		}
-		// The normal line is over the cap beside the lines before and the count line:
-		// print its first m ids and leave the rest for the next prompts (F10-3).
-		if last := changes[n-1]; len(last.ids) > 1 {
-			for m := len(last.ids) - 1; m >= 1; m-- {
-				var text []string
-				for _, c := range changes[:n-1] {
-					text = append(text, c.line)
-				}
-				text = append(text, normalLine(last.ids[:m]).line,
-					fmt.Sprintf("- %d more changes (pa changes)", len(changes)-n+1))
-				sections := append(slices.Clone(head), section{text: strings.Join(text, "\n")})
-				if b.size(sections) <= promptMax {
-					for _, s := range sections {
-						b.sections = append(b.sections, s.text)
-					}
-					for _, c := range changes[:n-1] {
-						b.items = append(b.items, c.items...)
-					}
-					b.items = append(b.items, last.items[:m]...)
-					return b, nil
-				}
-			}
+		if len(changes[n-1].ids) > 1 && b.fitShort(head, changes, n) {
+			return
 		}
 	}
 }
+
+// fitShort is for a normal line that is over the cap beside the lines before
+// and the count line: it prints the first m ids of changes[n-1] and leaves the
+// rest for the next prompts (F10-3). It reports whether one m fits.
+func (b *startBlock) fitShort(head []section, changes []changeLine, n int) bool {
+	last := changes[n-1]
+	for m := len(last.ids) - 1; m >= 1; m-- {
+		text := append(changeTexts(changes[:n-1]), normalLine(last.ids[:m]).line, moreLine(len(changes)-n+1))
+		sections := append(slices.Clone(head), section{text: strings.Join(text, "\n")})
+		if b.size(sections) <= promptMax {
+			b.take(sections, changes[:n-1], last.items[:m])
+			return true
+		}
+	}
+	return false
+}
+
+// take adds the sections, the items of the kept lines and then the extra items.
+func (b *startBlock) take(sections []section, kept []changeLine, extra []startEntry) {
+	for _, s := range sections {
+		b.sections = append(b.sections, s.text)
+	}
+	for _, c := range kept {
+		b.items = append(b.items, c.items...)
+	}
+	b.items = append(b.items, extra...)
+}
+
+func changeTexts(lines []changeLine) (text []string) {
+	for _, c := range lines {
+		text = append(text, c.line)
+	}
+	return text
+}
+
+func moreLine(n int) string { return fmt.Sprintf("- %d more changes (pa changes)", n) }
 
 // changeLine is one line of the changes from other chats and what it shows.
 type changeLine struct {
@@ -232,6 +263,12 @@ func oldestFirst(x, y changeLine) int {
 	return cmp.Or(strings.Compare(x.at, y.at), strings.Compare(x.id, y.id))
 }
 
+// changeGroups are the change lines by kind, in the order they print.
+type changeGroups struct {
+	critical, important, normal, notices, notes []changeLine
+	shown, known                                map[string]bool // what the chain was shown; what it knows
+}
+
 // changeLines gives the lines of 5.4 item 3 for what other chats changed after
 // since. An item in shown, keyed "id content_hash", is left out.
 func (a *app) changeLines(chain, since string, projects []scoped, shown map[string]bool,
@@ -246,87 +283,31 @@ func (a *app) changeLines(chain, since string, projects []scoped, shown map[stri
 			known[fmt.Sprint(d["item"])] = true
 		}
 	}
-	var critical, important, normal, notices, notes []changeLine
+	g := changeGroups{shown: shown, known: known}
 	for _, p := range projects {
-		rows, err := a.fileRows(p, `SELECT id, kind, text, why, priority, status, trust, hold, content_hash, changed_at
-			FROM entries WHERE changed_chain <> ? AND changed_at > ?`, chain, since)
-		if err != nil {
+		if err := a.entryChanges(&g, p, chain, since); err != nil {
 			return nil, err
 		}
-		for _, r := range rows {
-			text := rowText(r)
-			e := startEntry{id: text("id"), kind: text("kind"), text: text("text"), why: text("why"),
-				priority: text("priority"), status: text("status"), trust: text("trust"),
-				hash: text("content_hash"), form: "full", project: p.id}
-			if shown[e.id+" "+e.hash] {
-				continue
+		if p.role == "primary" {
+			if err := a.noteChanges(&g, p, chain, since); err != nil {
+				return nil, err
 			}
-			c := changeLine{at: text("changed_at"), id: e.id}
-			switch {
-			case e.status == "archived" || e.status == "rejected":
-				if !known[e.id] {
-					continue
-				}
-				c.line = fmt.Sprintf("- %s %s", e.id, e.status)
-				successor, err := a.resolve(e.id)
-				if err != nil {
-					return nil, err
-				}
-				if successor != nil {
-					c.line += fmt.Sprintf(" (replaced by %s)", successor)
-				}
-				e.form = "notice"
-				c.items = []startEntry{e}
-				notices = append(notices, c)
-			case e.kind == "handoff" || e.status == "proposed" && r["hold"] != int64(0):
-			case e.priority == "normal":
-				e.form = "line"
-				c.items = []startEntry{e}
-				normal = append(normal, c)
-			default:
-				c.line = fmt.Sprintf("- %s [%s, %s] %s", e.id, e.kind, e.priority, owner.Deliver(e.text))
-				if why := owner.Deliver(e.why); e.status != "proposed" && why != "" { // a proposed line has no why
-					c.line += " | why: " + why
-				}
-				if e.status == "proposed" {
-					c.line += " (proposed)"
-				}
-				c.line += trustMark(e.trust)
-				c.items = []startEntry{e}
-				if e.priority == "critical" {
-					critical = append(critical, c)
-				} else {
-					important = append(important, c)
-				}
-			}
-		}
-		if p.role != "primary" {
-			continue
-		}
-		rows, err = a.fileRows(p, `SELECT e.id, e.priority, e.status, e.content_hash, e.changed_at,
-				h.title, h.next_step, h.verify, h.refs, h.author_chain
-			FROM handoff_notes h JOIN entries e ON e.id = h.entry_id
-			WHERE h.state = 'open' AND h.author_chain <> ? AND e.status = 'active' AND e.changed_at > ?`, chain, since)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range rows {
-			item := noteItem(r, p.id)
-			if shown[item.id+" "+item.hash] {
-				continue
-			}
-			line, _ := a.noteLine(r)
-			notes = append(notes, changeLine{at: fmt.Sprint(r["changed_at"]), id: item.id, line: line, items: []startEntry{item}})
 		}
 	}
-	for _, group := range [][]changeLine{critical, important, normal, notices, notes} {
+	return g.lines(), nil
+}
+
+// lines sorts each group, oldest first, and joins them. The normal entries
+// are one line.
+func (g *changeGroups) lines() []changeLine {
+	for _, group := range [][]changeLine{g.critical, g.important, g.normal, g.notices, g.notes} {
 		slices.SortFunc(group, oldestFirst)
 	}
-	out := append(critical, important...)
-	if len(normal) > 0 {
+	out := append(g.critical, g.important...)
+	if len(g.normal) > 0 {
 		var ids []string
 		var items []startEntry
-		for _, c := range normal {
+		for _, c := range g.normal {
 			ids = append(ids, c.id)
 			items = append(items, c.items...)
 		}
@@ -334,7 +315,97 @@ func (a *app) changeLines(chain, since string, projects []scoped, shown map[stri
 		one.items = items
 		out = append(out, one)
 	}
-	return append(append(out, notices...), notes...), nil
+	return append(append(out, g.notices...), g.notes...)
+}
+
+// entryChanges adds the lines of the entries of p that other chats changed.
+func (a *app) entryChanges(g *changeGroups, p scoped, chain, since string) error {
+	rows, err := a.fileRows(p, `SELECT id, kind, text, why, priority, status, trust, hold, content_hash, changed_at
+		FROM entries WHERE changed_chain <> ? AND changed_at > ?`, chain, since)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		text := rowText(r)
+		e := startEntry{id: text("id"), kind: text("kind"), text: text("text"), why: text("why"),
+			priority: text("priority"), status: text("status"), trust: text("trust"),
+			hash: text("content_hash"), form: "full", project: p.id}
+		if g.shown[e.id+" "+e.hash] {
+			continue
+		}
+		c := changeLine{at: text("changed_at"), id: e.id}
+		switch {
+		case e.status == "archived" || e.status == "rejected":
+			if !g.known[e.id] {
+				continue
+			}
+			if c.line, err = a.noticeLine(e); err != nil {
+				return err
+			}
+			e.form = "notice"
+			c.items = []startEntry{e}
+			g.notices = append(g.notices, c)
+		case e.kind == "handoff" || e.status == "proposed" && r["hold"] != int64(0):
+		case e.priority == "normal":
+			e.form = "line"
+			c.items = []startEntry{e}
+			g.normal = append(g.normal, c)
+		default:
+			c.line = fullLine(e)
+			c.items = []startEntry{e}
+			if e.priority == "critical" {
+				g.critical = append(g.critical, c)
+			} else {
+				g.important = append(g.important, c)
+			}
+		}
+	}
+	return nil
+}
+
+// noticeLine is the line of an archived or rejected entry.
+func (a *app) noticeLine(e startEntry) (string, error) {
+	line := fmt.Sprintf("- %s %s", e.id, e.status)
+	successor, err := a.resolve(e.id)
+	if err != nil {
+		return "", err
+	}
+	if successor != nil {
+		line += fmt.Sprintf(" (replaced by %s)", successor)
+	}
+	return line, nil
+}
+
+// fullLine is the line of a critical or important entry.
+func fullLine(e startEntry) string {
+	line := fmt.Sprintf("- %s [%s, %s] %s", e.id, e.kind, e.priority, owner.Deliver(e.text))
+	if why := owner.Deliver(e.why); e.status != "proposed" && why != "" { // a proposed line has no why
+		line += " | why: " + why
+	}
+	if e.status == "proposed" {
+		line += " (proposed)"
+	}
+	return line + trustMark(e.trust)
+}
+
+// noteChanges adds the lines of the open handoff notes of p from other chats.
+func (a *app) noteChanges(g *changeGroups, p scoped, chain, since string) error {
+	rows, err := a.fileRows(p, `SELECT e.id, e.priority, e.status, e.content_hash, e.changed_at,
+			h.title, h.next_step, h.verify, h.refs, h.author_chain
+		FROM handoff_notes h JOIN entries e ON e.id = h.entry_id
+		WHERE h.state = 'open' AND h.author_chain <> ? AND e.status = 'active' AND e.changed_at > ?`, chain, since)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		item := noteItem(r, p.id)
+		if g.shown[item.id+" "+item.hash] {
+			continue
+		}
+		line, _ := a.noteLine(r)
+		g.notes = append(g.notes, changeLine{at: fmt.Sprint(r["changed_at"]), id: item.id, line: line, items: []startEntry{item}})
+	}
+	return nil
 }
 
 // changes prints the changes from other chats of this cycle, with no cap and no
