@@ -1,0 +1,1 @@
+test_g3_c_e_save_that_races_the_start_block: CODE - G3-C rules that the save run with `PA_NOW` = S − 500 ms and waiting for the lock keeps `changed_at` = S − 500 ms (G3-E), and that "the first prompt hook of the chat prints exactly the header and the line `- {id} [rule, important] {text} (proposed)`, and the second prompt hook prints 0 bytes", wh
