@@ -65,7 +65,7 @@ func cycles(t *testing.T, home string) (out []float64) {
 
 // I11: a spooled receipt counts only when the replay would accept its file, held
 // against the store as the accepted files before it leave it (f19, F19-1, F19-2).
-func TestI11_SpooledReceiptCountsOnlyIfReplayAccepts(t *testing.T) {
+func TestI11(t *testing.T) {
 	home := spoolHome(t)
 	spoolReceipt(t, home, "01JA0000000000000000000001.json", 3) // 3 > stored 1 + 1: refused
 	if got := cycles(t, home); len(got) != 0 {
@@ -82,7 +82,7 @@ func TestI11_SpooledReceiptCountsOnlyIfReplayAccepts(t *testing.T) {
 
 // SEC2.1: the reader reads the common file at one snapshot, so a session that a
 // writer commits with its chain while the reader copies never breaks the copy.
-func TestSEC2_1_SpoolReaderReadsOneSnapshot(t *testing.T) {
+func TestSEC2_1(t *testing.T) {
 	home := spoolHome(t)
 	spoolReceipt(t, home, "01JA0000000000000000000000.json", 2)
 	stop, done := make(chan struct{}), make(chan error, 1)
