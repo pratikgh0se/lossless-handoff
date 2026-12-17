@@ -44,6 +44,7 @@ type app struct {
 	// Of a hook run.
 	storeErr error          // pre-tool only: the store check failed
 	lockWait time.Duration  // busy_timeout of the event (1.2)
+	readWait time.Duration  // busy_timeout of the reads of a per-message block (1.2); 0 means startWait
 	queued   []store.Record // for the one spool file of the run (2.1)
 }
 

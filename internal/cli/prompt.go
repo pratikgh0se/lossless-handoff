@@ -45,7 +45,13 @@ func (a *app) prompt(in hookInput, result string) (string, error) {
 	if since == "" {
 		return result, nil // this cycle has no start block
 	}
+	a.readWait = hookWait
 	block, err := a.promptBlock(in.Prompt, chain, since, cycle, waiting)
+	if store.Busy(err) { // a read stays locked: print nothing, the next prompt delivers (F10-1)
+		a.logEvent("prompt_skipped", map[string]any{"sid": in.SessionID, "chain": chain, "why": "read_busy",
+			"cycle": cycle, "items": []string{}})
+		return result, nil
+	}
 	if err != nil || len(block.sections) == 0 {
 		return result, err
 	}
@@ -101,7 +107,7 @@ func spooledDeliveries(waiting []map[string]any) (out []map[string]any) {
 
 // delivered runs a query on the deliveries and gives the set of its values.
 func (a *app) delivered(q string, args ...any) (map[string]bool, error) {
-	db, err := store.OpenReadWait(store.Path(a.home, "common"), startWait)
+	db, err := store.OpenReadWait(store.Path(a.home, "common"), a.wait())
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +224,7 @@ func (a *app) changeLines(chain, since string, projects []scoped, shown map[stri
 			return nil, err
 		}
 		for _, r := range rows {
-			text := func(column string) string { return fmt.Sprint(r[column]) }
+			text := rowText(r)
 			e := startEntry{id: text("id"), kind: text("kind"), text: text("text"), why: text("why"),
 				priority: text("priority"), status: text("status"), trust: text("trust"),
 				hash: text("content_hash"), form: "full", project: p.id}
