@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -213,18 +214,21 @@ func (b *startBlock) fitLines(head []section, changes []changeLine) {
 
 // fitShort is for a normal line that is over the cap beside the lines before
 // and the count line: it prints the first m ids of changes[n-1] and leaves the
-// rest for the next prompts (F10-3). It reports whether one m fits.
+// rest for the next prompts (F10-3). It reports whether one m fits. The size
+// grows with m, so a binary search finds the largest m that fits.
 func (b *startBlock) fitShort(head []section, changes []changeLine, n int) bool {
 	last := changes[n-1]
-	for m := len(last.ids) - 1; m >= 1; m-- {
+	build := func(m int) []section {
 		text := append(changeTexts(changes[:n-1]), normalLine(last.ids[:m]).line, moreLine(len(changes)-n+1))
-		sections := append(slices.Clone(head), section{text: strings.Join(text, "\n")})
-		if b.size(sections) <= promptMax {
-			b.take(sections, changes[:n-1], last.items[:m])
-			return true
-		}
+		return append(slices.Clone(head), section{text: strings.Join(text, "\n")})
 	}
-	return false
+	// The largest m in [1, len-1] with a size within the cap; 0 if none fits.
+	m := sort.Search(len(last.ids)-1, func(i int) bool { return b.size(build(i+1)) > promptMax })
+	if m == 0 {
+		return false
+	}
+	b.take(build(m), changes[:n-1], last.items[:m])
+	return true
 }
 
 // take adds the sections, the items of the kept lines and then the extra items.
