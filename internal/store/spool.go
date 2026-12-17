@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -130,20 +131,36 @@ func replayFile(db *sql.DB, path string, logEvent func(string, map[string]any)) 
 }
 
 // SpooledReceipts gives the payloads of the receipts of chain that wait in the
-// spool. A file that cannot be read is left to the replay, which moves it.
-func SpooledReceipts(home, chain string) ([]map[string]any, error) {
+// spool files that the replay would accept, held in file order against the
+// store as the files and records before them leave it. It writes nothing: the
+// replay runs on a memory copy of the chains and sessions. A file that cannot
+// be read or that the replay would refuse is left to the replay, which moves it.
+func SpooledReceipts(home, chain string, wait time.Duration) ([]map[string]any, error) {
 	dir := filepath.Join(home, "spool")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	var out []map[string]any
+	var files [][]Record
 	for _, e := range entries {
 		if !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		records, err := readSpool(filepath.Join(dir, e.Name()))
-		if err != nil {
+		if records, err := readSpool(filepath.Join(dir, e.Name())); err == nil {
+			files = append(files, records)
+		}
+	}
+	if len(files) == 0 {
+		return nil, nil
+	}
+	mem, err := openCopy(Path(home, "common"), wait)
+	if err != nil {
+		return nil, err
+	}
+	defer mem.Close()
+	var out []map[string]any
+	for _, records := range files {
+		if !accepted(mem, records) {
 			continue
 		}
 		for _, r := range records {
@@ -153,6 +170,60 @@ func SpooledReceipts(home, chain string) ([]map[string]any, error) {
 		}
 	}
 	return out, nil
+}
+
+// openCopy gives a memory database with the tables of the common file and its
+// chains and sessions, the rows that the check of a spooled record reads.
+func openCopy(path string, wait time.Duration) (*sql.DB, error) {
+	mem, err := sql.Open("sqlite", fmt.Sprintf("file::memory:?_pragma=busy_timeout(%d)&_pragma=foreign_keys(ON)", wait.Milliseconds()))
+	if err != nil {
+		return nil, err
+	}
+	mem.SetMaxOpenConns(1) // a second connection would be another empty database
+	src := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
+	if _, err = mem.Exec("ATTACH ? AS src", src.String()); err == nil {
+		var tables []map[string]any
+		if tables, err = Rows(mem, `SELECT sql FROM src.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+			AND name NOT LIKE 'entries_fts%' AND sql NOT LIKE 'CREATE VIRTUAL%'`); err == nil {
+			for _, t := range tables {
+				if _, err = mem.Exec(t["sql"].(string)); err != nil {
+					break
+				}
+			}
+		}
+	}
+	for _, table := range []string{"chains", "sessions"} {
+		if err == nil {
+			_, err = mem.Exec("INSERT INTO " + table + " SELECT * FROM src." + table)
+		}
+	}
+	if err != nil {
+		mem.Close()
+		return nil, err
+	}
+	return mem, nil
+}
+
+// accepted runs the replay of one file on the memory copy and keeps its rows
+// only when the replay would accept the file (N5).
+func accepted(mem *sql.DB, records []Record) bool {
+	tx, err := mem.Begin()
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback()
+	// A session of its own chain gets the provisional chain, without a project.
+	roots := map[string]string{}
+	for _, r := range records {
+		sid, _ := r.Payload["sid"].(string)
+		if cwd, _ := r.Payload["cwd"].(string); r.Type == "session" && sid != "" && cwd != "" && r.Payload["chain"] == sid {
+			roots[sid] = ""
+		}
+	}
+	if _, err := writeRecords(tx, records, roots, applyOpts{check: check}); err != nil {
+		return false
+	}
+	return tx.Commit() == nil
 }
 
 // Apply writes records into the common file in one transaction; more, when
