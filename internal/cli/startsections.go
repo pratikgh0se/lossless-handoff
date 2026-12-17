@@ -25,15 +25,16 @@ const (
 	mdEnd   = "<!-- plot-armor:end -->"
 )
 
+// rowText gives the text of a column of the row r.
+func rowText(r map[string]any) func(column string) string {
+	return func(column string) string { return fmt.Sprint(r[column]) }
+}
+
 // fileRows runs a query on the file of one project. A project without a file
 // yet has no rows.
 func (a *app) fileRows(p scoped, q string, args ...any) ([]map[string]any, error) {
-	path := store.Path(a.home, p.key)
-	if !slices.Contains(a.files, path) {
-		return nil, nil
-	}
-	db, err := store.OpenReadWait(path, startWait)
-	if err != nil {
+	db, err := a.openFile(p)
+	if db == nil || err != nil {
 		return nil, err
 	}
 	defer db.Close()
@@ -140,7 +141,7 @@ func (a *app) handoffNotes(chain string, p scoped) (section string, items []star
 
 // noteLine is the section 6 line of an open handoff note and the age of the note.
 func (a *app) noteLine(r map[string]any) (string, time.Duration) {
-	text := func(column string) string { return fmt.Sprint(r[column]) }
+	text := rowText(r)
 	field := func(column string) string { return owner.Deliver(text(column)) }
 	changed, _ := time.Parse(time.RFC3339, text("changed_at")) // a bad time counts as old
 	age := a.now.Sub(changed)
@@ -164,7 +165,7 @@ func (a *app) noteLine(r map[string]any) (string, time.Duration) {
 }
 
 func noteItem(r map[string]any, project int64) startEntry {
-	text := func(column string) string { return fmt.Sprint(r[column]) }
+	text := rowText(r)
 	return startEntry{id: text("id"), priority: text("priority"), status: text("status"),
 		hash: text("content_hash"), form: "full", project: project}
 }
@@ -191,7 +192,7 @@ func (a *app) mdLoaded(projects []scoped, cwd string) (map[int64]mdFile, error) 
 	if err != nil {
 		return nil, err
 	}
-	db, err := store.OpenReadWait(store.Path(a.home, "common"), startWait)
+	db, err := store.OpenReadWait(store.Path(a.home, "common"), a.wait())
 	if err != nil {
 		return nil, err
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
+	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
 )
@@ -170,7 +171,7 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		dup, also = duplicate()
 	}
 
-	now := a.now.Format(logx.TimeFormat)
+	now := a.clock().Format(logx.TimeFormat) // read after the lock (F10-5)
 	if dup != nil {
 		// Nothing goes into the target file for a duplicate in another one, and
 		// the common file is never locked after a project file (2.1).
@@ -403,4 +404,11 @@ func addSource(exec execer, id, quote, sourceID, kind string, verified bool, now
 	_, err := exec.Exec(`INSERT INTO sources (entry_id, quote, source_id, source_kind, verified, created_at)
 		VALUES (?, ?, ?, ?, ?, ?)`, id, quote, sourceID, kind, verified, now)
 	return err
+}
+
+// clock reads the clock again. A writer calls it after it holds the write lock,
+// so a wait for the lock does not make the stamp old (F10-5). PA_NOW still fixes it.
+func (a *app) clock() time.Time {
+	now, _ := paths.Now(a.home)
+	return now
 }

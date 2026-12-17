@@ -128,11 +128,25 @@ func query(path, q string, args ...any) ([]map[string]any, error) {
 	return store.Rows(db, q, args...)
 }
 
+// readQuery is query with the read wait of the run: the 40 ms of a per-message
+// block (1.2), else the default wait of the commands.
+func (a *app) readQuery(path, q string, args ...any) ([]map[string]any, error) {
+	if a.readWait <= 0 {
+		return query(path, q, args...)
+	}
+	db, err := store.OpenReadWait(path, a.readWait)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return store.Rows(db, q, args...)
+}
+
 // queryAll runs a query on every store file.
 func (a *app) queryAll(q string, args ...any) ([]map[string]any, error) {
 	all := []map[string]any{}
 	for _, path := range a.files {
-		rows, err := query(path, q, args...)
+		rows, err := a.readQuery(path, q, args...)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
 		}

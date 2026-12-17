@@ -112,10 +112,28 @@ func (a *app) printBlock(event, text string) error {
 	return a.printJSON(out)
 }
 
+// wait is the busy_timeout of a read of the start or prompt block.
+func (a *app) wait() time.Duration {
+	if a.readWait > 0 {
+		return a.readWait
+	}
+	return startWait
+}
+
+// openFile opens the file of one project for reading. A project without a file
+// yet gives no connection and no error.
+func (a *app) openFile(p scoped) (*sql.DB, error) {
+	path := store.Path(a.home, p.key)
+	if !slices.Contains(a.files, path) {
+		return nil, nil
+	}
+	return store.OpenReadWait(path, a.wait())
+}
+
 // scopeOf gives the projects of the chain in the order of section 4: the
 // primary one, the common file, then the linked ones, last linked first.
 func (a *app) scopeOf(chain string) ([]scoped, error) {
-	db, err := store.OpenReadWait(store.Path(a.home, "common"), startWait)
+	db, err := store.OpenReadWait(store.Path(a.home, "common"), a.wait())
 	if err != nil {
 		return nil, err
 	}
@@ -147,12 +165,8 @@ func (a *app) scopeOf(chain string) ([]scoped, error) {
 // adds to inbound the depends_on links that its active entries hold. A project
 // without a file yet has none.
 func (a *app) entriesOf(p scoped, inbound map[string]int64) ([]startEntry, error) {
-	path := store.Path(a.home, p.key)
-	if !slices.Contains(a.files, path) {
-		return nil, nil
-	}
-	db, err := store.OpenReadWait(path, startWait)
-	if err != nil {
+	db, err := a.openFile(p)
+	if db == nil || err != nil {
 		return nil, err
 	}
 	defer db.Close()
@@ -194,7 +208,7 @@ func (a *app) entriesOf(p scoped, inbound map[string]int64) ([]startEntry, error
 // ownerTokens are the content tokens of the last 5 confirmed owner inputs of
 // the chain.
 func (a *app) ownerTokens(chain string) (map[string]bool, error) {
-	db, err := store.OpenReadWait(store.Path(a.home, "common"), startWait)
+	db, err := store.OpenReadWait(store.Path(a.home, "common"), a.wait())
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,11 @@
+PASS: test_g1_a_wait_is_40_ms
+PASS: test_g1_b_c_locked_read_skips_and_nothing_is_lost
+PASS: test_g1_d_free_file_works_as_before
+PASS: test_g2_a_b_c_f_short_form_receipt_drain_and_changes
+PASS: test_g2_a_c_no_lines_after_and_repeated_short_form
+PASS: test_g2_d_lines_before_stay
+PASS: test_g2_e_sections_in_front_count
+PASS: test_g2_f_a_short_normal_line_in_full
+PASS: test_g3_a_b_margin_is_one_second_strict_and_one_print_per_cycle
+FAIL: test_g3_c_e_save_that_races_the_start_block
+PASS: test_g3_d_save_stamps_after_the_lock

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
+	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 )
 
 // staleAfter is the age a claim must have before recovery looks at it (2.1).
@@ -58,7 +59,7 @@ func RecoverClaims(home string, files []string, now time.Time, logEvent func(str
 	// Before the common file is locked: it can be the second target.
 	for _, claim := range claims {
 		if applied[claim] {
-			if err := finishArchive(home, files, claim, now); err != nil {
+			if err := finishArchive(home, files, claim); err != nil {
 				return err
 			}
 		}
@@ -99,7 +100,7 @@ func RecoverClaims(home string, files []string, now time.Time, logEvent func(str
 // finishArchive retires each old entry that the answer of claim replaced and
 // that is still live, only in the file that the prefix of its id names, as pa
 // answer does. The answer closed its conflict at the time of its applied row.
-func finishArchive(home string, files []string, claim string, now time.Time) error {
+func finishArchive(home string, files []string, claim string) error {
 	for _, path := range files {
 		db, err := OpenRead(path)
 		if err != nil {
@@ -121,7 +122,7 @@ func finishArchive(home string, files []string, claim string, now time.Time) err
 			if !slices.Contains(files, target) {
 				continue
 			}
-			if err := retireIn(target, id, now,
+			if err := retireIn(home, target, id,
 				fmt.Sprint(r["changed_chain"]), fmt.Sprint(r["close_source"])); err != nil {
 				return err
 			}
@@ -146,7 +147,7 @@ func fileOf(home, id string) (string, error) {
 	return Path(home, keys[0]), nil
 }
 
-func retireIn(path, id string, now time.Time, chain, source string) error {
+func retireIn(home, path, id, chain, source string) error {
 	db, err := OpenWrite(path)
 	if err != nil {
 		return err
@@ -157,6 +158,7 @@ func retireIn(path, id string, now time.Time, chain, source string) error {
 		return err
 	}
 	defer tx.Rollback()
+	now, _ := paths.Now(home) // read after the lock (F10-5)
 	if err := Retire(tx, id, now, chain, source); err != nil {
 		return err
 	}
