@@ -49,11 +49,14 @@ func (a *app) prompt(in hookInput, result string) (string, error) {
 	if err != nil || len(block.sections) == 0 {
 		return result, err
 	}
-	text, result, err := a.receipt(in, chain, "prompt", block)
-	if err != nil || result == "deferred" {
-		return result, err
+	text, made, err := a.receipt(in, chain, "prompt", block)
+	if err != nil || made == "deferred" {
+		return made, err
 	}
-	return result, a.printBlock("UserPromptSubmit", text)
+	if text == "" {
+		return result, nil // lost the race: another hook delivered an item
+	}
+	return made, a.printBlock("UserPromptSubmit", text)
 }
 
 // startReceipt reports whether the session got a start block, and gives the

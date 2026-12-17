@@ -370,6 +370,20 @@ func lastStart(waiting []map[string]any, cycle int64, since string) (int64, stri
 	return cycle, since
 }
 
+// receiptJob holds what the write of one receipt and its rechecks share.
+type receiptJob struct {
+	a          *app
+	chain      string
+	hook       string
+	items      []startEntry
+	row        map[string]any
+	deliveries []any
+	waiting    []map[string]any
+	lost       []string // the items that another prompt hook delivered first
+}
+
+var errLost = errors.New("already delivered")
+
 // receipt writes the receipt of the block with its delivery rows and gives the
 // text of the block. A start block also starts the next cycle of the chain
 // (5.2, 5.4). A busy store sends the receipt to the spool: result is then
@@ -377,6 +391,31 @@ func lastStart(waiting []map[string]any, cycle int64, since string) (int64, stri
 func (a *app) receipt(in hookInput, chain, hook string, b startBlock) (text, result string, err error) {
 	marker := "PA-R" + newTag(nil)
 	text = strings.Join(append([]string{b.title + " · " + marker}, b.sections...), "\n\n")
+	j := &receiptJob{a: a, chain: chain, hook: hook, items: b.items}
+	j.buildRow(in, b, text, marker)
+
+	// The spool is read before the store: a replay in between shows in the store.
+	if j.waiting, err = store.SpooledReceipts(a.home, chain); err != nil {
+		return "", "", err
+	}
+	result = "printed"
+	err = a.putReceipt(j)
+	if errors.Is(err, errLost) {
+		return a.skipped(in.SessionID, chain, j.row["cycle"], j.lost)
+	}
+	if store.Busy(err) {
+		if result, err = a.spoolReceipt(in, j); err != nil || result != "spooled" {
+			return "", result, err
+		}
+	} else if err != nil {
+		return "", "", err
+	}
+	a.logReceiptEvents(in.SessionID, chain, b, j.row["id"].(string), len(text))
+	return text, result, nil
+}
+
+// buildRow fills the receipt row and its delivery rows for the block.
+func (j *receiptJob) buildRow(in hookInput, b startBlock, text, marker string) {
 	items := [][]any{}
 	for _, e := range b.items {
 		var priority any = e.priority
@@ -391,76 +430,134 @@ func (a *app) receipt(in hookInput, chain, hook string, b startBlock) (text, res
 
 	// A per-message block has no source and no step, and stays in its cycle.
 	var source, step any
-	if hook == "start" {
+	if j.hook == "start" {
 		source, step = in.Source, b.step
 	}
-	id, now := store.NewULID(a.now), a.now.Format(logx.TimeFormat)
-	row := map[string]any{"id": id, "ts": now, "hook": hook, "source": source, "sid": in.SessionID, "chain": chain,
+	id, now := store.NewULID(j.a.now), j.a.now.Format(logx.TimeFormat)
+	j.row = map[string]any{"id": id, "ts": now, "hook": j.hook, "source": source, "sid": in.SessionID, "chain": j.chain,
 		"project_id": b.primaryID, "bytes": len(text), "step": step, "items": string(itemsJSON), "scope": string(scopeJSON),
 		"md": string(mdJSON), "sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(text))), "marker": marker}
-	var deliveries []any
 	for _, e := range b.items {
-		deliveries = append(deliveries, map[string]any{"chain": chain, "item": e.id, "content_hash": e.hash,
-			"form": e.form, "hook": hook, "receipt": id, "ts": now})
+		j.deliveries = append(j.deliveries, map[string]any{"chain": j.chain, "item": e.id, "content_hash": e.hash,
+			"form": e.form, "hook": j.hook, "receipt": id, "ts": now})
 	}
-	row["deliveries"] = deliveries
+	j.row["deliveries"] = j.deliveries
+}
 
-	// The spool is read before the store: a replay in between shows in the store.
-	waiting, err := store.SpooledReceipts(a.home, chain)
-	if err != nil {
-		return "", "", err
+// setCycle gives the row and its deliveries the cycle of the chain.
+func (j *receiptJob) setCycle(q interface{ QueryRow(string, ...any) *sql.Row }) error {
+	var cycle int64
+	if err := q.QueryRow("SELECT cycle FROM chains WHERE chain = ?", j.chain).Scan(&cycle); err != nil {
+		return err
 	}
-	setCycle := func(q interface{ QueryRow(string, ...any) *sql.Row }) error {
-		var cycle int64
-		if err := q.QueryRow("SELECT cycle FROM chains WHERE chain = ?", chain).Scan(&cycle); err != nil {
-			return err
+	cycle, _ = lastStart(j.waiting, cycle, "")
+	if j.hook == "start" {
+		cycle++
+	}
+	j.row["cycle"] = cycle
+	for _, d := range j.deliveries {
+		d.(map[string]any)["cycle"] = cycle
+	}
+	return nil
+}
+
+// delivered gives the items of the cycle that the store has, as "item hash".
+func (j *receiptJob) delivered(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, cycle int64) (map[string]bool, error) {
+	rows, err := q.Query("SELECT item || ' ' || content_hash FROM deliveries WHERE chain = ? AND cycle = ?", j.chain, cycle)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	have := map[string]bool{}
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
 		}
-		cycle, _ = lastStart(waiting, cycle, "")
-		if hook == "start" {
-			cycle++
-		}
-		row["cycle"] = cycle
-		for _, d := range deliveries {
-			d.(map[string]any)["cycle"] = cycle
-		}
+		have[v] = true
+	}
+	return have, rows.Err()
+}
+
+// recheck reads again the items of the block that another prompt hook of the
+// chain delivered meanwhile, under the write lock (I11). Spooled receipts count.
+func (j *receiptJob) recheck(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}) error {
+	if j.hook != "prompt" || len(j.items) == 0 {
 		return nil
 	}
-
-	result = "printed"
-	err = a.putReceipt(row, setCycle)
-	if store.Busy(err) {
-		db, err := store.OpenReadWait(store.Path(a.home, "common"), a.lockWait)
-		if err != nil {
-			return "", "", err
-		}
-		defer db.Close()
-		if err := setCycle(db); errors.Is(err, sql.ErrNoRows) {
-			return "", "deferred", nil
-		} else if err != nil {
-			return "", "", err
-		}
-		// Written before the block is printed, so no block lacks its receipt.
-		a.queued = append(a.queued, store.Record{Type: "receipt", Payload: row})
-		if err := a.flush(in.SessionID); err != nil {
-			return "", "", err
-		}
-		result = "spooled"
-	} else if err != nil {
-		return "", "", err
+	cycle := j.row["cycle"].(int64)
+	// The spool is read before the store: a replay in between shows in the store.
+	spooled, err := store.SpooledReceipts(j.a.home, j.chain)
+	if err != nil {
+		return err
 	}
+	have, err := j.delivered(q, cycle)
+	if err != nil {
+		return err
+	}
+	for _, d := range spooledDeliveries(spooled) {
+		if n, _ := d["cycle"].(float64); int64(n) == cycle {
+			have[fmt.Sprint(d["item"], " ", d["content_hash"])] = true
+		}
+	}
+	for _, e := range j.items {
+		if have[e.id+" "+e.hash] {
+			j.lost = append(j.lost, e.id)
+		}
+	}
+	slices.Sort(j.lost)
+	j.lost = slices.Compact(j.lost)
+	if len(j.lost) > 0 {
+		return errLost
+	}
+	return nil
+}
+
+// spoolReceipt sends the receipt of a busy store to the spool. It gives
+// "spooled", "deferred", or "" when the block is skipped or an error came.
+func (a *app) spoolReceipt(in hookInput, j *receiptJob) (string, error) {
+	db, err := store.OpenReadWait(store.Path(a.home, "common"), a.lockWait)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	if err := j.setCycle(db); errors.Is(err, sql.ErrNoRows) {
+		return "deferred", nil
+	} else if err != nil {
+		return "", err
+	}
+	if err := j.recheck(db); errors.Is(err, errLost) {
+		a.skipped(in.SessionID, j.chain, j.row["cycle"], j.lost)
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	// Written before the block is printed, so no block lacks its receipt.
+	a.queued = append(a.queued, store.Record{Type: "receipt", Payload: j.row})
+	if err := a.flush(in.SessionID); err != nil {
+		return "", err
+	}
+	return "spooled", nil
+}
+
+// logReceiptEvents logs the events of the block.
+func (a *app) logReceiptEvents(sid, chain string, b startBlock, id string, size int) {
 	for _, e := range b.events {
 		e.fields["receipt"] = id
-		e.fields["sid"], e.fields["chain"] = in.SessionID, chain // every log line has sid and chain (Appendix D)
+		e.fields["sid"], e.fields["chain"] = sid, chain // every log line has sid and chain (Appendix D)
 		if e.name != "md_line_missing" {
-			e.fields["bytes"], e.fields["step"] = len(text), b.step
+			e.fields["bytes"], e.fields["step"] = size, b.step
 		}
 		a.logEvent(e.name, e.fields)
 	}
-	return text, result, nil
 }
 
 // putReceipt writes the receipt into the common file in one transaction.
-func (a *app) putReceipt(row map[string]any, setCycle func(interface{ QueryRow(string, ...any) *sql.Row }) error) error {
+func (a *app) putReceipt(j *receiptJob) error {
 	db, err := store.OpenWriteWait(store.Path(a.home, "common"), a.lockWait)
 	if err != nil {
 		return err
@@ -471,11 +568,22 @@ func (a *app) putReceipt(row map[string]any, setCycle func(interface{ QueryRow(s
 		return err
 	}
 	defer tx.Rollback()
-	if err := setCycle(tx); err != nil {
+	if err := j.setCycle(tx); err != nil {
 		return err
 	}
-	if err := store.PutReceipt(tx, row); err != nil {
+	if err := j.recheck(tx); err != nil {
+		return err // the deferred Rollback writes nothing
+	}
+	if err := store.PutReceipt(tx, j.row); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// skipped logs a prompt hook that lost the race for its items (F9-2). It has no
+// receipt and prints nothing: the empty text tells the caller.
+func (a *app) skipped(sid, chain string, cycle any, items []string) (string, string, error) {
+	a.logEvent("prompt_skipped", map[string]any{"sid": sid, "chain": chain, "why": "already_delivered",
+		"cycle": cycle, "items": items})
+	return "", "", nil
 }
