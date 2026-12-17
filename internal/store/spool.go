@@ -192,9 +192,9 @@ func openCopy(path string, wait time.Duration) (*sql.DB, error) {
 			}
 		}
 	}
-	for _, table := range []string{"chains", "sessions"} {
+	for _, copyRows := range []string{"INSERT INTO chains SELECT * FROM src.chains", "INSERT INTO sessions SELECT * FROM src.sessions"} {
 		if err == nil {
-			_, err = mem.Exec("INSERT INTO " + table + " SELECT * FROM src." + table)
+			_, err = mem.Exec(copyRows)
 		}
 	}
 	if err != nil {
