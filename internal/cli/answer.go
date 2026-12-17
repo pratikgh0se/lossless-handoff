@@ -133,7 +133,7 @@ func readQuestion(path string, id any) (*asked, error) {
 
 // deadChain reports a chain with no open session of the last 24 hours (4.10).
 func (a *app) deadChain(chain any) (bool, error) {
-	rows, err := query(store.Path(a.home, "common"),
+	rows, err := a.readQuery(store.Path(a.home, "common"),
 		"SELECT 1 FROM sessions WHERE chain = ? AND ended_at IS NULL AND last_hook_at >= ?",
 		chain, a.now.Add(-liveFor).Format(logx.TimeFormat))
 	return len(rows) == 0, err
