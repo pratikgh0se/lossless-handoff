@@ -189,6 +189,29 @@ func (a *app) promptBlock(prompt, chain, since string, cycle int64, waiting []ma
 			}
 			return b, nil
 		}
+		// The normal line is over the cap beside the lines before and the count line:
+		// print its first m ids and leave the rest for the next prompts (F10-3).
+		if last := changes[n-1]; len(last.ids) > 1 {
+			for m := len(last.ids) - 1; m >= 1; m-- {
+				var text []string
+				for _, c := range changes[:n-1] {
+					text = append(text, c.line)
+				}
+				text = append(text, normalLine(last.ids[:m]).line,
+					fmt.Sprintf("- %d more changes (pa changes)", len(changes)-n+1))
+				sections := append(slices.Clone(head), section{text: strings.Join(text, "\n")})
+				if b.size(sections) <= promptMax {
+					for _, s := range sections {
+						b.sections = append(b.sections, s.text)
+					}
+					for _, c := range changes[:n-1] {
+						b.items = append(b.items, c.items...)
+					}
+					b.items = append(b.items, last.items[:m]...)
+					return b, nil
+				}
+			}
+		}
 	}
 }
 
@@ -196,6 +219,13 @@ func (a *app) promptBlock(prompt, chain, since string, cycle int64, waiting []ma
 type changeLine struct {
 	at, id, line string
 	items        []startEntry
+	ids          []string // the ids of the normal line; empty for any other line
+}
+
+// normalLine is the one line of normal entries with these ids.
+func normalLine(ids []string) changeLine {
+	return changeLine{ids: ids, line: fmt.Sprintf("- %d normal entries added by other chats: %s (pa show <id>)",
+		len(ids), strings.Join(ids, ", "))}
 }
 
 func oldestFirst(x, y changeLine) int {
@@ -286,7 +316,7 @@ func (a *app) changeLines(chain, since string, projects []scoped, shown map[stri
 				continue
 			}
 			line, _ := a.noteLine(r)
-			notes = append(notes, changeLine{fmt.Sprint(r["changed_at"]), item.id, line, []startEntry{item}})
+			notes = append(notes, changeLine{at: fmt.Sprint(r["changed_at"]), id: item.id, line: line, items: []startEntry{item}})
 		}
 	}
 	for _, group := range [][]changeLine{critical, important, normal, notices, notes} {
@@ -294,13 +324,14 @@ func (a *app) changeLines(chain, since string, projects []scoped, shown map[stri
 	}
 	out := append(critical, important...)
 	if len(normal) > 0 {
-		var one changeLine
 		var ids []string
+		var items []startEntry
 		for _, c := range normal {
 			ids = append(ids, c.id)
-			one.items = append(one.items, c.items...)
+			items = append(items, c.items...)
 		}
-		one.line = fmt.Sprintf("- %d normal entries added by other chats: %s (pa show <id>)", len(ids), strings.Join(ids, ", "))
+		one := normalLine(ids)
+		one.items = items
 		out = append(out, one)
 	}
 	return append(append(out, notices...), notes...), nil
