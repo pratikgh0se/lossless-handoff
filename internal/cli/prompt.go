@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/config"
+	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
@@ -282,6 +283,11 @@ func (a *app) changeLines(chain, since string, projects []scoped, shown map[stri
 		if d["form"] == "full" || d["form"] == "line" {
 			known[fmt.Sprint(d["item"])] = true
 		}
+	}
+	// A save that began just before the start block read the file can commit after
+	// it, so the compare starts 1 s before the start receipt (F10-4).
+	if t, err := time.Parse(logx.TimeFormat, since); err == nil {
+		since = t.Add(-time.Second).Format(logx.TimeFormat)
 	}
 	g := changeGroups{shown: shown, known: known}
 	for _, p := range projects {

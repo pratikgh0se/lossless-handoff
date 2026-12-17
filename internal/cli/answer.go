@@ -603,6 +603,7 @@ func (a *app) apply(q *asked, eff effect, option, chain, quote string, in owner.
 
 	closed := errors.New("question_closed") // another process was first
 	err = inFile(q.path, func(tx *sql.Tx) error {
+		at := a.clock() // read after the lock (F10-5)
 		res, err := tx.Exec(`UPDATE questions SET status = 'answered', answered_at = ?, answer = ?, answer_source = ?
 			WHERE id = ? AND status = 'pending'`, now, option, in.SourceID, q.id)
 		if err != nil {
@@ -618,7 +619,7 @@ func (a *app) apply(q *asked, eff effect, option, chain, quote string, in owner.
 			}
 			if _, err := tx.Exec(`UPDATE entries SET status = ?, priority = ?, hold = ?, changed_at = ?,
 				changed_chain = ?, status_source = ?, content_hash = ? WHERE id = ?`,
-				eff.status, eff.priority, hold, now, chain, in.SourceID,
+				eff.status, eff.priority, hold, at.Format(logx.TimeFormat), chain, in.SourceID,
 				store.ContentHash(q.kind, q.body, q.why, eff.priority, eff.status, hold, q.rev), q.entryID); err != nil {
 				return err
 			}
@@ -644,7 +645,7 @@ func (a *app) apply(q *asked, eff effect, option, chain, quote string, in owner.
 				return err
 			}
 			if oldPath == q.path {
-				if err := store.Retire(tx, fmt.Sprint(q.oldID), a.now, chain, in.SourceID); err != nil {
+				if err := store.Retire(tx, fmt.Sprint(q.oldID), at, chain, in.SourceID); err != nil {
 					return err
 				}
 			}
@@ -666,7 +667,7 @@ func (a *app) apply(q *asked, eff effect, option, chain, quote string, in owner.
 	}
 	if oldPath != "" && oldPath != q.path {
 		if err := inFile(oldPath, func(tx *sql.Tx) error {
-			return store.Retire(tx, fmt.Sprint(q.oldID), a.now, chain, in.SourceID)
+			return store.Retire(tx, fmt.Sprint(q.oldID), a.clock(), chain, in.SourceID) // read after the lock (F10-5)
 		}); err != nil {
 			return "", err
 		}
