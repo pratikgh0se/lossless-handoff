@@ -490,11 +490,12 @@ func (j *receiptJob) recheck(q interface {
 		return nil
 	}
 	cycle := j.row["cycle"].(int64)
-	have, err := j.delivered(q, cycle)
+	// The spool is read before the store: a replay in between shows in the store.
+	spooled, err := store.SpooledReceipts(j.a.home, j.chain)
 	if err != nil {
 		return err
 	}
-	spooled, err := store.SpooledReceipts(j.a.home, j.chain)
+	have, err := j.delivered(q, cycle)
 	if err != nil {
 		return err
 	}
