@@ -426,8 +426,60 @@ func (a *app) receipt(in hookInput, chain, hook string, b startBlock) (text, res
 		return nil
 	}
 
+	// The items of the block that another prompt hook of the chain delivered
+	// meanwhile, read again under the write lock (I11). Spooled receipts count.
+	var lost []string
+	errLost := errors.New("already delivered")
+	recheck := func(q interface {
+		Query(string, ...any) (*sql.Rows, error)
+	}) error {
+		if hook != "prompt" || len(b.items) == 0 {
+			return nil
+		}
+		cycle := row["cycle"].(int64)
+		rows, err := q.Query("SELECT item || ' ' || content_hash FROM deliveries WHERE chain = ? AND cycle = ?", chain, cycle)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		have := map[string]bool{}
+		for rows.Next() {
+			var v string
+			if err := rows.Scan(&v); err != nil {
+				return err
+			}
+			have[v] = true
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		spooled, err := store.SpooledReceipts(a.home, chain)
+		if err != nil {
+			return err
+		}
+		for _, d := range spooledDeliveries(spooled) {
+			if n, _ := d["cycle"].(float64); int64(n) == cycle {
+				have[fmt.Sprint(d["item"], " ", d["content_hash"])] = true
+			}
+		}
+		for _, e := range b.items {
+			if have[e.id+" "+e.hash] {
+				lost = append(lost, e.id)
+			}
+		}
+		slices.Sort(lost)
+		lost = slices.Compact(lost)
+		if len(lost) > 0 {
+			return errLost
+		}
+		return nil
+	}
+
 	result = "printed"
-	err = a.putReceipt(row, setCycle)
+	err = a.putReceipt(row, setCycle, recheck)
+	if errors.Is(err, errLost) {
+		return a.skipped(in.SessionID, chain, row["cycle"], lost)
+	}
 	if store.Busy(err) {
 		db, err := store.OpenReadWait(store.Path(a.home, "common"), a.lockWait)
 		if err != nil {
@@ -436,6 +488,11 @@ func (a *app) receipt(in hookInput, chain, hook string, b startBlock) (text, res
 		defer db.Close()
 		if err := setCycle(db); errors.Is(err, sql.ErrNoRows) {
 			return "", "deferred", nil
+		} else if err != nil {
+			return "", "", err
+		}
+		if err := recheck(db); errors.Is(err, errLost) {
+			return a.skipped(in.SessionID, chain, row["cycle"], lost)
 		} else if err != nil {
 			return "", "", err
 		}
@@ -460,7 +517,10 @@ func (a *app) receipt(in hookInput, chain, hook string, b startBlock) (text, res
 }
 
 // putReceipt writes the receipt into the common file in one transaction.
-func (a *app) putReceipt(row map[string]any, setCycle func(interface{ QueryRow(string, ...any) *sql.Row }) error) error {
+func (a *app) putReceipt(row map[string]any, setCycle func(interface{ QueryRow(string, ...any) *sql.Row }) error,
+	recheck func(interface {
+		Query(string, ...any) (*sql.Rows, error)
+	}) error) error {
 	db, err := store.OpenWriteWait(store.Path(a.home, "common"), a.lockWait)
 	if err != nil {
 		return err
@@ -474,8 +534,19 @@ func (a *app) putReceipt(row map[string]any, setCycle func(interface{ QueryRow(s
 	if err := setCycle(tx); err != nil {
 		return err
 	}
+	if err := recheck(tx); err != nil {
+		return err // the deferred Rollback writes nothing
+	}
 	if err := store.PutReceipt(tx, row); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// skipped logs a prompt hook that lost the race for its items (F9-2). It has no
+// receipt and prints nothing: the empty text tells the caller.
+func (a *app) skipped(sid, chain string, cycle any, items []string) (string, string, error) {
+	a.logEvent("prompt_skipped", map[string]any{"sid": sid, "chain": chain, "why": "already_delivered",
+		"cycle": cycle, "items": items})
+	return "", "", nil
 }
