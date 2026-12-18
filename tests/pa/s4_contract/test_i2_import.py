@@ -45,11 +45,11 @@ def test_i2_c2a_mapping_sample():
         es = entries(env)
         ck(sorted(es) == [1, 2, 3, 4, 5])
         exp = {
-            1: ("rule", "No Claude traces in git", "owner rule", "active", "important", None,
+            1: ("rule", "No Claude traces in git", "owner rule", "proposed", "important", None,
                 "2026-11-01", "2026-11-01"),
             2: ("decision", "use port 8080", "", "archived", "important", "import:superseded",
                 "2026-11-02", "2026-11-05"),
-            3: ("decision", "use port 9090", "8080 is taken", "active", "important", None,
+            3: ("decision", "use port 9090", "8080 is taken", "proposed", "important", None,
                 "2026-11-05", "2026-11-05"),
             4: ("decision", "fix the build", "", "archived", "important", "import:resolved:fixed in PR 12",
                 "2026-11-06", "2026-11-07"),

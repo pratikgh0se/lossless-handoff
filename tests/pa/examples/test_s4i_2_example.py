@@ -92,11 +92,11 @@ class S4Step2Example(S4Case):
         got = [(r["id"], r["kind"], r["text"], r["why"], r["status"], r["status_source"], r["priority"], r["created_at"])
                for r in rows]
         self.assertEqual(got, [
-            ("RX-D1", "rule", "No Claude traces in git", "owner rule", "active", None, "important",
+            ("RX-D1", "rule", "No Claude traces in git", "owner rule", "proposed", None, "important",
              "2026-11-01T00:00:00.000Z"),
             ("RX-D2", "decision", "use port 8080", "", "archived", "import:superseded", "important",
              "2026-11-02T00:00:00.000Z"),
-            ("RX-D3", "decision", "use port 9090", "8080 is taken", "active", None, "important",
+            ("RX-D3", "decision", "use port 9090", "8080 is taken", "proposed", None, "important",
              "2026-11-05T00:00:00.000Z"),
             ("RX-D4", "decision", "fix the build", "", "archived", "import:resolved:fixed in PR 12", "important",
              "2026-11-06T00:00:00.000Z"),
