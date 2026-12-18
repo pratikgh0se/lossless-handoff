@@ -38,7 +38,7 @@ func spoolHome(t *testing.T) string {
 func spoolReceipt(t *testing.T, home, name string, n int) {
 	t.Helper()
 	at := readerTime.Add(time.Duration(n) * time.Minute)
-	payload := map[string]any{"id": NewULID(at), "ts": at.Format("2006-01-02T15:04:05.000Z"), "hook": "start", "sid": "c",
+	payload := map[string]any{"id": NewULID(readerTime), "ts": at.Format("2006-01-02T15:04:05.000Z"), "hook": "start", "sid": "c",
 		"chain": "c", "cycle": n, "project_id": 1, "bytes": 10, "items": "[]", "scope": "[1]", "md": "[]",
 		"sha256": fmt.Sprintf("%064d", n), "marker": fmt.Sprintf("PA-R%08d", n), "source": "resume", "step": 0,
 		"deliveries": []any{}}
