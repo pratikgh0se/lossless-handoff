@@ -409,7 +409,7 @@ func (a *app) receipt(in hookInput, chain, hook string, b startBlock) (text, res
 	j.buildRow(in, b, text, marker)
 
 	// The spool is read before the store: a replay in between shows in the store.
-	if j.waiting, err = store.SpooledReceipts(a.home, chain); err != nil {
+	if j.waiting, err = store.SpooledReceipts(a.home, chain, a.wait()); err != nil {
 		return "", "", err
 	}
 	result = "printed"
@@ -451,6 +451,7 @@ func (j *receiptJob) buildRow(in hookInput, b startBlock, text, marker string) {
 	j.row = map[string]any{"id": id, "ts": now, "hook": j.hook, "source": source, "sid": in.SessionID, "chain": j.chain,
 		"project_id": b.primaryID, "bytes": len(text), "step": step, "items": string(itemsJSON), "scope": string(scopeJSON),
 		"md": string(mdJSON), "sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(text))), "marker": marker}
+	j.deliveries = []any{} // a block with no item has an empty array, not null
 	for _, e := range b.items {
 		j.deliveries = append(j.deliveries, map[string]any{"chain": j.chain, "item": e.id, "content_hash": e.hash,
 			"form": e.form, "hook": j.hook, "receipt": id, "ts": now})
@@ -505,7 +506,7 @@ func (j *receiptJob) recheck(q interface {
 	}
 	cycle := j.row["cycle"].(int64)
 	// The spool is read before the store: a replay in between shows in the store.
-	spooled, err := store.SpooledReceipts(j.a.home, j.chain)
+	spooled, err := store.SpooledReceipts(j.a.home, j.chain, j.a.wait())
 	if err != nil {
 		return err
 	}

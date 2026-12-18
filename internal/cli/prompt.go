@@ -72,7 +72,7 @@ func (a *app) prompt(in hookInput, result string) (string, error) {
 // The spooled receipts of the chain count too; waiting is those receipts (I11).
 func (a *app) startReceipt(sid, chain string) (started bool, since string, cycle int64, waiting []map[string]any, err error) {
 	// The spool is read before the store: a replay in between shows in the store.
-	waiting, err = store.SpooledReceipts(a.home, chain)
+	waiting, err = store.SpooledReceipts(a.home, chain, startWait)
 	if err != nil {
 		return false, "", 0, nil, err
 	}
