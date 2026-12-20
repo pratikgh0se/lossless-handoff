@@ -46,33 +46,63 @@ func within(path, dir string) bool {
 // migrateRun is `pa migrate run --plan <sha>`: the guard of P7 and the backups
 // of P8, then the import of P11 to P14.
 func (a *app) migrateRun(sha, fromFlag string) error {
+	p, from, err := a.runGuards(sha, fromFlag)
+	if err != nil {
+		return err
+	}
+	backups, err := a.runBackups(filepath.Dir(from))
+	if err != nil {
+		return err
+	}
+	results, err := a.importAll(p, from)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(results, func(r ledgerResult) bool { return r.Status == "imported" }) {
+		if err := a.setMigrateDone(); err != nil {
+			return err
+		}
+	}
+	if err := a.finishRun(sha, from, backups, results); err != nil {
+		return err
+	}
+	return a.printJSON(map[string]any{"status": "applied", "plan": sha, "backup": backups, "ledgers": results})
+}
+
+// runGuards runs the checks of P7 in order: no_plan, bad_from, plan_stale,
+// then the ledger checks of planGuards. A refusal writes nothing.
+func (a *app) runGuards(sha, fromFlag string) (plan, string, error) {
+	var p plan
 	data, err := os.ReadFile(filepath.Join(a.home, "migrate", "plan.json"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return a.refuse("no_plan", nil)
+		return p, "", a.refuse("no_plan", nil)
 	} else if err != nil {
-		return err
+		return p, "", err
 	}
 	from, err := resolveFrom(fromFlag)
 	if err != nil {
-		return err
+		return p, "", err
 	}
-
-	root := filepath.Dir(from)
-	bad, err := a.badFrom(root)
+	bad, err := a.badFrom(filepath.Dir(from))
 	if err != nil {
-		return err
+		return p, "", err
 	}
 	if bad {
-		return a.refuse("bad_from", nil)
+		return p, "", a.refuse("bad_from", nil)
 	}
-
 	p, ok, err := a.loadPlan(data, sha, from)
 	if err != nil {
-		return err
+		return p, "", err
 	}
 	if !ok {
-		return a.refuse("plan_stale", nil)
+		return p, "", a.refuse("plan_stale", nil)
 	}
+	return p, from, a.planGuards(p, from)
+}
+
+// planGuards runs plan_prefix_mismatch, already_imported and migrate_done,
+// in this order.
+func (a *app) planGuards(p plan, from string) error {
 	mismatched, err := a.mismatchedPrefixes(p.Ledgers, from)
 	if err != nil {
 		return err
@@ -94,33 +124,25 @@ func (a *app) migrateRun(sha, fromFlag string) error {
 	if len(latch) > 0 {
 		return a.refuse("migrate_done", nil)
 	}
+	return nil
+}
 
+// runBackups makes the backups of P8 and returns the backup object of the
+// output; settings is null when there is no settings.json.
+func (a *app) runBackups(root string) (map[string]any, error) {
 	tarPath, settingsPath, storesDir, err := a.backup(root)
 	if err != nil {
 		var unstable errUnstable
 		if errors.As(err, &unstable) {
-			return a.refuse("backup_unstable", nil)
+			return nil, a.refuse("backup_unstable", nil)
 		}
-		return err
+		return nil, err
 	}
-	var settings any // null when there is no settings.json
+	var settings any
 	if settingsPath != "" {
 		settings = settingsPath
 	}
-	backups := map[string]any{"tar": tarPath, "settings": settings, "stores": storesDir}
-	results, err := a.importAll(p, from)
-	if err != nil {
-		return err
-	}
-	if slices.ContainsFunc(results, func(r ledgerResult) bool { return r.Status == "imported" }) {
-		if err := a.setMigrateDone(); err != nil {
-			return err
-		}
-	}
-	if err := a.finishRun(sha, from, backups, results); err != nil {
-		return err
-	}
-	return a.printJSON(map[string]any{"status": "applied", "plan": sha, "backup": backups, "ledgers": results})
+	return map[string]any{"tar": tarPath, "settings": settings, "stores": storesDir}, nil
 }
 
 // badFrom reports bad_from: the tar root must be neither HOME nor above or
