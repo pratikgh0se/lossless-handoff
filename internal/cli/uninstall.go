@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 )
 
 const uninstallReason = "removed hooks stay loaded until the session restarts (UNVERIFIED C10); " +
@@ -20,16 +22,99 @@ const uninstallReason = "removed hooks stay loaded until the session restarts (U
 // installRec is the part of install.json that uninstall reads (P20 step 6).
 type installRec struct {
 	Pa       string           `json:"pa"`
-	Settings string           `json:"settings"`
-	Backup   *string          `json:"backup"`
+	Settings lenient          `json:"settings"`
+	Backup   any              `json:"backup"`
 	After    string           `json:"settings_sha256_after"`
 	Added    []map[string]any `json:"added"`
 	Created  struct {
 		HooksKey bool     `json:"hooks_key"`
 		Events   []string `json:"events"`
 	} `json:"created"`
-	CommandFile   string `json:"command_file"`
-	CommandSHA256 string `json:"command_sha256"`
+	CommandFile   lenient `json:"command_file"`
+	CommandSHA256 string  `json:"command_sha256"`
+}
+
+// lenient is a string field that stays empty when the JSON value is not a string,
+// so a forged record reaches the install_record_mismatch check and not a decode error.
+type lenient string
+
+func (l *lenient) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		*l = lenient(s)
+	}
+	return nil
+}
+
+// checkRecord compares the record with the paths that uninstall computes itself
+// (F28-U1, U2, U6). It refuses install_record_mismatch and touches nothing.
+func (a *app) checkRecord(rec *installRec, fromBackup bool) error {
+	claude, err := paths.ClaudeHome()
+	if err != nil {
+		return err
+	}
+	settings := filepath.Join(claude, "settings.json")
+	commands := filepath.Join(claude, "commands")
+	command := filepath.Join(commands, "pa.md")
+	bad := map[string]bool{}
+	if string(rec.Settings) != settings {
+		bad["settings"] = true
+	}
+	if string(rec.CommandFile) != command {
+		bad["command_file"] = true
+	}
+	if isLink(claude) {
+		bad["settings"], bad["command_file"] = true, true
+	}
+	if isLink(settings) {
+		bad["settings"] = true
+	}
+	if isLink(commands) || isLink(command) {
+		bad["command_file"] = true
+	}
+	if fromBackup && !a.backupInPlace(rec.Backup) {
+		bad["backup"] = true
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	fields := make([]string, 0, len(bad))
+	for f := range bad {
+		fields = append(fields, f)
+	}
+	slices.Sort(fields)
+	return a.refuse("install_record_mismatch", map[string]any{"fields": fields})
+}
+
+// isLink reports a path that is itself a link (not followed).
+func isLink(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Mode()&os.ModeSymlink != 0
+}
+
+// backupInPlace reports a backup that is null, a regular file directly in
+// PA_HOME/backups once links are resolved, or a missing path directly there.
+func (a *app) backupInPlace(backup any) bool {
+	if backup == nil {
+		return true
+	}
+	b, ok := backup.(string)
+	if !ok || !filepath.IsAbs(b) {
+		return false
+	}
+	dir := filepath.Join(a.home, "backups")
+	real, err := filepath.EvalSymlinks(b)
+	if errors.Is(err, fs.ErrNotExist) {
+		return filepath.Dir(filepath.Clean(b)) == dir
+	} else if err != nil {
+		return false
+	}
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	fi, err := os.Stat(real)
+	return err == nil && fi.Mode().IsRegular() && filepath.Dir(real) == realDir
 }
 
 // uninstall is `pa uninstall [--from-backup]` (P25).
@@ -45,7 +130,10 @@ func (a *app) uninstall(args []string) error {
 	if err != nil {
 		return err
 	}
-	current, readErr := os.ReadFile(rec.Settings)
+	if err := a.checkRecord(&rec, fromBackup); err != nil {
+		return err
+	}
+	current, readErr := os.ReadFile(string(rec.Settings))
 	if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
 		return readErr
 	}
@@ -61,7 +149,7 @@ func (a *app) uninstall(args []string) error {
 	}
 	diff := unifiedDiff(string(current), after, "settings.json", "settings.json (after)")
 	if readErr == nil && after != string(current) {
-		if err := writeSettings(rec.Settings, after); err != nil {
+		if err := writeSettings(string(rec.Settings), after); err != nil {
 			return err
 		}
 	}
@@ -111,8 +199,9 @@ func (a *app) loadInstall() (installRec, error) {
 func (a *app) checkBackup(rec *installRec, current []byte, readErr error) ([]byte, error) {
 	var backup []byte
 	var err error
+	path, _ := rec.Backup.(string) // checkRecord left only null or a string
 	if rec.Backup != nil {
-		backup, err = os.ReadFile(*rec.Backup)
+		backup, err = os.ReadFile(path)
 	}
 	if rec.Backup == nil || errors.Is(err, fs.ErrNotExist) {
 		return nil, a.refuse("no_backup", nil)
@@ -136,14 +225,14 @@ func newSettings(fromBackup bool, backup, current []byte, rec *installRec) (stri
 
 // removeCommandFile removes the pa command file when it is unchanged.
 func removeCommandFile(rec *installRec) (string, error) {
-	cmd, err := os.ReadFile(rec.CommandFile)
+	cmd, err := os.ReadFile(string(rec.CommandFile))
 	if err != nil {
 		return "absent", nil
 	}
 	if sha256Hex(cmd) != rec.CommandSHA256 {
 		return "kept", nil
 	}
-	if err := os.Remove(rec.CommandFile); err != nil {
+	if err := os.Remove(string(rec.CommandFile)); err != nil {
 		return "", err
 	}
 	return "removed", nil
