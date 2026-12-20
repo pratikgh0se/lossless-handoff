@@ -547,6 +547,8 @@ func (a *app) entryOf(proj store.Project, key string, l fileLine) (row entryRow,
 		cut: cutText1 || cutWhy, raw: owner.Mask(l.raw), line: l.no}
 	if l.kind == "task" {
 		row.priority = "normal"
+	} else {
+		row.status = "proposed" // F28-H1: an imported rule or decision is held for review
 	}
 	switch l.form {
 	case "sup":
@@ -811,7 +813,7 @@ func (a *app) migrateStatus() error {
 		}
 		rows, err := query(path, `SELECT count(*) AS n, coalesce(sum(EXISTS (SELECT 1 FROM questions q
 			WHERE q.entry_id = e.id AND q.status = 'answered' AND q.reasons LIKE '%"review"%')), 0) AS done
-			FROM entries e WHERE origin = 'migration' AND kind = 'rule' AND status = 'active'`)
+			FROM entries e WHERE origin = 'migration' AND kind = 'rule' AND status IN ('active', 'proposed')`)
 		if err != nil {
 			return err
 		}
