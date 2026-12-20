@@ -73,12 +73,26 @@ func (a *app) migrateRun(sha, fromFlag string) error {
 	if !ok {
 		return a.refuse("plan_stale", nil)
 	}
+	mismatched, err := a.mismatchedPrefixes(p.Ledgers, from)
+	if err != nil {
+		return err
+	}
+	if len(mismatched) > 0 {
+		return a.refuse("plan_prefix_mismatch", map[string]any{"prefixes": mismatched})
+	}
 	have, err := a.importedPrefixes(p.Ledgers)
 	if err != nil {
 		return err
 	}
 	if len(have) > 0 {
 		return a.refuse("already_imported", map[string]any{"prefixes": have})
+	}
+	latch, err := query(store.Path(a.home, "common"), "SELECT v FROM meta WHERE k = 'migrate_done'")
+	if err != nil {
+		return err
+	}
+	if len(latch) > 0 {
+		return a.refuse("migrate_done", nil)
 	}
 
 	tarPath, settingsPath, storesDir, err := a.backup(root)
@@ -97,6 +111,11 @@ func (a *app) migrateRun(sha, fromFlag string) error {
 	results, err := a.importAll(p, from)
 	if err != nil {
 		return err
+	}
+	if slices.ContainsFunc(results, func(r ledgerResult) bool { return r.Status == "imported" }) {
+		if err := a.setMigrateDone(); err != nil {
+			return err
+		}
 	}
 	if err := a.finishRun(sha, from, backups, results); err != nil {
 		return err
@@ -162,6 +181,47 @@ func (a *app) planStale(data []byte, sha, from string) (stale error, err error) 
 		}
 	}
 	return nil, nil
+}
+
+// mismatchedPrefixes returns the sorted registered prefixes of the roots of
+// included ledgers whose plan prefix differs (F28-M1). The root is read from the
+// ledger file, not from the plan.
+func (a *app) mismatchedPrefixes(ledgers []*ledger, from string) ([]string, error) {
+	differ := []string{}
+	for _, l := range ledgers {
+		if !l.Included {
+			continue
+		}
+		fresh, _, err := readLedger(l.Key, filepath.Join(from, l.Key, "decisions.md"), a.now)
+		if err != nil {
+			return nil, err
+		}
+		if fresh.root == "" {
+			continue // no header: never a mismatch, though a row with an empty root exists
+		}
+		rows, err := query(store.Path(a.home, "common"), "SELECT prefix FROM projects WHERE root = ?", fresh.root)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			if prefix := fmt.Sprint(r["prefix"]); prefix != l.Prefix {
+				differ = append(differ, prefix)
+			}
+		}
+	}
+	slices.Sort(differ)
+	return slices.Compact(differ), nil
+}
+
+// setMigrateDone writes the one-run latch into the common file (F28-M3).
+func (a *app) setMigrateDone() error {
+	db, err := store.OpenWrite(store.Path(a.home, "common"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	_, err = db.Exec("INSERT INTO meta (k, v) VALUES ('migrate_done', ?)", a.now.Format(logx.TimeFormat))
+	return err
 }
 
 // importedPrefixes returns the sorted prefixes of included ledgers whose project
