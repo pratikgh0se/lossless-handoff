@@ -153,15 +153,8 @@ func (a *app) uninstall(args []string) error {
 			return err
 		}
 	}
-	commandFile, err := removeCommandFile(&rec)
+	commandFile, launchd, err := a.finishUninstall(&rec)
 	if err != nil {
-		return err
-	}
-	launchd, err := unloadIfEnabled()
-	if err != nil {
-		return err
-	}
-	if err := os.Remove(filepath.Join(a.home, "install.json")); err != nil {
 		return err
 	}
 
@@ -169,6 +162,20 @@ func (a *app) uninstall(args []string) error {
 	return a.printJSON(map[string]any{"status": "applied", "from_backup": fromBackup, "removed": removed,
 		"missing": missing, "diff": diff, "command_file": commandFile, "launchd": launchd,
 		"restart_list": a.restartList(uninstallReason)})
+}
+
+// finishUninstall removes the command file, unloads the nightly job when it
+// is on, and removes install.json, in this order.
+func (a *app) finishUninstall(rec *installRec) (string, map[string]any, error) {
+	commandFile, err := removeCommandFile(rec)
+	if err != nil {
+		return "", nil, err
+	}
+	launchd, err := unloadIfEnabled()
+	if err != nil {
+		return "", nil, err
+	}
+	return commandFile, launchd, os.Remove(filepath.Join(a.home, "install.json"))
 }
 
 // parseUninstallArgs reads the flags of `pa uninstall`.
