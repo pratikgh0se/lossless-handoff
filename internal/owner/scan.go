@@ -542,39 +542,11 @@ type SegmentRecord struct {
 // gives those that make segment lines (contract R10). words maps the source id
 // of each confirmed owner input of the chain to its words.
 func Segments(path string, from, to int64, words map[string]string) ([]SegmentRecord, error) {
-	f, err := os.Open(path)
+	recs, offs, err := windowRecords(path, from, to)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	if _, err := f.Seek(from, io.SeekStart); err != nil {
-		return nil, err
-	}
-	var recs []transcriptRecord
-	var offs []int64
-	lines, off := bufio.NewReader(io.LimitReader(f, to-from)), from
-	for {
-		line, err := lines.ReadBytes('\n')
-		if r, ok := parse(line); ok && !r.IsSidechain && r.Message != nil && (r.Type == "user" || r.Type == "assistant") {
-			recs, offs = append(recs, r), append(offs, off)
-		}
-		off += int64(len(line))
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	// The error text of each tool use of the window goes on its TOOL line.
-	failed := map[string]string{}
-	for _, r := range recs {
-		for _, b := range blocks(r.Message.Content) {
-			if r.Type == "user" && b.Type == "tool_result" && b.IsError {
-				failed[b.ToolUseID] = segment(text(blocks(b.Content)), capError)
-			}
-		}
-	}
+	failed := toolErrors(recs)
 	popups := popupWords(words)
 	var out []SegmentRecord
 	for i, r := range recs {
@@ -590,6 +562,52 @@ func Segments(path string, from, to int64, words map[string]string) ([]SegmentRe
 		}
 	}
 	return out, nil
+}
+
+// windowRecords reads the main-chat user and assistant records of the window
+// [from, to) of a transcript, with the byte offset of each.
+func windowRecords(path string, from, to int64) ([]transcriptRecord, []int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	if _, err := f.Seek(from, io.SeekStart); err != nil {
+		return nil, nil, err
+	}
+	var recs []transcriptRecord
+	var offs []int64
+	lines, off := bufio.NewReader(io.LimitReader(f, to-from)), from
+	for {
+		line, err := lines.ReadBytes('\n')
+		if r, ok := parse(line); ok && !r.IsSidechain && r.Message != nil && (r.Type == "user" || r.Type == "assistant") {
+			recs, offs = append(recs, r), append(offs, off)
+		}
+		off += int64(len(line))
+		if err == io.EOF {
+			return recs, offs, nil
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+}
+
+// toolErrors maps the id of each tool use of the window that failed to its
+// error text, for its TOOL line.
+func toolErrors(recs []transcriptRecord) map[string]string {
+	failed := map[string]string{}
+	for _, r := range recs {
+		if r.Type != "user" {
+			continue
+		}
+		for _, b := range blocks(r.Message.Content) {
+			if b.Type == "tool_result" && b.IsError {
+				failed[b.ToolUseID] = segment(text(blocks(b.Content)), capError)
+			}
+		}
+	}
+	return failed
 }
 
 func assistantLines(r transcriptRecord, failed map[string]string) (lines []string) {
