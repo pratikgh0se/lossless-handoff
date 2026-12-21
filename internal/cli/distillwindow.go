@@ -54,14 +54,16 @@ func (a *app) distill(db *sql.DB, j *job) error {
 	if err != nil {
 		return err
 	}
-	recs, err := owner.Segments(transcript, j.windowFrom, j.windowTo, words)
+	// end is window_to, or the end of the last complete line when the window
+	// ends inside a line that is still being written (that line waits).
+	recs, end, err := owner.Segments(transcript, j.windowFrom, j.windowTo, words)
 	if err != nil {
 		return err
 	}
 	if len(recs) == 0 {
-		return a.moveOff(db, j, j.windowTo)
+		return a.moveOff(db, j, end)
 	}
-	all := makePieces(recs, j.windowTo)
+	all := makePieces(recs, end)
 	j.pieces, j.more = all[:min(len(all), pieceMax)], len(all) > pieceMax
 	j.context, err = a.contextBlock(db, project)
 	return err
@@ -153,7 +155,7 @@ func (a *app) contextBlock(db *sql.DB, project sql.NullInt64) ([]string, error) 
 		}
 		for _, r := range rows {
 			at, _ := time.Parse(time.RFC3339Nano, r["created_at"].(string))
-			list = append(list, entry{at, fmt.Sprintf("- %s [%s] %s", r["id"], r["kind"], owner.Cap(r["text"].(string), contextText))})
+			list = append(list, entry{at, fmt.Sprintf("- %s [%s] %s", r["id"], r["kind"], owner.Cap(oneLine(r["text"]), contextText))})
 		}
 	}
 	slices.SortStableFunc(list, func(x, y entry) int { return y.at.Compare(x.at) })

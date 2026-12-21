@@ -540,16 +540,17 @@ type SegmentRecord struct {
 
 // Segments reads the records of the window [from, to) of a transcript and
 // gives those that make segment lines (contract R10). words maps the source id
-// of each confirmed owner input of the chain to its words.
-func Segments(path string, from, to int64, words map[string]string) ([]SegmentRecord, error) {
-	recs, offs, err := windowRecords(path, from, to)
+// of each confirmed owner input of the chain to its words. end is the offset after
+// the last complete line of the window: a last line with no newline is still being
+// written, so it is left for the next window (as the owner scan does).
+func Segments(path string, from, to int64, words map[string]string) (recs []SegmentRecord, end int64, err error) {
+	all, offs, end, err := windowRecords(path, from, to)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	failed := toolErrors(recs)
+	failed := toolErrors(all)
 	popups := popupWords(words)
-	var out []SegmentRecord
-	for i, r := range recs {
+	for i, r := range all {
 		var lines []string
 		switch r.Type {
 		case "assistant":
@@ -558,37 +559,41 @@ func Segments(path string, from, to int64, words map[string]string) ([]SegmentRe
 			lines = ownerLines(r, words, popups)
 		}
 		if len(lines) > 0 {
-			out = append(out, SegmentRecord{Off: offs[i], Lines: lines})
+			recs = append(recs, SegmentRecord{Off: offs[i], Lines: lines})
 		}
 	}
-	return out, nil
+	return recs, end, nil
 }
 
 // windowRecords reads the main-chat user and assistant records of the window
-// [from, to) of a transcript, with the byte offset of each.
-func windowRecords(path string, from, to int64) ([]transcriptRecord, []int64, error) {
+// [from, to) of a transcript, with the byte offset of each, and the offset after
+// the last complete line.
+func windowRecords(path string, from, to int64) ([]transcriptRecord, []int64, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	defer f.Close()
 	if _, err := f.Seek(from, io.SeekStart); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	var recs []transcriptRecord
 	var offs []int64
 	lines, off := bufio.NewReader(io.LimitReader(f, to-from)), from
 	for {
 		line, err := lines.ReadBytes('\n')
+		if !bytes.HasSuffix(line, []byte("\n")) {
+			if err == nil || err == io.EOF {
+				return recs, offs, off, nil // a last line with no newline is still being written
+			}
+			return nil, nil, 0, err
+		}
 		if r, ok := parse(line); ok && !r.IsSidechain && r.Message != nil && (r.Type == "user" || r.Type == "assistant") {
 			recs, offs = append(recs, r), append(offs, off)
 		}
 		off += int64(len(line))
-		if err == io.EOF {
-			return recs, offs, nil
-		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 	}
 }
