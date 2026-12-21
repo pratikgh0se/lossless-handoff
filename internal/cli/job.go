@@ -1,0 +1,298 @@
+package cli
+
+// The job runner (LLD 7.7; contract S5-1A to S5-1L). It runs distill jobs only:
+// the other job types keep their rows.
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"flag"
+	"os"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/logx"
+	"github.com/pratikgh0se/lossless-handoff/internal/paths"
+	"github.com/pratikgh0se/lossless-handoff/internal/store"
+)
+
+const (
+	leaseFor    = 90 * time.Second
+	renewEvery  = 30 * time.Second
+	drainLimit  = 600 * time.Second
+	jobAttempts = 3 // then an expired lease fails the job
+	distillMax  = 2 // running distill jobs on the machine; 1 per session
+)
+
+var errLeaseLost = errors.New("lease_lost")
+
+// job is a claimed row.
+type job struct {
+	id, sid, trigger string
+	pid              int
+	attempts         int64
+	// The window fixed at the claim (byte offsets in the transcript).
+	windowFrom, windowTo int64
+	// Of the work, for the job line.
+	linesValid, linesInvalid int
+}
+
+// fence reports errLeaseLost when the row of j is no longer its own. The work
+// calls it before each model call and inside each store write.
+func (j *job) fence(q interface{ QueryRow(string, ...any) *sql.Row }) error {
+	var one int
+	err := q.QueryRow("SELECT 1 FROM jobs WHERE id = ? AND status = 'running' AND pid = ? AND attempts = ?",
+		j.id, j.pid, j.attempts).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errLeaseLost
+	}
+	return err
+}
+
+func (a *app) job(args []string) error {
+	flags := flag.NewFlagSet("job", flag.ContinueOnError)
+	drain := flags.Bool("drain", false, "")
+	rest, err := parse(flags, args)
+	if err != nil {
+		return err
+	}
+	if len(rest) != 1 || rest[0] != "run" || !*drain {
+		return usageError("usage: pa job run --drain")
+	}
+	db, err := store.OpenWrite(store.Path(a.home, "common"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return a.drain(db, a.distill)
+}
+
+// distill is the work of one distill job. Its parts are not built yet, so the
+// job ends done at once.
+func (a *app) distill(*sql.DB, *job) error { return nil }
+
+// seam is a duration that a test can change, under a scratch root only.
+func (a *app) seam(name string, def time.Duration) time.Duration {
+	if n, err := strconv.Atoi(os.Getenv(name)); err == nil && n >= 1 && paths.Scratch(a.home) {
+		return time.Duration(n) * time.Second
+	}
+	return def
+}
+
+// drain claims and runs jobs one by one until none is claimable or the limit passes.
+func (a *app) drain(db *sql.DB, work func(*sql.DB, *job) error) error {
+	start := time.Now()
+	// The time now; a PA_NOW that is in use moves on with the real time.
+	clock := func() time.Time {
+		if t, _ := paths.Now(a.home); !t.Equal(a.now) {
+			return t
+		}
+		return a.now.Add(time.Since(start))
+	}
+	limit, every := a.seam("PA_DRAIN_LIMIT_S", drainLimit), a.seam("PA_JOB_RENEW_S", renewEvery)
+	claimed, why := 0, "empty"
+	for {
+		if time.Since(start) >= limit {
+			why = "limit"
+			break
+		}
+		j, err := a.claim(db, clock())
+		if err != nil {
+			return err
+		}
+		if j == nil {
+			break
+		}
+		claimed++
+		if err := a.runJob(db, j, work, clock, every); err != nil {
+			return err
+		}
+	}
+	a.logEvent("job_drain", map[string]any{"pid": os.Getpid(), "claimed": claimed, "why": why})
+	return nil
+}
+
+// claim returns the expired jobs and claims the next one, in one transaction
+// (BEGIN IMMEDIATE). It gives nil when no job is claimable.
+func (a *app) claim(db *sql.DB, at time.Time) (*job, error) {
+	now := at.Format(logx.TimeFormat)
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := returnExpired(tx, now); err != nil {
+		return nil, err
+	}
+	j := &job{pid: os.Getpid()}
+	err = tx.QueryRow(`UPDATE jobs SET status = 'running', pid = ?2, attempts = attempts + 1, started_at = ?1, lease_until = ?3
+		WHERE id = (SELECT id FROM jobs q WHERE type = 'distill' AND status = 'queued'
+			AND EXISTS (SELECT 1 FROM sessions s WHERE s.sid = q.sid) AND (not_before IS NULL OR unixepoch(not_before, 'subsec') <= unixepoch(?1, 'subsec'))
+			AND (SELECT COUNT(*) FROM jobs WHERE type = 'distill' AND status = 'running' AND unixepoch(lease_until, 'subsec') >= unixepoch(?1, 'subsec')) < ?4
+			AND NOT EXISTS (SELECT 1 FROM jobs WHERE type = 'distill' AND status = 'running' AND unixepoch(lease_until, 'subsec') >= unixepoch(?1, 'subsec') AND sid IS q.sid)
+			ORDER BY not_before IS NULL, unixepoch(not_before, 'subsec'), unixepoch(created_at, 'subsec'), id LIMIT 1)
+		RETURNING id, COALESCE(sid, ''), trigger, attempts`,
+		now, j.pid, at.Add(leaseFor).Format(logx.TimeFormat), distillMax).Scan(&j.id, &j.sid, &j.trigger, &j.attempts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, tx.Commit()
+	} else if err != nil {
+		return nil, err
+	}
+	if err := fixWindow(tx, j); err != nil {
+		return nil, err
+	}
+	return j, tx.Commit()
+}
+
+// fixWindow sets the window of a claimed distill job (LLD 7.7, contract R6 and
+// S5-3A): window_from = the distill_off of its session, window_to = the size of
+// its transcript, both at the claim. A session with no row or no readable
+// transcript gets an empty window at distill_off.
+func fixWindow(tx *sql.Tx, j *job) error {
+	var from int64
+	var transcript sql.NullString
+	err := tx.QueryRow("SELECT distill_off, transcript FROM sessions WHERE sid = ?", j.sid).Scan(&from, &transcript)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	to := from
+	if transcript.Valid && transcript.String != "" {
+		if info, err := os.Stat(transcript.String); err == nil && info.Mode().IsRegular() {
+			to = info.Size()
+		}
+	}
+	j.windowFrom, j.windowTo = from, to
+	_, err = tx.Exec("UPDATE jobs SET window_from = ?, window_to = ? WHERE id = ?", from, to, j.id)
+	return err
+}
+
+// returnExpired puts each running distill job with an expired lease back in the
+// queue, merges it into a queued job of its session, or fails it.
+func returnExpired(tx *sql.Tx, now string) error {
+	expired, err := store.Rows(tx, `SELECT id, project_id, sid, trigger, attempts FROM jobs
+		WHERE type = 'distill' AND status = 'running' AND unixepoch(lease_until, 'subsec') < unixepoch(?, 'subsec') ORDER BY unixepoch(created_at, 'subsec'), id`, now)
+	if err != nil {
+		return err
+	}
+	for _, row := range expired {
+		if attempts, _ := row["attempts"].(int64); attempts >= jobAttempts {
+			if _, err := tx.Exec("UPDATE jobs SET status = 'failed', ended_at = ? WHERE id = ?", now, row["id"]); err != nil {
+				return err
+			}
+			continue
+		}
+		var id, trigger string
+		err := tx.QueryRow(`SELECT id, trigger FROM jobs WHERE type = 'distill' AND status = 'queued'
+			AND project_id IS ? AND sid IS ? ORDER BY unixepoch(created_at, 'subsec'), id LIMIT 1`, row["project_id"], row["sid"]).Scan(&id, &trigger)
+		if errors.Is(err, sql.ErrNoRows) {
+			if _, err := tx.Exec("UPDATE jobs SET status = 'queued' WHERE id = ?", row["id"]); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		returning, _ := row["trigger"].(string)
+		merged, err := mergeTriggers(trigger, returning)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE jobs SET trigger = ? WHERE id = ?", merged, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE jobs SET status = 'dropped', result = ?, ended_at = ? WHERE id = ?",
+			"merged:"+id, now, row["id"]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mergeTriggers appends each name of more that list does not have (both JSON arrays).
+func mergeTriggers(list, more string) (string, error) {
+	var names, added []string
+	if err := errors.Join(json.Unmarshal([]byte(list), &names), json.Unmarshal([]byte(more), &added)); err != nil {
+		return "", err
+	}
+	for _, n := range added {
+		if !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	out, err := json.Marshal(names)
+	return string(out), err
+}
+
+// runJob does the work of j while it renews the lease, and ends the row. A job
+// that lost its row writes nothing.
+func (a *app) runJob(db *sql.DB, j *job, work func(*sql.DB, *job) error, clock func() time.Time, every time.Duration) error {
+	began := time.Now()
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		tick := time.NewTicker(every)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				if _, err := db.Exec("UPDATE jobs SET lease_until = ? WHERE id = ? AND status = 'running' AND pid = ? AND attempts = ?",
+					clock().Add(leaseFor).Format(logx.TimeFormat), j.id, j.pid, j.attempts); err != nil {
+					a.logEvent("error", map[string]any{"message": "lease of job " + j.id + ": " + err.Error()})
+				}
+			}
+		}
+	}()
+	err := work(db, j)
+	close(stop)
+	<-stopped
+
+	status := "done"
+	if err != nil && !errors.Is(err, errLeaseLost) {
+		a.logEvent("error", map[string]any{"message": "job " + j.id + ": " + err.Error()})
+		status, err = "failed", nil
+	}
+	if err == nil {
+		err = a.endJob(db, j, status, clock(), time.Since(began))
+	}
+	if errors.Is(err, errLeaseLost) {
+		a.logEvent("lease_lost", map[string]any{"job_id": j.id})
+		return nil
+	}
+	return err
+}
+
+// endJob ends the row of j and logs its job line.
+func (a *app) endJob(db *sql.DB, j *job, status string, at time.Time, took time.Duration) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := j.fence(tx); err != nil {
+		return err
+	}
+	var calls, tokensIn, tokensOut, cost any
+	if err := tx.QueryRow("UPDATE jobs SET status = ?, ended_at = ? WHERE id = ? RETURNING calls, tokens_in, tokens_out, cost_usd",
+		status, at.Format(logx.TimeFormat), j.id).Scan(&calls, &tokensIn, &tokensOut, &cost); err != nil {
+		return err
+	}
+	// The common fields of the line (Appendix D) name the job's session, chain and project.
+	var chain, prefix sql.NullString
+	if err := tx.QueryRow(`SELECT s.chain, p.prefix FROM jobs j LEFT JOIN sessions s ON s.sid = j.sid
+		LEFT JOIN projects p ON p.id = j.project_id WHERE j.id = ?`, j.id).Scan(&chain, &prefix); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	a.logEvent("job", map[string]any{"sid": j.sid, "chain": chain.String, "project": prefix.String,
+		"job_id": j.id, "type": "distill", "trigger": json.RawMessage(j.trigger),
+		"status": status, "attempts": j.attempts, "ms": took.Milliseconds(), "calls": calls, "tokens_in": tokensIn,
+		"tokens_out": tokensOut, "cost_usd": cost, "lines_valid": j.linesValid, "lines_invalid": j.linesInvalid})
+	return nil
+}
