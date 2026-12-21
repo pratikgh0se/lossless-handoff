@@ -35,6 +35,11 @@ type job struct {
 	attempts         int64
 	// The window fixed at the claim (byte offsets in the transcript).
 	windowFrom, windowTo int64
+	// Of the work: what the calls send. more is true when the window has more
+	// pieces than one job runs (a continue job takes the rest).
+	pieces  []piece
+	more    bool
+	context []string
 	// Of the work, for the job line.
 	linesValid, linesInvalid int
 }
@@ -68,10 +73,6 @@ func (a *app) job(args []string) error {
 	defer db.Close()
 	return a.drain(db, a.distill)
 }
-
-// distill is the work of one distill job. Its parts are not built yet, so the
-// job ends done at once.
-func (a *app) distill(*sql.DB, *job) error { return nil }
 
 // seam is a duration that a test can change, under a scratch root only.
 func (a *app) seam(name string, def time.Duration) time.Duration {

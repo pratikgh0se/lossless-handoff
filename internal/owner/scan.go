@@ -6,13 +6,17 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
@@ -502,4 +506,174 @@ func Lookup(home, chain, quote string, now time.Time, logEvent func(string, map[
 	}
 	m, ok, _, err = search(home, chain, want, now)
 	return m, ok, err
+}
+
+// Byte caps of a segment line (LLD 7.3; contract R10).
+const (
+	capOwner  = 2000
+	capClaude = 1500
+	capTool   = 200
+	capError  = 300
+)
+
+// Cap cuts s to at most n bytes at a character boundary. It adds no mark.
+func Cap(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// segment is a model-written or owner text as a segment content: control
+// characters replaced, spaces collapsed, masked (B.1), then cut.
+func segment(s string, n int) string { return Cap(mask(Flatten(s)), n) }
+
+// SegmentRecord is a transcript record of a window that gives segment lines.
+// Each line is "label: content"; the caller adds the number.
+type SegmentRecord struct {
+	Off   int64 // byte offset of the start of the record in the transcript
+	Lines []string
+}
+
+// Segments reads the records of the window [from, to) of a transcript and
+// gives those that make segment lines (contract R10). words maps the source id
+// of each confirmed owner input of the chain to its words.
+func Segments(path string, from, to int64, words map[string]string) ([]SegmentRecord, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if _, err := f.Seek(from, io.SeekStart); err != nil {
+		return nil, err
+	}
+	var recs []transcriptRecord
+	var offs []int64
+	lines, off := bufio.NewReader(io.LimitReader(f, to-from)), from
+	for {
+		line, err := lines.ReadBytes('\n')
+		if r, ok := parse(line); ok && !r.IsSidechain && r.Message != nil && (r.Type == "user" || r.Type == "assistant") {
+			recs, offs = append(recs, r), append(offs, off)
+		}
+		off += int64(len(line))
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	// The error text of each tool use of the window goes on its TOOL line.
+	failed := map[string]string{}
+	for _, r := range recs {
+		for _, b := range blocks(r.Message.Content) {
+			if r.Type == "user" && b.Type == "tool_result" && b.IsError {
+				failed[b.ToolUseID] = segment(text(blocks(b.Content)), capError)
+			}
+		}
+	}
+	popups := popupWords(words)
+	var out []SegmentRecord
+	for i, r := range recs {
+		var lines []string
+		switch r.Type {
+		case "assistant":
+			lines = assistantLines(r, failed)
+		default:
+			lines = ownerLines(r, words, popups)
+		}
+		if len(lines) > 0 {
+			out = append(out, SegmentRecord{Off: offs[i], Lines: lines})
+		}
+	}
+	return out, nil
+}
+
+func assistantLines(r transcriptRecord, failed map[string]string) (lines []string) {
+	var texts []string
+	var tools []block
+	for _, b := range blocks(r.Message.Content) {
+		switch b.Type {
+		case "text":
+			texts = append(texts, b.Text)
+		case "tool_use":
+			tools = append(tools, b)
+		}
+	}
+	if t := segment(strings.Join(texts, " "), capClaude); t != "" {
+		lines = append(lines, "CLAUDE: "+t)
+	}
+	for _, b := range tools {
+		in := string(b.Input)
+		var bash struct {
+			Command string `json:"command"`
+		}
+		if b.Name == "Bash" && json.Unmarshal(b.Input, &bash) == nil {
+			in = bash.Command
+		}
+		line := fmt.Sprintf("TOOL %s: %s", b.Name, segment(in, capTool))
+		if e, ok := failed[b.ID]; ok {
+			line += " ERROR: " + e
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// ownerLines gives the OWNER lines of a user record: its typed row, or the pop-up
+// rows of each answer that it holds. Only a confirmed row makes a line.
+func ownerLines(r transcriptRecord, words map[string]string, popups map[string][]string) (lines []string) {
+	if _, ok := r.userText(); ok {
+		id := "prompt:" + r.PromptID
+		if r.PromptID == "" {
+			id = "tx:" + r.UUID
+		}
+		if w, ok := words[id]; ok && r.human() && segment(w, capOwner) != "" {
+			lines = append(lines, "OWNER typed: "+segment(w, capOwner))
+		}
+		return lines
+	}
+	for _, b := range blocks(r.Message.Content) {
+		if b.Type != "tool_result" {
+			continue
+		}
+		for _, w := range popups[b.ToolUseID] {
+			if s := segment(w, capOwner); s != "" {
+				lines = append(lines, "OWNER popup: "+s)
+			}
+		}
+	}
+	return lines
+}
+
+// popupWords groups the pop-up rows by tool use id, in the order of their index.
+func popupWords(words map[string]string) map[string][]string {
+	type row struct {
+		i int
+		w string
+	}
+	rows := map[string][]row{}
+	for id, w := range words {
+		rest, ok := strings.CutPrefix(id, "popup:")
+		if !ok {
+			continue
+		}
+		cut := strings.LastIndexByte(rest, ':')
+		i, err := strconv.Atoi(rest[cut+1:])
+		if cut < 0 || err != nil {
+			continue
+		}
+		rows[rest[:cut]] = append(rows[rest[:cut]], row{i, w})
+	}
+	out := map[string][]string{}
+	for tool, list := range rows {
+		slices.SortFunc(list, func(a, b row) int { return a.i - b.i })
+		for _, r := range list {
+			out[tool] = append(out[tool], r.w)
+		}
+	}
+	return out
 }
