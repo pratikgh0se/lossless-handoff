@@ -106,7 +106,7 @@ func (a *app) drain(db *sql.DB, work func(*sql.DB, *job) error) error {
 			break
 		}
 		claimed++
-		if err := a.runJob(db, j, work, clock, every); err != nil {
+		if err := a.runJob(db, j, work, lease{clock: clock, every: every}); err != nil {
 			return err
 		}
 	}
@@ -226,14 +226,21 @@ func mergeTriggers(list, more string) (string, error) {
 	return string(out), err
 }
 
+// lease holds the drain clock and the renewal interval of a running job.
+type lease struct {
+	clock func() time.Time
+	every time.Duration
+}
+
 // runJob does the work of j while it renews the lease, and ends the row. A job
 // that lost its row writes nothing.
-func (a *app) runJob(db *sql.DB, j *job, work func(*sql.DB, *job) error, clock func() time.Time, every time.Duration) error {
+func (a *app) runJob(db *sql.DB, j *job, work func(*sql.DB, *job) error, l lease) error {
+	clock := l.clock
 	began := time.Now()
 	stop, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(stopped)
-		tick := time.NewTicker(every)
+		tick := time.NewTicker(l.every)
 		defer tick.Stop()
 		for {
 			select {
