@@ -239,11 +239,15 @@ func (a *app) spawnDrain(db *sql.DB) {
 	}
 }
 
-// claimableExists is 1 when a drain can claim a job (the same rule as the claim
-// in job.go; keep the two in step): ?1 is the time now, ?2 the distill slots of
-// the machine.
-const claimableExists = `SELECT EXISTS (SELECT 1 FROM jobs q WHERE q.type = 'distill' AND q.status = 'queued'
-	AND EXISTS (SELECT 1 FROM sessions s WHERE s.sid = q.sid)
+// claimable is true of a jobs row q that a drain can claim: ?1 is the time now,
+// ?2 the distill slots of the machine. A scan has 1 slot per session and a
+// guard_line 1 per project; a running row with an expired lease takes none.
+const claimable = `q.status = 'queued' AND q.type IN ('distill', 'scan', 'guard_line')
+	AND (q.type = 'guard_line' OR EXISTS (SELECT 1 FROM sessions s WHERE s.sid = q.sid))
 	AND (q.not_before IS NULL OR unixepoch(q.not_before, 'subsec') <= unixepoch(?1, 'subsec'))
-	AND (SELECT COUNT(*) FROM jobs WHERE type = 'distill' AND status = 'running' AND unixepoch(lease_until, 'subsec') >= unixepoch(?1, 'subsec')) < ?2
-	AND NOT EXISTS (SELECT 1 FROM jobs WHERE type = 'distill' AND status = 'running' AND unixepoch(lease_until, 'subsec') >= unixepoch(?1, 'subsec') AND sid IS q.sid))`
+	AND (q.type <> 'distill' OR (SELECT COUNT(*) FROM jobs WHERE type = 'distill' AND status = 'running' AND unixepoch(lease_until, 'subsec') >= unixepoch(?1, 'subsec')) < ?2)
+	AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.type = q.type AND r.status = 'running' AND unixepoch(r.lease_until, 'subsec') >= unixepoch(?1, 'subsec')
+		AND CASE q.type WHEN 'guard_line' THEN r.project_id IS q.project_id ELSE r.sid IS q.sid END)`
+
+// claimableExists is 1 when a drain can claim a job.
+const claimableExists = "SELECT EXISTS (SELECT 1 FROM jobs q WHERE " + claimable + ")"

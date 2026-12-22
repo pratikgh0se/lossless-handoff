@@ -1,7 +1,8 @@
 package cli
 
-// The job runner (LLD 7.7; contract S5-1A to S5-1L). It runs distill jobs only:
-// the other job types keep their rows.
+// The job runner (LLD 7.7; contract S5-1A to S5-1L and W2-1A to W2-1I). It
+// claims distill, scan and guard_line jobs: the other job types keep their
+// queued rows.
 
 import (
 	"database/sql"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
@@ -24,16 +26,16 @@ const (
 	renewEvery  = 30 * time.Second
 	drainLimit  = 600 * time.Second
 	jobAttempts = 3 // then an expired lease fails the job
-	distillMax  = 2 // running distill jobs on the machine; 1 per session
+	distillMax  = 2 // running distill jobs on the machine
 )
 
 var errLeaseLost = errors.New("lease_lost")
 
 // job is a claimed row.
 type job struct {
-	id, sid, trigger string
-	pid              int
-	attempts         int64
+	id, typ, sid, trigger string
+	pid                   int
+	attempts              int64
 	// The window fixed at the claim (byte offsets in the transcript).
 	windowFrom, windowTo int64
 	// Of the work: what the calls send. more is true when the window has more
@@ -74,7 +76,22 @@ func (a *app) job(args []string) error {
 		return err
 	}
 	defer db.Close()
-	return a.drain(db, a.distill)
+	return a.drain(db, a.work)
+}
+
+// work does what the type of j asks for.
+func (a *app) work(db *sql.DB, j *job) error {
+	switch j.typ {
+	case "distill":
+		return a.distill(db, j)
+	case "scan":
+		var chain string
+		if err := db.QueryRow("SELECT chain FROM sessions WHERE sid = ?", j.sid).Scan(&chain); err != nil {
+			return err
+		}
+		return owner.Scan(a.home, chain, a.now, a.logEvent)
+	}
+	return nil // guard_line has no effect yet
 }
 
 // seam is a duration that a test can change, under a scratch root only.
@@ -97,18 +114,19 @@ func (a *app) drain(db *sql.DB, work func(*sql.DB, *job) error) error {
 	}
 	limit, every := a.seam("PA_DRAIN_LIMIT_S", drainLimit), a.seam("PA_JOB_RENEW_S", renewEvery)
 	claimed, why := 0, "empty"
-	// With no model program (the PATH of launchd has none) the jobs stay queued: a
-	// claim would count a call that nothing made, and two of them skip the window.
-	_, missing := exec.LookPath(modelProgram())
-	if missing != nil {
-		why = "no_program"
+	// With no model program (the PATH of launchd has none) the distill jobs stay
+	// queued: a claim would count a call that nothing made, and two of them skip
+	// the window. slots is 0 when no distill job may be claimed.
+	slots := distillMax
+	if _, err := exec.LookPath(modelProgram()); err != nil {
+		slots, why = 0, "no_program"
 	}
-	for missing == nil {
+	for {
 		if time.Since(start) >= limit {
 			why = "limit"
 			break
 		}
-		j, err := a.claim(db, clock())
+		j, err := a.claim(db, clock(), slots)
 		if err != nil {
 			return err
 		}
@@ -124,8 +142,8 @@ func (a *app) drain(db *sql.DB, work func(*sql.DB, *job) error) error {
 		}
 		if errors.Is(err, errCapped) {
 			a.logEvent("distill_capped", map[string]any{"job_id": j.id})
-			why = "capped"
-			break
+			slots, why = 0, "capped" // the other types go on
+			continue
 		}
 		if err != nil {
 			return err
@@ -136,8 +154,9 @@ func (a *app) drain(db *sql.DB, work func(*sql.DB, *job) error) error {
 }
 
 // claim returns the expired jobs and claims the next one, in one transaction
-// (BEGIN IMMEDIATE). It gives nil when no job is claimable.
-func (a *app) claim(db *sql.DB, at time.Time) (*job, error) {
+// (BEGIN IMMEDIATE). It gives nil when no job is claimable. slots is the number
+// of distill jobs that may run.
+func (a *app) claim(db *sql.DB, at time.Time, slots int) (*job, error) {
 	now := at.Format(logx.TimeFormat)
 	tx, err := db.Begin()
 	if err != nil {
@@ -148,18 +167,18 @@ func (a *app) claim(db *sql.DB, at time.Time) (*job, error) {
 		return nil, err
 	}
 	j := &job{pid: os.Getpid()}
-	err = tx.QueryRow(`UPDATE jobs SET status = 'running', pid = ?2, attempts = attempts + 1, started_at = ?1, lease_until = ?3
-		WHERE id = (SELECT id FROM jobs q WHERE type = 'distill' AND status = 'queued'
-			AND EXISTS (SELECT 1 FROM sessions s WHERE s.sid = q.sid) AND (not_before IS NULL OR unixepoch(not_before, 'subsec') <= unixepoch(?1, 'subsec'))
-			AND (SELECT COUNT(*) FROM jobs WHERE type = 'distill' AND status = 'running' AND unixepoch(lease_until, 'subsec') >= unixepoch(?1, 'subsec')) < ?4
-			AND NOT EXISTS (SELECT 1 FROM jobs WHERE type = 'distill' AND status = 'running' AND unixepoch(lease_until, 'subsec') >= unixepoch(?1, 'subsec') AND sid IS q.sid)
+	err = tx.QueryRow(`UPDATE jobs SET status = 'running', pid = ?3, attempts = attempts + 1, started_at = ?1, lease_until = ?4
+		WHERE id = (SELECT id FROM jobs q WHERE `+claimable+`
 			ORDER BY not_before IS NULL, unixepoch(not_before, 'subsec'), unixepoch(created_at, 'subsec'), id LIMIT 1)
-		RETURNING id, COALESCE(sid, ''), trigger, attempts`,
-		now, j.pid, at.Add(leaseFor).Format(logx.TimeFormat), distillMax).Scan(&j.id, &j.sid, &j.trigger, &j.attempts)
+		RETURNING id, type, COALESCE(sid, ''), trigger, attempts`,
+		now, slots, j.pid, at.Add(leaseFor).Format(logx.TimeFormat)).Scan(&j.id, &j.typ, &j.sid, &j.trigger, &j.attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, tx.Commit()
 	} else if err != nil {
 		return nil, err
+	}
+	if j.typ != "distill" {
+		return j, tx.Commit() // no cap and no window
 	}
 	// The cap check comes first (LLD 7.6): at the cap the claim is undone.
 	_, calls, limit, midnight, err := a.capState(tx, at)
@@ -200,11 +219,12 @@ func fixWindow(tx *sql.Tx, j *job) error {
 	return err
 }
 
-// returnExpired puts each running distill job with an expired lease back in the
-// queue, merges it into a queued job of its session, or fails it.
+// returnExpired puts each running job with an expired lease back in the queue,
+// merges it into a queued job of its type, project and session, or fails it. A
+// job with no lease (chain_repair) stays.
 func returnExpired(tx *sql.Tx, now string) error {
-	expired, err := store.Rows(tx, `SELECT id, project_id, sid, trigger, attempts FROM jobs
-		WHERE type = 'distill' AND status = 'running' AND unixepoch(lease_until, 'subsec') < unixepoch(?, 'subsec') ORDER BY unixepoch(created_at, 'subsec'), id`, now)
+	expired, err := store.Rows(tx, `SELECT id, type, project_id, sid, trigger, attempts FROM jobs
+		WHERE status = 'running' AND unixepoch(lease_until, 'subsec') < unixepoch(?, 'subsec') ORDER BY unixepoch(created_at, 'subsec'), id`, now)
 	if err != nil {
 		return err
 	}
@@ -216,8 +236,8 @@ func returnExpired(tx *sql.Tx, now string) error {
 			continue
 		}
 		var id, trigger string
-		err := tx.QueryRow(`SELECT id, trigger FROM jobs WHERE type = 'distill' AND status = 'queued'
-			AND project_id IS ? AND sid IS ? ORDER BY unixepoch(created_at, 'subsec'), id LIMIT 1`, row["project_id"], row["sid"]).Scan(&id, &trigger)
+		err := tx.QueryRow(`SELECT id, trigger FROM jobs WHERE type = ? AND status = 'queued'
+			AND project_id IS ? AND sid IS ? ORDER BY unixepoch(created_at, 'subsec'), id LIMIT 1`, row["type"], row["project_id"], row["sid"]).Scan(&id, &trigger)
 		if errors.Is(err, sql.ErrNoRows) {
 			if _, err := tx.Exec("UPDATE jobs SET status = 'queued' WHERE id = ?", row["id"]); err != nil {
 				return err
@@ -335,7 +355,7 @@ func (a *app) endJob(db *sql.DB, j *job, status string, at time.Time, took time.
 		return err
 	}
 	a.logEvent("job", map[string]any{"sid": j.sid, "chain": chain.String, "project": prefix.String,
-		"job_id": j.id, "type": "distill", "trigger": json.RawMessage(j.trigger),
+		"job_id": j.id, "type": j.typ, "trigger": json.RawMessage(j.trigger),
 		"status": status, "attempts": j.attempts, "ms": took.Milliseconds(), "calls": calls, "tokens_in": tokensIn,
 		"tokens_out": tokensOut, "cost_usd": cost, "lines_valid": j.linesValid, "lines_invalid": j.linesInvalid})
 	return nil
