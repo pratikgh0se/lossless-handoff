@@ -491,7 +491,8 @@ const queueLimit = 200 // queued jobs (7.6)
 
 // MakeRoom applies the queue limit before a new job (7.6). In a full queue it
 // drops the oldest job that only key moments queued; with no such job there is no
-// room. drop holds the fields of the job_drop line, nil when nothing is dropped.
+// room. A replayed record can be older than the job it drops: ended_at is never
+// before created_at. drop holds the fields of the job_drop line, nil when nothing is dropped.
 func MakeRoom(tx *sql.Tx, now time.Time) (drop map[string]any, room bool, err error) {
 	var queued int
 	if err := tx.QueryRow("SELECT COUNT(*) FROM jobs WHERE status = 'queued'").Scan(&queued); err != nil {
@@ -509,7 +510,7 @@ func MakeRoom(tx *sql.Tx, now time.Time) (drop map[string]any, room bool, err er
 	} else if err != nil {
 		return nil, false, err
 	}
-	if _, err := tx.Exec("UPDATE jobs SET status = 'dropped', ended_at = ? WHERE id = ?", now.Format(logx.TimeFormat), id); err != nil {
+	if _, err := tx.Exec("UPDATE jobs SET status = 'dropped', ended_at = MAX(?, created_at) WHERE id = ?", now.Format(logx.TimeFormat), id); err != nil {
 		return nil, false, err
 	}
 	return map[string]any{"job_id": id}, true, nil
@@ -527,13 +528,13 @@ func PutGuardBlock(tx *sql.Tx, payload map[string]any) (drop map[string]any, err
 	if err := insert(tx, spooled["guard_block"], payload); err != nil {
 		return nil, err
 	}
+	at, err := time.Parse(logx.TimeFormat, fmt.Sprint(payload["ts"]))
+	if err != nil {
+		return nil, err
+	}
 	var waits bool
 	if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM jobs WHERE type = 'guard_line' AND project_id = ? AND status = 'queued')",
 		payload["project_id"]).Scan(&waits); err != nil || waits {
-		return nil, err
-	}
-	at, err := time.Parse(logx.TimeFormat, fmt.Sprint(payload["ts"]))
-	if err != nil {
 		return nil, err
 	}
 	drop, room, err := MakeRoom(tx, at)

@@ -85,7 +85,11 @@ func scanTrigger(db *sql.DB, event, transcript string) (string, bool, error) {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return "", false, err
 		}
-		return "prompt", transcriptSize(transcript)-off >= scanBytes, nil
+		size := transcriptSize(transcript)
+		if size < off {
+			off = 0 // the file was rewritten: all of it is unread
+		}
+		return "prompt", size-off >= scanBytes, nil
 	}
 	return "", false, nil
 }
@@ -107,43 +111,58 @@ func (a *app) queueFromHook(event string, in hookInput, keyMoment bool) error {
 	if err != nil || !scan && !distill {
 		return errors.Join(modeErr, err)
 	}
-	tx, err := db.Begin()
+	if !scan {
+		scanName = ""
+	}
+	queued, drops, err := a.queueDue(db, event, in.SessionID, scanName, distill)
 	if err != nil {
 		return errors.Join(modeErr, err)
 	}
-	defer tx.Rollback()
-	sid := in.SessionID
-	s, err := readDistillSession(tx, sid)
-	if err != nil {
-		return errors.Join(modeErr, err)
-	}
-	var queued bool
-	var drops []map[string]any
-	if scan {
-		if queued, drops, err = queueJob(tx, "scan", s.project, sid, scanName, a.now); err != nil {
-			return errors.Join(modeErr, err)
-		}
-	}
-	if distill && s.interactive.Int64 == 1 {
-		if name, due := distillTrigger(event, s, a.now); due {
-			added, more, err := queueDistill(tx, s.project, sid, name, a.now)
-			if err == nil && added && name == "key_moment" {
-				_, err = tx.Exec("UPDATE sessions SET last_key_moment_distill = ? WHERE sid = ?", a.now.Format(logx.TimeFormat), sid)
-			}
-			if err != nil {
-				return errors.Join(modeErr, err)
-			}
-			queued, drops = queued || added, append(drops, more...)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return errors.Join(modeErr, err)
-	}
-	a.logDrops(sid, drops)
+	a.logDrops(in.SessionID, drops)
 	if queued {
 		a.spawnDrain(db)
 	}
 	return modeErr
+}
+
+// queueDue queues in one transaction the scan job (scanName is its trigger, ""
+// for none) and, with distill, the distill job that the event makes due. queued
+// is true when it inserted a job.
+func (a *app) queueDue(db *sql.DB, event, sid, scanName string, distill bool) (queued bool, drops []map[string]any, err error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return false, nil, err
+	}
+	defer tx.Rollback()
+	s, err := readDistillSession(tx, sid)
+	if err != nil {
+		return false, nil, err
+	}
+	if scanName != "" {
+		if queued, drops, err = queueJob(tx, jobKey{"scan", s.project, sid}, scanName, a.now); err != nil {
+			return false, nil, err
+		}
+	}
+	if distill && s.interactive.Int64 == 1 {
+		added, more, err := a.queueDueDistill(tx, event, sid, s)
+		if err != nil {
+			return false, nil, err
+		}
+		queued, drops = queued || added, append(drops, more...)
+	}
+	return queued, drops, tx.Commit()
+}
+
+func (a *app) queueDueDistill(tx *sql.Tx, event, sid string, s distillSession) (bool, []map[string]any, error) {
+	name, due := distillTrigger(event, s, a.now)
+	if !due {
+		return false, nil, nil
+	}
+	added, drops, err := queueDistill(tx, s.project, sid, name, a.now)
+	if err == nil && added && name == "key_moment" {
+		_, err = tx.Exec("UPDATE sessions SET last_key_moment_distill = ? WHERE sid = ?", a.now.Format(logx.TimeFormat), sid)
+	}
+	return added, drops, err
 }
 
 // distillTrigger names the trigger of a hook event and says if a job is due by
@@ -166,15 +185,21 @@ func distillTrigger(event string, s distillSession, now time.Time) (string, bool
 
 // queueDistill is queueJob for a distill job.
 func queueDistill(tx *sql.Tx, project sql.NullInt64, sid, name string, now time.Time) (bool, []map[string]any, error) {
-	return queueJob(tx, "distill", project, sid, name, now)
+	return queueJob(tx, jobKey{"distill", project, sid}, name, now)
 }
 
-// queueJob adds a trigger to the queued job of (typ, project, sid), or inserts a
-// job (7.7), within the queue limit (7.6). It returns each dropped job.
-func queueJob(tx *sql.Tx, typ string, project sql.NullInt64, sid, name string, now time.Time) (bool, []map[string]any, error) {
+// jobKey is what one queued job stands for (7.7).
+type jobKey struct {
+	typ     string
+	project sql.NullInt64
+	sid     string
+}
+
+// queueJob adds a trigger to the queued job of k, or inserts a job (7.7), within the queue limit (7.6). It returns each dropped job.
+func queueJob(tx *sql.Tx, k jobKey, name string, now time.Time) (bool, []map[string]any, error) {
 	var id, trigger string
 	err := tx.QueryRow(`SELECT id, trigger FROM jobs WHERE type = ? AND status = 'queued'
-		AND project_id IS ? AND sid = ? ORDER BY unixepoch(created_at, 'subsec'), id LIMIT 1`, typ, project, sid).Scan(&id, &trigger)
+		AND project_id IS ? AND sid = ? ORDER BY unixepoch(created_at, 'subsec'), id LIMIT 1`, k.typ, k.project, k.sid).Scan(&id, &trigger)
 	if err == nil {
 		merged, err := mergeTriggers(trigger, `["`+name+`"]`)
 		if err != nil {
@@ -196,7 +221,7 @@ func queueJob(tx *sql.Tx, typ string, project sql.NullInt64, sid, name string, n
 	}
 	_, err = tx.Exec(`INSERT INTO jobs (id, type, project_id, sid, trigger, status, created_at)
 		VALUES (?, ?, ?, ?, ?, 'queued', ?)`,
-		store.NewULID(now), typ, project, sid, `["`+name+`"]`, now.Format(logx.TimeFormat))
+		store.NewULID(now), k.typ, k.project, k.sid, `["`+name+`"]`, now.Format(logx.TimeFormat))
 	return err == nil, drops, err
 }
 
