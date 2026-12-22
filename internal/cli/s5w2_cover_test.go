@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -251,6 +252,82 @@ func TestS5W2DefaultScanLimit(t *testing.T) {
 			}
 			if got := e.moments(); !slices.Equal(got, wantIDs(c.want)) {
 				t.Errorf("rows %v, want %v", got, wantIDs(c.want))
+			}
+		})
+	}
+}
+
+// A subagent file that cannot be read stops no other file, and a later scan job
+// reads it.
+func TestS5W2UnreadableSubagentFile(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	e := s5Setup(t, "")
+	main := e.read(e.transcript)
+	e.scanPairs(1, 0, true)
+	pair := strings.TrimPrefix(e.read(e.transcript), main)
+	e.write(e.transcript, main, 0o600)
+	dir := filepath.Join(strings.TrimSuffix(e.transcript, ".jsonl"), "subagents")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e.write(filepath.Join(dir, "agent-a.jsonl"), pair, 0o000)
+	e.write(filepath.Join(dir, "agent-b.jsonl"), strings.ReplaceAll(pair, "toolu_0000", "toolu_0001"), 0o600)
+	if events := e.runWork("scan", false); strings.Count(events, "error ") != 1 {
+		t.Errorf("log %q", events)
+	}
+	if got := e.moments(); !slices.Equal(got, []string{"toolu_0001"}) {
+		t.Errorf("rows %v", got)
+	}
+	if err := os.Chmod(filepath.Join(dir, "agent-a.jsonl"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.exec("DELETE FROM jobs WHERE id = 'j'")
+	if events := e.runWork("scan", false); strings.Contains(events, "error ") || !slices.Equal(e.moments(), wantIDs(2)) {
+		t.Errorf("log %q, rows %v", events, e.moments())
+	}
+}
+
+// A subagent file that becomes a link to an outside file or a FIFO after the
+// list was made is not read, and does not block.
+func TestS5W2SwappedSubagentFile(t *testing.T) {
+	for name, swap := range map[string]func(path, outside string) error{
+		"link": func(path, outside string) error { return os.Symlink(outside, path) },
+		"fifo": func(path, _ string) error { return syscall.Mkfifo(path, 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := s5Setup(t, "")
+			main := e.read(e.transcript)
+			e.scanPairs(1, 0, true)
+			pair := strings.TrimPrefix(e.read(e.transcript), main)
+			e.write(e.transcript, main, 0o600)
+			dir := filepath.Join(strings.TrimSuffix(e.transcript, ".jsonl"), "subagents")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			outside, second := filepath.Join(e.home, "outside.jsonl"), filepath.Join(dir, "agent-b.jsonl")
+			e.write(outside, strings.ReplaceAll(pair, "toolu_0000", "toolu_0001"), 0o600)
+			e.write(filepath.Join(dir, "agent-a.jsonl"), pair, 0o600)
+			e.write(second, "", 0o600)
+			s := e.scanApp(nil).scanner()
+			s.Whole = true
+			calls := s.Calls
+			s.Calls = func(sid, agent string, list []owner.ToolCall) func(*sql.Tx) (func(), error) {
+				if err := errors.Join(os.Remove(second), swap(second, outside)); err != nil {
+					t.Error(err)
+				}
+				return calls(sid, agent, list)
+			}
+			done := make(chan error, 1)
+			go func() { done <- s.Scan(s5Sid) }()
+			select {
+			case err := <-done:
+				if err != nil || !slices.Equal(e.moments(), wantIDs(1)) {
+					t.Errorf("error %v, rows %v", err, e.moments())
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatal("the scan blocks")
 			}
 		})
 	}

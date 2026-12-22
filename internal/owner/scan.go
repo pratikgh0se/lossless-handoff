@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -82,12 +83,16 @@ type found struct {
 }
 
 // openAt opens a transcript at off, or at 0 when the file is shorter: it was
-// rewritten. from is the offset that it took.
+// rewritten. from is the offset that it took. Only a regular file is read; the
+// open does not wait for the writer of a FIFO.
 func openAt(path string, off int64) (file *os.File, from int64, err error) {
-	if file, err = os.Open(path); err != nil {
+	if file, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0); err != nil {
 		return nil, off, err
 	}
 	info, err := file.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = &fs.PathError{Op: "read", Path: path, Err: errors.New("not a regular file")}
+	}
 	if err == nil && info.Size() >= off {
 		from = off
 	}
@@ -289,7 +294,10 @@ func (s Scanner) scan(db *sql.DB, u Rules, chain string, one session, limit int6
 	for _, f := range files {
 		sub := newReading(chain, f.path, one)
 		sub.agent, sub.distiller = f.agent, r.distiller
-		if err := s.parts(db, u, sub, limit); err != nil {
+		err := s.parts(db, u, sub, limit)
+		if errors.As(err, new(*fs.PathError)) { // the next scan job tries this file again
+			s.Log("error", map[string]any{"message": "subagent file: " + err.Error()})
+		} else if err != nil {
 			return err
 		}
 	}
@@ -337,6 +345,9 @@ func (s Scanner) parts(db *sql.DB, u Rules, r *reading, limit int64) (err error)
 	for {
 		// The transcript and git are read before the write lock is taken.
 		var got found
+		if r.agent != "" && !paths.InClaudeProjects(r.path) {
+			return nil // a link took its place after the list was made
+		}
 		if r.path != "" {
 			if got, err = read(r.path, off, s.Expired, limit); err != nil {
 				return err
