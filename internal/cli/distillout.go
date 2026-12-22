@@ -51,24 +51,25 @@ func parseLine(line string, owners map[string]ownerSegment) (r resultLine, ok bo
 	for _, v := range []*string{&r.Text, &r.Why, &r.Quote} {
 		*v = owner.Mask(owner.Flatten(*v))
 	}
-	owned := r.Kind == "rule" || r.Kind == "decision"
-	switch {
-	case !owned && r.Kind != "task" && r.Kind != "dead_end",
-		len(r.Text) < 1 || len(r.Text) > 300,
-		len(r.Why) > 300,
-		!slices.Contains([]string{"critical", "important", "normal"}, r.Priority),
-		r.Scope != "project" && r.Scope != "all",
-		r.Scope == "all" && !owned:
-		return r, false
-	}
-	if owned {
-		seg, found := owners[r.Seg]
-		want := owner.Norm(r.Quote)
-		if len(r.Quote) < 2 || !found || want == "" || !strings.Contains(owner.Norm(seg.content), want) {
-			return r, false
-		}
-	}
-	return r, true
+	return r, r.fieldsValid() && (!r.owned() || r.quotes(owners[r.Seg]))
+}
+
+// owned tells if the kind needs the words of the owner (I10).
+func (r resultLine) owned() bool { return r.Kind == "rule" || r.Kind == "decision" }
+
+// fieldsValid checks the fields of the 7.5 format, without the quote.
+func (r resultLine) fieldsValid() bool {
+	return slices.Contains([]string{"rule", "decision", "task", "dead_end"}, r.Kind) &&
+		len(r.Text) >= 1 && len(r.Text) <= 300 && len(r.Why) <= 300 &&
+		slices.Contains([]string{"critical", "important", "normal"}, r.Priority) &&
+		(r.Scope == "project" || r.Scope == "all" && r.owned())
+}
+
+// quotes tells if the quote is a norm substring of the segment. The zero segment
+// holds no quote.
+func (r resultLine) quotes(seg ownerSegment) bool {
+	want := owner.Norm(r.Quote)
+	return len(r.Quote) >= 2 && want != "" && strings.Contains(owner.Norm(seg.content), want)
 }
 
 // distillLines counts the lines of one call and verifies each valid one.
@@ -99,23 +100,7 @@ func (a *app) distillSave(db *sql.DB, j *job, p piece, r resultLine) error {
 	}
 	in := &stored{args: s, chain: chain, sid: j.sid, trust: "claude", sourceKind: "claude", sourceID: j.sid,
 		fence: func() error { return j.fence(db) }}
-	logSave := func(reason string) {
-		status := res.Status
-		if reason != "" {
-			status = "refused"
-		} else if status == "" {
-			status = "proposed"
-		}
-		sourceKind := ""
-		if reason == "" && s.quote != "" {
-			sourceKind = in.sourceKind
-		}
-		project, _ := res.File.(string)
-		a.logEvent("save", map[string]any{"sid": j.sid, "chain": chain, "project": project, "id": res.ID, "status": status,
-			"kind": res.Kind, "priority": res.Priority, "origin": "distiller", "flags": res.Verifier.Flags,
-			"reason": reason, "source_kind": sourceKind,
-			"lens": map[string]int{"text": len(s.text), "why": len(s.why), "quote": len(s.quote)}})
-	}
+	logSave := func(reason string) { a.logLine(in, &res, reason) }
 
 	// V1: reserved text.
 	if slices.ContainsFunc([]string{s.text, s.why, s.quote}, owner.HasReserved) {
@@ -123,38 +108,12 @@ func (a *app) distillSave(db *sql.DB, j *job, p piece, r resultLine) error {
 		return nil
 	}
 
-	// V2: the owner input of the named segment holds the quote. A task or dead
-	// end may also quote another owner input of the chain.
 	if s.quote != "" {
-		var m owner.Match
-		var found bool
-		var err error
-		seg, ok := p.owners[r.Seg]
-		if want := owner.Norm(s.quote); ok && want != "" && strings.Contains(owner.Norm(seg.content), want) {
-			m.SourceID = seg.source
-			err = db.QueryRow(`SELECT kind, paste_suspect, ts FROM owner_inputs
-				WHERE chain = ? AND source_id = ? AND confirmed = 1`, chain, seg.source).Scan(&m.Kind, &m.Paste, &m.TS)
-			if found = err == nil; errors.Is(err, sql.ErrNoRows) {
-				err = nil
-			}
-		} else if s.kind == "task" || s.kind == "dead_end" {
-			m, found, err = owner.Lookup(a.home, chain, s.quote, a.now, a.logEvent)
-		}
-		if err != nil {
+		if err := a.findQuote(db, in, &res, r, p.owners[r.Seg]); err != nil {
 			return err
 		}
-		if found {
-			res.Verifier.QuoteFound, res.Verifier.PasteSuspect = true, m.Paste
-			res.Verifier.SourceID, res.Verifier.SourceKind = m.SourceID, m.Kind
-			in.sourceID, in.quoteTS = m.SourceID, m.TS
-			if m.Paste {
-				in.trust, in.sourceKind = "tool", "tool"
-			} else {
-				in.trust, in.sourceKind, in.verified = "owner", m.Kind, true
-			}
-		}
 	}
-	if (s.kind == "rule" || s.kind == "decision") && !in.verified { // I10
+	if r.owned() && !in.verified { // I10
 		reason := "quote_not_found"
 		if res.Verifier.PasteSuspect {
 			reason = "quote_in_paste"
@@ -185,4 +144,53 @@ func (a *app) distillSave(db *sql.DB, j *job, p piece, r resultLine) error {
 		logSave(reason)
 	}
 	return nil
+}
+
+// findQuote runs V2: the owner input of the named segment holds the quote. A task
+// or dead end may also quote another owner input of the chain.
+func (a *app) findQuote(db *sql.DB, in *stored, res *saveResult, r resultLine, seg ownerSegment) error {
+	var m owner.Match
+	var found bool
+	var err error
+	if want := owner.Norm(r.Quote); want != "" && strings.Contains(owner.Norm(seg.content), want) {
+		m.SourceID = seg.source
+		err = db.QueryRow(`SELECT kind, paste_suspect, ts FROM owner_inputs
+			WHERE chain = ? AND source_id = ? AND confirmed = 1`, in.chain, seg.source).Scan(&m.Kind, &m.Paste, &m.TS)
+		if found = err == nil; errors.Is(err, sql.ErrNoRows) {
+			err = nil
+		}
+	} else if !r.owned() {
+		m, found, err = owner.Lookup(a.home, in.chain, r.Quote, a.now, a.logEvent)
+	}
+	if err != nil || !found {
+		return err
+	}
+	res.Verifier.QuoteFound, res.Verifier.PasteSuspect = true, m.Paste
+	res.Verifier.SourceID, res.Verifier.SourceKind = m.SourceID, m.Kind
+	in.sourceID, in.quoteTS = m.SourceID, m.TS
+	if m.Paste {
+		in.trust, in.sourceKind = "tool", "tool"
+	} else {
+		in.trust, in.sourceKind, in.verified = "owner", m.Kind, true
+	}
+	return nil
+}
+
+// logLine logs the save event of one line. reason is set for a refused line.
+func (a *app) logLine(in *stored, res *saveResult, reason string) {
+	s, status, sourceKind := in.args, res.Status, ""
+	switch {
+	case reason != "":
+		status = "refused"
+	case status == "":
+		status = "proposed"
+	}
+	if reason == "" && s.quote != "" {
+		sourceKind = in.sourceKind
+	}
+	project, _ := res.File.(string)
+	a.logEvent("save", map[string]any{"sid": in.sid, "chain": in.chain, "project": project, "id": res.ID, "status": status,
+		"kind": res.Kind, "priority": res.Priority, "origin": "distiller", "flags": res.Verifier.Flags,
+		"reason": reason, "source_kind": sourceKind,
+		"lens": map[string]int{"text": len(s.text), "why": len(s.why), "quote": len(s.quote)}})
 }

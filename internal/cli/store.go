@@ -103,15 +103,12 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		}
 		return 3
 	}
-	isDup := func(c candidate) bool {
-		return c.kind == s.kind && textrules.Duplicate(s.text, in.tokens, c.text, c.tokens)
-	}
 	// duplicate also gives the project entries that a common save replaces.
 	duplicate := func() (dup *candidate, also []string) {
 		var matches []candidate
 		for _, c := range cands {
 			switch {
-			case !isDup(c) || rank(c) < 0:
+			case !in.duplicateOf(c) || rank(c) < 0:
 			case common && c.path != commonPath && c.status == "active":
 				also = append(also, c.id)
 			default:
@@ -173,21 +170,8 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		dup, also = duplicate()
 	}
 
-	// A distiller line that matches only rejected or archived entries, or a
-	// rejected one first, is dropped (4.8).
-	if in.fence != nil {
-		match := dup
-		if i := slices.IndexFunc(cands, isDup); dup == nil && len(also) == 0 && i >= 0 {
-			match = &cands[i]
-		}
-		if match != nil && (dup == nil || dup.status == "rejected") {
-			res.Status = "dropped"
-			a.logEvent("distill_drop", map[string]any{"sid": in.sid, "chain": in.chain, "project": in.target.Prefix, "entry_id": match.id})
-			return "", nil
-		}
-		if err := in.fence(); err != nil {
-			return "", err
-		}
+	if dropped, err := a.dropLine(in, res, cands, dup, also); dropped || err != nil {
+		return "", err
 	}
 
 	now := a.clock().Format(logx.TimeFormat) // read after the lock (F10-5)
@@ -200,9 +184,7 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		if err := a.duplicated(in, res, *dup, path, db, exec, commit); err != nil {
 			return "", err
 		}
-		if in.fence != nil && dup.origin == "pa_save" {
-			a.logEvent("capture_both", map[string]any{"sid": in.sid, "chain": in.chain, "project": in.target.Prefix, "entry_id": dup.id})
-		}
+		a.logBoth(in, dup)
 		return "", nil
 	}
 
@@ -238,20 +220,7 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		return "reserved_text", nil
 	}
 
-	// The open reasons of the entry, in the order of 4.10.
-	var reasons []string
-	if old != nil {
-		reasons = append(reasons, "conflict")
-	}
-	if res.Priority == "critical" {
-		reasons = append(reasons, "critical")
-	}
-	if common {
-		reasons = append(reasons, "all")
-	}
-	if len(flags) > 0 {
-		reasons = append(reasons, "flag")
-	}
+	reasons := openReasons(old != nil, res.Priority, common, flags)
 	hold := 0
 	res.Delivered = "now"
 	if len(reasons) > 0 {
@@ -259,10 +228,7 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 	}
 	res.Hold = hold
 
-	origin, changedChain := "pa_save", in.chain
-	if in.fence != nil {
-		origin, changedChain = "distiller", "distiller"
-	}
+	origin, changedChain := in.origin()
 	id, num, err := store.NextEntryID(exec)
 	if err != nil {
 		return "", err
@@ -342,6 +308,62 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 			"entry_id": id, "reasons": q.Reasons})
 	}
 	return "", nil
+}
+
+// duplicateOf tells if c is a duplicate of the save, in any status (4.7).
+func (in *stored) duplicateOf(c candidate) bool {
+	return c.kind == in.args.kind && textrules.Duplicate(in.args.text, in.tokens, c.text, c.tokens)
+}
+
+// origin gives the columns origin and changed_chain of a new entry.
+func (in *stored) origin() (origin, changedChain string) {
+	if in.fence != nil {
+		return "distiller", "distiller"
+	}
+	return "pa_save", in.chain
+}
+
+// dropLine drops a distiller line that matches only rejected or archived entries,
+// or a rejected one first (4.8). It also stops a job that lost its row. A pa save
+// passes.
+func (a *app) dropLine(in *stored, res *saveResult, cands []candidate, dup *candidate, also []string) (bool, error) {
+	if in.fence == nil {
+		return false, nil
+	}
+	match := dup
+	if i := slices.IndexFunc(cands, in.duplicateOf); dup == nil && len(also) == 0 && i >= 0 {
+		match = &cands[i]
+	}
+	if match != nil && (dup == nil || dup.status == "rejected") {
+		res.Status = "dropped"
+		a.logEvent("distill_drop", map[string]any{"sid": in.sid, "chain": in.chain, "project": in.target.Prefix, "entry_id": match.id})
+		return true, nil
+	}
+	return false, in.fence()
+}
+
+// logBoth logs a distiller line that a pa save had already stored (7.5).
+func (a *app) logBoth(in *stored, dup *candidate) {
+	if in.fence != nil && dup.origin == "pa_save" {
+		a.logEvent("capture_both", map[string]any{"sid": in.sid, "chain": in.chain, "project": in.target.Prefix, "entry_id": dup.id})
+	}
+}
+
+// openReasons gives the open reasons of a new entry, in the order of 4.10.
+func openReasons(conflict bool, priority string, common bool, flags []string) (reasons []string) {
+	if conflict {
+		reasons = append(reasons, "conflict")
+	}
+	if priority == "critical" {
+		reasons = append(reasons, "critical")
+	}
+	if common {
+		reasons = append(reasons, "all")
+	}
+	if len(flags) > 0 {
+		reasons = append(reasons, "flag")
+	}
+	return reasons
 }
 
 // textFlags adds the flags of 4.7 (near_duplicate, md_duplicate, md_conflict)
