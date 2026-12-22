@@ -20,6 +20,29 @@ import (
 
 const distillTimeout = 120 * time.Second
 
+// maxCallOut caps the stdout kept from one model call. A J.3 envelope of at most
+// 10 short lines is far smaller; a program that writes more is a failed call.
+const maxCallOut = 1 << 20
+
+// capBuffer keeps at most max bytes and marks the overflow. It drops the rest and
+// never fails the write, so the program is not killed by a broken pipe.
+type capBuffer struct {
+	bytes.Buffer
+	max  int
+	over bool
+}
+
+func (c *capBuffer) Write(p []byte) (int, error) {
+	if room := c.max - c.Len(); len(p) > room {
+		c.over = true
+		if room > 0 {
+			c.Buffer.Write(p[:room])
+		}
+		return len(p), nil
+	}
+	return c.Buffer.Write(p)
+}
+
 // distillPrompt is Appendix I, byte for byte.
 const distillPrompt = `PA-DISTILLER v1
 You read part of a chat between an owner and an AI coding agent. Find what the agent should remember that the owner decided or stated and that is NOT already in the KNOWN ENTRIES list.
@@ -85,15 +108,15 @@ func (a *app) callModel(j *job, p piece) (env envelope, ok bool, err error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), a.seam("PA_DISTILL_TIMEOUT_S", distillTimeout))
 	defer cancel()
-	var out bytes.Buffer
+	out := &capBuffer{max: maxCallOut}
 	cmd := exec.CommandContext(ctx, bin, modelArgs...)
-	cmd.Dir, cmd.Stdin, cmd.Stdout = dir, strings.NewReader(in.String()), &out
+	cmd.Dir, cmd.Stdin, cmd.Stdout = dir, strings.NewReader(in.String()), out
 	cmd.Env = append(os.Environ(), "PA_DISTILLER=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) } // the whole group
 	cmd.WaitDelay = time.Second
-	if err := cmd.Run(); err != nil {
-		return env, false, nil // exit not 0, timeout, or no program: a failed call
+	if err := cmd.Run(); err != nil || out.over {
+		return env, false, nil // exit not 0, timeout, no program, or too much output: a failed call
 	}
 	body := bytes.TrimSpace(out.Bytes())
 	if len(body) == 0 || body[0] != '{' || json.Unmarshal(body, &env) != nil || env.IsError {
