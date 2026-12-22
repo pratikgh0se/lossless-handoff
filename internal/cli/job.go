@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"time"
@@ -96,7 +97,13 @@ func (a *app) drain(db *sql.DB, work func(*sql.DB, *job) error) error {
 	}
 	limit, every := a.seam("PA_DRAIN_LIMIT_S", drainLimit), a.seam("PA_JOB_RENEW_S", renewEvery)
 	claimed, why := 0, "empty"
-	for {
+	// With no model program (the PATH of launchd has none) the jobs stay queued: a
+	// claim would count a call that nothing made, and two of them skip the window.
+	_, missing := exec.LookPath(modelProgram())
+	if missing != nil {
+		why = "no_program"
+	}
+	for missing == nil {
 		if time.Since(start) >= limit {
 			why = "limit"
 			break

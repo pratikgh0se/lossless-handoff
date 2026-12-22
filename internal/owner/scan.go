@@ -514,6 +514,7 @@ const (
 	capClaude = 1500
 	capTool   = 200
 	capError  = 300
+	capName   = 128 // of a tool name
 )
 
 // Cap cuts s to at most n bytes at a character boundary. It adds no mark.
@@ -639,7 +640,7 @@ func assistantLines(r transcriptRecord, failed map[string]string) (lines []strin
 		if b.Name == "Bash" && json.Unmarshal(b.Input, &bash) == nil {
 			in = bash.Command
 		}
-		line := fmt.Sprintf("TOOL %s: %s", b.Name, segment(in, capTool))
+		line := fmt.Sprintf("TOOL %s: %s", segment(b.Name, capName), segment(in, capTool))
 		if e, ok := failed[b.ID]; ok {
 			line += " ERROR: " + e
 		}

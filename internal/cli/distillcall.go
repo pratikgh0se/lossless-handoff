@@ -80,6 +80,14 @@ type envelope struct {
 // tokensIn is all the input tokens of a call, cached or not.
 func (e envelope) tokensIn() int64 { return e.Usage.In + e.Usage.CacheNew + e.Usage.CacheRead }
 
+// modelProgram is the program of a call: PA_CLAUDE_BIN, or claude on PATH.
+func modelProgram() string {
+	if bin := os.Getenv("PA_CLAUDE_BIN"); bin != "" {
+		return bin
+	}
+	return "claude"
+}
+
 // callModel runs one call in a new empty folder under PA_HOME/tmp, removed after.
 // It returns the envelope; ok is false when the call failed (R13).
 func (a *app) callModel(j *job, p piece) (env envelope, ok bool, err error) {
@@ -105,14 +113,10 @@ func (a *app) callModel(j *job, p piece) (env envelope, ok bool, err error) {
 		in.WriteString(l + "\n")
 	}
 
-	bin := os.Getenv("PA_CLAUDE_BIN")
-	if bin == "" {
-		bin = "claude"
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), a.seam("PA_DISTILL_TIMEOUT_S", distillTimeout))
 	defer cancel()
 	out := &capBuffer{max: maxCallOut}
-	cmd := exec.CommandContext(ctx, bin, modelArgs...)
+	cmd := exec.CommandContext(ctx, modelProgram(), modelArgs...)
 	cmd.Dir, cmd.Stdin, cmd.Stdout = dir, strings.NewReader(in.String()), out
 	cmd.Env = append(os.Environ(), "PA_DISTILLER=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -177,10 +181,12 @@ func (a *app) distillPieces(db *sql.DB, j *job, project sql.NullInt64) error {
 	if err := j.fence(tx); err != nil {
 		return err
 	}
-	if _, _, err := queueDistill(tx, project, j.sid, "continue", a.now); err != nil {
+	_, drops, err := queueDistill(tx, project, j.sid, "continue", a.now)
+	if err = errors.Join(err, tx.Commit()); err != nil {
 		return err
 	}
-	return tx.Commit()
+	a.logDrops(j.sid, drops)
+	return nil
 }
 
 // finishCall counts a call in the row of j and, in the same fenced transaction,
