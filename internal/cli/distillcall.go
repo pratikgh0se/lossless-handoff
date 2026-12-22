@@ -132,13 +132,13 @@ func (a *app) callModel(j *job, p piece) (env envelope, ok bool, err error) {
 // each finished piece (LLD 7.3). A failed call ends the job failed, and the
 // daily cap puts it back in the queue (7.6).
 func (a *app) distillPieces(db *sql.DB, j *job, project sql.NullInt64) error {
-	full := false
+	full := "" // the end of the cap day, once a call reached the cap
 	for i, p := range j.pieces {
-		day, reached, err := a.takeCall(db, j, i == 0, full)
+		day, until, err := a.takeCall(db, j, i == 0, full)
 		if err != nil {
 			return err
 		}
-		full = reached
+		full = until
 		env, ok, err := a.callModel(j, p)
 		if err != nil {
 			return err

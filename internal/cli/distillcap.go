@@ -46,31 +46,38 @@ func requeueCapped(tx *sql.Tx, j *job, notBefore string, undo bool) error {
 	return err
 }
 
-// takeCall counts the next call of j in its cap day, inside the fence, and says
-// if this call reaches the cap. When the day is full, or stop says that the
-// call before reached the cap, the job goes back instead: errCapped.
-func (a *app) takeCall(db *sql.DB, j *job, first, stop bool) (day string, full bool, err error) {
+// takeCall counts the next call of j in its cap day, inside the fence. until is
+// the end of that day if this call reaches the cap, else "". When the day is full,
+// or the call before gave an until, the job goes back instead: errCapped. A call
+// that reached the cap and ended after midnight keeps the end of its own day.
+func (a *app) takeCall(db *sql.DB, j *job, first bool, before string) (day, until string, err error) {
 	tx, err := db.Begin()
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	defer tx.Rollback()
 	if err := j.fence(tx); err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	day, calls, limit, midnight, err := a.capState(tx, j.clock())
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
-	if stop || calls >= limit {
+	if before != "" {
+		midnight = before
+	}
+	if before != "" || calls >= limit {
 		if err := errors.Join(requeueCapped(tx, j, midnight, first), tx.Commit()); err != nil {
-			return "", false, err
+			return "", "", err
 		}
-		return "", false, errCapped
+		return "", "", errCapped
 	}
 	if _, err := tx.Exec(`INSERT INTO cap_days (day, calls, tokens) VALUES (?, 1, 0)
 		ON CONFLICT (day) DO UPDATE SET calls = calls + 1`, day); err != nil {
-		return "", false, err
+		return "", "", err
 	}
-	return day, calls+1 >= limit, tx.Commit()
+	if calls+1 >= limit {
+		until = midnight
+	}
+	return day, until, tx.Commit()
 }
