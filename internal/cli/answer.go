@@ -437,7 +437,7 @@ func (a *app) answer(args []string) error {
 		}
 	}
 	// 3: quote_not_found.
-	match, found, err := owner.Lookup(a.home, chain, *quote, a.now, a.logEvent)
+	match, found, err := a.scanner().Lookup(chain, *quote)
 	if err != nil {
 		return err
 	}

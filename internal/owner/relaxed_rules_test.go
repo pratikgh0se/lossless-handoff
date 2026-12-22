@@ -43,7 +43,7 @@ func typedRec(source, words, sha string) map[string]any {
 
 func scanChain(t *testing.T, home string) (events []string) {
 	t.Helper()
-	if err := Scan(home, "s", now, func(ev string, _ map[string]any) { events = append(events, ev) }); err != nil {
+	if err := (Scanner{Home: home, Now: now, Log: func(ev string, _ map[string]any) { events = append(events, ev) }}).Scan("s"); err != nil {
 		t.Fatal(err)
 	}
 	return events

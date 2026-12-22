@@ -282,11 +282,17 @@ func (u Rules) final(entrypoint, cwd, transcript string) string {
 	if u.scratch(cwd) {
 		return "scratch"
 	}
-	if first, ok := firstUser(transcript); ok && first.Message != nil &&
-		strings.HasPrefix(strings.TrimSpace(text(blocks(first.Message.Content))), "PA-DISTILLER") {
+	if distillerChat(transcript) {
 		return "not_interactive"
 	}
 	return ""
+}
+
+// distillerChat reports a transcript whose first user record starts with PA-DISTILLER.
+func distillerChat(transcript string) bool {
+	first, ok := firstUser(transcript)
+	return ok && first.Message != nil &&
+		strings.HasPrefix(strings.TrimSpace(text(blocks(first.Message.Content))), "PA-DISTILLER")
 }
 
 // Hook is what a hook event makes of an unknown sessions.interactive: 0 by rule

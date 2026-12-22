@@ -1,0 +1,193 @@
+package cli
+
+// The four Go tests of contract ruling A18.
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/store"
+)
+
+// scanPairs appends n Bash pairs to the transcript. A blocked pair gives a guard
+// block, another a commit; pad makes each result longer.
+func (e s5Env) scanPairs(n, pad int, blocked bool) {
+	e.t.Helper()
+	command, result := "git commit -m x", "ok"
+	if blocked {
+		command, result = "deploy now", "PreToolUse:Bash hook error: BLOCKED by dcg"
+	}
+	var lines strings.Builder
+	for i := range n {
+		id := fmt.Sprintf("toolu_%04d", i)
+		lines.WriteString(s5JSON(map[string]any{"type": "assistant", "timestamp": s5Now, "message": map[string]any{
+			"content": []any{map[string]any{"type": "tool_use", "id": id, "name": "Bash", "input": map[string]any{"command": command}}}}}) + "\n")
+		lines.WriteString(s5JSON(map[string]any{"type": "user", "timestamp": s5Now, "message": map[string]any{
+			"content": []any{map[string]any{"type": "tool_result", "tool_use_id": id, "is_error": blocked,
+				"content": result + "\n" + strings.Repeat("y", pad)}}}}) + "\n")
+	}
+	e.write(e.transcript, e.read(e.transcript)+lines.String(), 0o600)
+}
+
+func (e s5Env) scanApp(log func(string, map[string]any)) *app {
+	e.t.Helper()
+	now, err := time.Parse(time.RFC3339, s5Now)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if log == nil {
+		log = func(string, map[string]any) {}
+	}
+	return &app{home: e.home, now: now, logEvent: log}
+}
+
+func (e s5Env) cursor() (off int64) {
+	e.t.Helper()
+	for _, r := range e.rows("SELECT off FROM scan_cursors WHERE path = '" + e.transcript + "'") {
+		off = r["off"].(int64)
+	}
+	return off
+}
+
+func (e s5Env) moments() (ids []string) {
+	e.t.Helper()
+	for _, r := range e.rows("SELECT tool_use_id FROM key_moments ORDER BY tool_use_id") {
+		ids = append(ids, r["tool_use_id"].(string))
+	}
+	return ids
+}
+
+func wantIDs(n int) (ids []string) {
+	for i := range n {
+		ids = append(ids, fmt.Sprintf("toolu_%04d", i))
+	}
+	return ids
+}
+
+// afterLines is the offset after the first n lines.
+func afterLines(text string, n int) int64 {
+	return int64(len(strings.Join(strings.SplitAfter(text, "\n")[:n], "")))
+}
+
+func TestS5W2InlineScanLimit(t *testing.T) {
+	e := s5Setup(t, "")
+	before := strings.Count(e.read(e.transcript), "\n")
+	e.scanPairs(10, 0, false)
+	// The limit passes after 4 whole pairs and the tool use of the 5th.
+	lines, asked := before+9, 0
+	s := e.scanApp(nil).scanner()
+	s.Expired = func() bool { asked++; return asked > lines }
+	if err := s.Scan(s5Sid); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := e.cursor(), afterLines(e.read(e.transcript), lines); got != want {
+		t.Fatalf("cursor %d, want %d", got, want)
+	}
+	if got := e.moments(); !slices.Equal(got, wantIDs(4)) {
+		t.Fatalf("rows before the cursor: %v", got)
+	}
+	// The next scan goes on, and finds the 5th tool use before its cursor.
+	if err := e.scanApp(nil).scanner().Scan(s5Sid); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.moments(); !slices.Equal(got, wantIDs(10)) || e.cursor() != int64(len(e.read(e.transcript))) {
+		t.Fatalf("after the next scan: cursor %d, rows %v", e.cursor(), got)
+	}
+}
+
+func TestS5W2ScanJobNoLimit(t *testing.T) {
+	e := s5Setup(t, "")
+	e.scanPairs(10, 0, false)
+	s := e.scanApp(nil).scanner()
+	s.Expired = func() bool { return true }
+	if err := s.Scan(s5Sid); err != nil {
+		t.Fatal(err)
+	}
+	if e.cursor() != 0 || len(e.moments()) != 0 {
+		t.Fatalf("the inline scan read past its limit: cursor %d, rows %v", e.cursor(), e.moments())
+	}
+	s.Fence = func(*sql.Tx) error { return nil } // the scan of a scan job
+	if err := s.Scan(s5Sid); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.moments(); !slices.Equal(got, wantIDs(10)) || e.cursor() != int64(len(e.read(e.transcript))) {
+		t.Fatalf("scan job: cursor %d, rows %v", e.cursor(), got)
+	}
+}
+
+func TestS5W2ScanParts(t *testing.T) {
+	e := s5Setup(t, "")
+	e.scanPairs(100, 100_000, false)
+	text := e.read(e.transcript)
+	if len(text) <= 8_388_608 {
+		t.Fatal("the file is too small:", len(text))
+	}
+	var offs []int64 // the committed cursor at the start of each write
+	s := e.scanApp(nil).scanner()
+	s.Fence = func(*sql.Tx) error {
+		offs = append(offs, e.cursor())
+		return nil
+	}
+	if err := s.Scan(s5Sid); err != nil {
+		t.Fatal(err)
+	}
+	offs = append(offs, e.cursor())
+	if len(offs) < 4 || offs[0] != 0 || offs[len(offs)-1] != int64(len(text)) {
+		t.Fatal("commits", offs)
+	}
+	for i, off := range offs[1:] {
+		if off <= offs[i] || off-offs[i] > 4_194_304 || text[off-1] != '\n' {
+			t.Errorf("commit %d moved the cursor from %d to %d", i+1, offs[i], off)
+		}
+	}
+	if got := e.moments(); !slices.Equal(got, wantIDs(100)) {
+		t.Fatalf("%d rows", len(got))
+	}
+}
+
+func TestS5W2ScanFence(t *testing.T) {
+	for name, change := range map[string]string{"attempts": "attempts = attempts + 1", "pid": "pid = pid + 1",
+		"status": "status = 'queued'"} {
+		t.Run(name, func(t *testing.T) {
+			e := s5Setup(t, "")
+			e.scanPairs(50, 100_000, true) // two parts
+			e.exec(`INSERT INTO jobs (id, type, sid, trigger, status, pid, attempts, created_at, lease_until)
+				VALUES ('j', 'scan', ?, '["pre_compact"]', 'running', ?, 1, ?, ?)`, s5Sid, os.Getpid(), s5Now, s5Now)
+			const row = "SELECT * FROM jobs WHERE id = 'j'"
+			var changed, events string
+			var first int64 // the cursor after the first part
+			a := e.scanApp(func(ev string, _ map[string]any) {
+				events += ev + " "
+				if ev == "guard_block" && changed == "" { // logged after the first commit
+					e.exec("UPDATE jobs SET " + change + " WHERE id = 'j'")
+					changed, first = fmt.Sprint(e.rows(row)), e.cursor()
+				}
+			})
+			db, err := store.OpenWrite(store.Path(e.home, "common"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			j := &job{id: "j", typ: "scan", sid: s5Sid, trigger: `["pre_compact"]`, pid: os.Getpid(), attempts: 1}
+			clock := func() time.Time { return a.now }
+			if err := a.runJob(db, j, a.work, lease{clock: clock, every: time.Hour}); err != nil {
+				t.Fatal(err)
+			}
+			blocks := len(e.rows("SELECT tool_use_id FROM guard_blocks"))
+			if first <= 0 || first >= int64(len(e.read(e.transcript))) || e.cursor() != first {
+				t.Errorf("cursor %d, after the first part %d", e.cursor(), first)
+			}
+			if blocks == 0 || blocks >= 50 || blocks != strings.Count(events, "guard_block ") {
+				t.Errorf("%d blocks; log %q", blocks, events)
+			}
+			if !strings.Contains(events, "lease_lost") || fmt.Sprint(e.rows(row)) != changed {
+				t.Errorf("job row %v, want %s; log %q", e.rows(row), changed, events)
+			}
+		})
+	}
+}

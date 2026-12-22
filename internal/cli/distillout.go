@@ -175,7 +175,7 @@ func (a *app) findQuote(db *sql.DB, in *stored, res *saveResult, r resultLine, s
 			err = nil
 		}
 	} else if !r.owned() {
-		m, found, err = owner.Lookup(a.home, in.chain, r.Quote, a.now, a.logEvent)
+		m, found, err = a.scanner().Lookup(in.chain, r.Quote)
 	}
 	if err != nil || !found {
 		return err

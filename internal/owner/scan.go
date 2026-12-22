@@ -25,6 +25,7 @@ import (
 
 const (
 	scanLimit    = 2 * time.Second  // inline scan (4.3)
+	partBytes    = 4 << 20          // of one transaction of a scan job
 	dedupWindow  = 5 * time.Second  // one message
 	passedBy     = 60 * time.Second // the cursor is this far past an unconfirmed row
 	maxAge       = 24 * time.Hour   // of an unconfirmed row
@@ -50,15 +51,32 @@ func FirstSkip(tx *sql.Tx, sid string) (bool, error) {
 
 type session struct{ sid, transcript, cwd string }
 
-// found is what one read of a transcript gave.
-type found struct {
-	records []transcriptRecord
-	off     int64
-	until   time.Time // the newest timestamp that was read
+// Scanner reads the main transcripts of a chain from their cursors.
+type Scanner struct {
+	Home string
+	Now  time.Time
+	Log  func(string, map[string]any)
+	// Calls writes the rows of the tool calls of one read, in the transaction of
+	// the cursor. The func that it returns logs them after the commit.
+	Calls func(tx *sql.Tx, sid string, calls []ToolCall) (func(), error)
+	// Expired stops an inline scan; nil is the limit of 2 s.
+	Expired func() bool
+	// Fence is set for a scan job and checks its row in each write. Such a scan
+	// has no time limit and commits in parts.
+	Fence func(*sql.Tx) error
 }
 
-// read returns the complete lines after off, until the deadline.
-func read(path string, off int64, deadline time.Time) (f found, err error) {
+// found is what one read of a transcript gave.
+type found struct {
+	records   []transcriptRecord
+	from, off int64     // the bytes that were read
+	until     time.Time // the newest timestamp that was read
+	more      bool      // the part is full and the file goes on
+}
+
+// read returns the complete lines after off, until expired is true. With a
+// limit it stops before the line that would pass it; a longer line is alone.
+func read(path string, off int64, expired func() bool, limit int64) (f found, err error) {
 	f.off = off
 	file, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -75,17 +93,22 @@ func read(path string, off int64, deadline time.Time) (f found, err error) {
 	if info.Size() < f.off {
 		f.off = 0 // the file was rewritten
 	}
+	f.from = f.off
 	if _, err := file.Seek(f.off, io.SeekStart); err != nil {
 		return f, err
 	}
 	lines := bufio.NewReader(file)
-	for time.Now().Before(deadline) {
+	for !expired() {
 		line, err := lines.ReadBytes('\n')
 		if err == io.EOF {
 			break // a line with no end is still being written
 		}
 		if err != nil {
 			return f, err
+		}
+		if limit > 0 && f.off > f.from && f.off-f.from+int64(len(line)) > limit {
+			f.more = true
+			break
 		}
 		f.off += int64(len(line))
 		r, ok := parse(line)
@@ -114,9 +137,9 @@ func addAsked(asked map[string]json.RawMessage, r transcriptRecord) {
 	}
 }
 
-// askedBefore notes the AskUserQuestion tool uses in the first end bytes of a
-// transcript. It has no deadline: a missed one drops a real answer.
-func askedBefore(asked map[string]json.RawMessage, path string, end int64) error {
+// earlier gives add each record in the first end bytes of a transcript whose
+// line want accepts. It has no deadline: a missed one drops a real answer.
+func earlier(path string, end int64, want func([]byte) bool, add func(transcriptRecord)) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return err
@@ -125,9 +148,9 @@ func askedBefore(asked map[string]json.RawMessage, path string, end int64) error
 	lines := bufio.NewReader(io.LimitReader(file, end))
 	for {
 		line, err := lines.ReadBytes('\n')
-		if bytes.Contains(line, []byte(popupAskTool)) { // parse only these
+		if want(line) { // parse only these
 			if r, ok := parse(line); ok {
-				addAsked(asked, r)
+				add(r)
 			}
 		}
 		if err == io.EOF {
@@ -140,13 +163,14 @@ func askedBefore(asked map[string]json.RawMessage, path string, end int64) error
 }
 
 // Scan reads the main transcripts of a chain from their cursors, writes the
-// owner inputs that the hooks missed, and confirms or revokes the hook rows.
-func Scan(home, chain string, now time.Time, logEvent func(string, map[string]any)) error {
-	rules, err := LoadRules(home)
+// owner inputs that the hooks missed, confirms or revokes the hook rows and
+// gives the tool calls to s.Calls.
+func (s Scanner) Scan(chain string) error {
+	rules, err := LoadRules(s.Home)
 	if err != nil {
 		return err
 	}
-	db, err := store.OpenWrite(store.Path(home, "common"))
+	db, err := store.OpenWrite(store.Path(s.Home, "common"))
 	if err != nil {
 		return err
 	}
@@ -155,9 +179,15 @@ func Scan(home, chain string, now time.Time, logEvent func(string, map[string]an
 	if err != nil {
 		return err
 	}
-	deadline := time.Now().Add(scanLimit)
-	for _, s := range sessions {
-		if err := rules.scan(db, chain, s, now, deadline, logEvent); err != nil {
+	var limit int64
+	if s.Fence != nil {
+		s.Expired, limit = func() bool { return false }, partBytes
+	} else if s.Expired == nil {
+		deadline := time.Now().Add(scanLimit)
+		s.Expired = func() bool { return !time.Now().Before(deadline) }
+	}
+	for _, one := range sessions {
+		if err := s.scan(db, rules, chain, one, limit); err != nil {
 			return err
 		}
 	}
@@ -180,15 +210,24 @@ func chainSessions(db *sql.DB, chain string) (out []session, err error) {
 	return out, rows.Err()
 }
 
-func (u Rules) scan(db *sql.DB, chain string, s session, now, deadline time.Time,
-	logEvent func(string, map[string]any)) error {
+// reading is what the parts of one transcript share.
+type reading struct {
+	chain, path, entrypoint, why string
+	session
+	distiller bool                       // a distiller chat gives no tool call
+	asked     map[string]json.RawMessage // tool_use id to the pop-up input
+	uses      map[string]block           // tool uses with no result yet
+	until     time.Time
+}
+
+func (s Scanner) scan(db *sql.DB, u Rules, chain string, one session, limit int64) error {
 	// A session is its own transcript file; a subagent file has another name.
-	path := s.transcript
+	path := one.transcript
 	if path != "" && !paths.InClaudeProjects(path) {
-		logEvent("transcript_outside", map[string]any{"sid": s.sid, "chain": chain})
+		s.Log("transcript_outside", map[string]any{"sid": one.sid, "chain": chain})
 		path = "" // read as empty
 	}
-	if filepath.Base(path) != s.sid+".jsonl" {
+	if filepath.Base(path) != one.sid+".jsonl" {
 		path = ""
 	}
 	var off int64
@@ -196,23 +235,50 @@ func (u Rules) scan(db *sql.DB, chain string, s session, now, deadline time.Time
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	// The transcript and git are read before the write lock is taken.
-	var got found
-	var why, entrypoint string
-	asked := map[string]json.RawMessage{} // tool_use id to the pop-up input
-	if path != "" {
-		if got, err = read(path, off, deadline); err != nil {
-			return err
-		}
-		if first, ok := firstUser(path); ok {
-			entrypoint = first.Entrypoint
-		}
-		why = u.final(entrypoint, s.cwd, path)
-		if off > 0 && len(got.records) > 0 {
-			if err := askedBefore(asked, path, off); err != nil {
+	r := &reading{chain: chain, path: path, session: one,
+		asked: map[string]json.RawMessage{}, uses: map[string]block{}}
+	for first := true; ; first = false {
+		// The transcript and git are read before the write lock is taken.
+		var got found
+		if path != "" {
+			if got, err = read(path, off, s.Expired, limit); err != nil {
 				return err
 			}
+			if first {
+				if record, ok := firstUser(path); ok {
+					r.entrypoint = record.Entrypoint
+				}
+				r.why = u.final(r.entrypoint, one.cwd, path)
+				r.distiller = distillerChat(path)
+				if off > 0 && len(got.records) > 0 {
+					ask := func(line []byte) bool { return bytes.Contains(line, []byte(popupAskTool)) }
+					if err := earlier(path, off, ask, func(t transcriptRecord) { addAsked(r.asked, t) }); err != nil {
+						return err
+					}
+				}
+			}
 		}
+		if err := s.commit(db, r, got); err != nil {
+			return err
+		}
+		if !got.more {
+			return nil
+		}
+		off = got.off
+	}
+}
+
+// commit writes the rows of one read and moves the cursor, in one transaction.
+func (s Scanner) commit(db *sql.DB, r *reading, got found) error {
+	var calls []ToolCall
+	if s.Calls != nil && !r.distiller {
+		var err error
+		if calls, err = pairs(r.uses, r.path, got, s.Now); err != nil {
+			return err
+		}
+	}
+	if got.until.After(r.until) {
+		r.until = got.until
 	}
 
 	tx, err := db.Begin()
@@ -220,22 +286,37 @@ func (u Rules) scan(db *sql.DB, chain string, s session, now, deadline time.Time
 		return err
 	}
 	defer tx.Rollback()
-	interactive, skipped, err := decide(tx, s.sid, why, got.records)
+	if s.Fence != nil {
+		if err := s.Fence(tx); err != nil {
+			return err
+		}
+	}
+	interactive, skipped, err := decide(tx, r.sid, r.why, got.records)
 	if err != nil {
 		return err
 	}
 	if interactive {
-		if err := write(tx, chain, s.sid, got.records, asked); err != nil {
+		if err := write(tx, r.chain, r.sid, got.records, r.asked); err != nil {
 			return err
 		}
 	}
-	revoked, err := revoke(tx, chain, s.sid, got, now)
+	for _, t := range got.records {
+		addAsked(r.asked, t) // for the answers of a later part
+	}
+	// A row with no record is judged after the last part only.
+	revoked, err := revoke(tx, r.chain, r.sid, got.records, r.until, !got.more, s.Now)
 	if err != nil {
 		return err
 	}
-	if path != "" {
+	logCalls := func() {}
+	if len(calls) > 0 {
+		if logCalls, err = s.Calls(tx, r.sid, calls); err != nil {
+			return err
+		}
+	}
+	if r.path != "" {
 		if _, err := tx.Exec(`INSERT INTO scan_cursors (path, sid, off) VALUES (?, ?, ?)
-			ON CONFLICT (path) DO UPDATE SET off = excluded.off`, path, s.sid, got.off); err != nil {
+			ON CONFLICT (path) DO UPDATE SET off = excluded.off`, r.path, r.sid, got.off); err != nil {
 			return err
 		}
 	}
@@ -243,13 +324,14 @@ func (u Rules) scan(db *sql.DB, chain string, s session, now, deadline time.Time
 		return err
 	}
 	if skipped != "" {
-		logEvent("owner_input_skipped", map[string]any{"sid": s.sid, "chain": chain,
-			"entrypoint": entrypoint, "why": skipped})
+		s.Log("owner_input_skipped", map[string]any{"sid": r.sid, "chain": r.chain,
+			"entrypoint": r.entrypoint, "why": skipped})
 	}
-	for _, r := range revoked {
-		logEvent("owner_input_revoked", map[string]any{"sid": s.sid, "chain": chain,
-			"source_id": r[0], "why": r[1]})
+	for _, row := range revoked {
+		s.Log("owner_input_revoked", map[string]any{"sid": r.sid, "chain": r.chain,
+			"source_id": row[0], "why": row[1]})
 	}
+	logCalls()
 	return nil
 }
 
@@ -407,7 +489,8 @@ func writeTyped(tx *sql.Tx, chain, sid string, r transcriptRecord, message strin
 
 // revoke deletes the unconfirmed rows that the transcript does not back (4.3).
 // It returns their source ids with the why.
-func revoke(tx *sql.Tx, chain, sid string, got found, now time.Time) (out [][2]string, err error) {
+func revoke(tx *sql.Tx, chain, sid string, records []transcriptRecord, until time.Time, last bool,
+	now time.Time) (out [][2]string, err error) {
 	remove := func(why, where string, args ...any) error {
 		rows, err := tx.Query("DELETE FROM owner_inputs WHERE confirmed = 0 AND "+where+" RETURNING source_id", args...)
 		if err != nil {
@@ -423,7 +506,7 @@ func revoke(tx *sql.Tx, chain, sid string, got found, now time.Time) (out [][2]s
 		}
 		return rows.Err()
 	}
-	for _, r := range got.records {
+	for _, r := range records {
 		s, ok := r.userText()
 		ts, err := time.Parse(time.RFC3339Nano, r.Timestamp)
 		if !ok || r.human() || err != nil {
@@ -436,9 +519,12 @@ func revoke(tx *sql.Tx, chain, sid string, got found, now time.Time) (out [][2]s
 			}
 		}
 	}
+	if !last {
+		return out, nil
+	}
 	passed := ""
-	if !got.until.IsZero() {
-		passed = got.until.Add(-passedBy).Format(logx.TimeFormat)
+	if !until.IsZero() {
+		passed = until.Add(-passedBy).Format(logx.TimeFormat)
 	}
 	err = remove("no_record", "chain = ? AND sid = ? AND (ts <= ? OR ts <= ?)",
 		chain, sid, passed, now.Add(-maxAge).Format(logx.TimeFormat))
@@ -492,19 +578,19 @@ func search(home, chain, want string, now time.Time) (m Match, ok, pending bool,
 
 // Lookup finds the confirmed owner input of a chain that holds quote (4.3). It
 // scans the transcripts on a miss or when an unconfirmed row would match.
-func Lookup(home, chain, quote string, now time.Time, logEvent func(string, map[string]any)) (Match, bool, error) {
+func (s Scanner) Lookup(chain, quote string) (Match, bool, error) {
 	want := Norm(quote)
 	if want == "" {
 		return Match{}, false, nil
 	}
-	m, ok, pending, err := search(home, chain, want, now)
+	m, ok, pending, err := search(s.Home, chain, want, s.Now)
 	if err != nil || (ok && !pending) {
 		return m, ok, err
 	}
-	if err := Scan(home, chain, now, logEvent); err != nil {
+	if err := s.Scan(chain); err != nil {
 		return Match{}, false, err
 	}
-	m, ok, _, err = search(home, chain, want, now)
+	m, ok, _, err = search(s.Home, chain, want, s.Now)
 	return m, ok, err
 }
 

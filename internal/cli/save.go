@@ -223,7 +223,7 @@ func (a *app) save(args []string) error {
 	trust, sourceKind, sourceID, verified := s.source, s.source, sid, false
 	quoteTS := ""
 	if s.quote != "" {
-		m, found, err := owner.Lookup(a.home, chain, s.quote, a.now, a.logEvent)
+		m, found, err := a.scanner().Lookup(chain, s.quote)
 		if err != nil {
 			return err
 		}

@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
-	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
@@ -89,7 +88,9 @@ func (a *app) work(db *sql.DB, j *job) error {
 		if err := db.QueryRow("SELECT chain FROM sessions WHERE sid = ?", j.sid).Scan(&chain); err != nil {
 			return err
 		}
-		return owner.Scan(a.home, chain, a.now, a.logEvent)
+		s := a.scanner()
+		s.Fence = func(tx *sql.Tx) error { return j.fence(tx) }
+		return s.Scan(chain)
 	}
 	return nil // guard_line has no effect yet
 }

@@ -1,0 +1,104 @@
+package cli
+
+// The rows of the tool calls that a scan reads (contract A11, A16, A17).
+
+import (
+	"database/sql"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/logx"
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
+	"github.com/pratikgh0se/lossless-handoff/internal/store"
+)
+
+// scanner is the inline scan of this run; a scan job sets its Fence.
+func (a *app) scanner() owner.Scanner {
+	return owner.Scanner{Home: a.home, Now: a.now, Log: a.logEvent, Calls: a.writeCalls}
+}
+
+// writeCalls writes the key moments and guard blocks of the calls of a session
+// by the rules of the hooks, and queues the distill job that a new key moment
+// makes due. A tool use that has its row is not counted again.
+func (a *app) writeCalls(tx *sql.Tx, sid string, calls []owner.ToolCall) (func(), error) {
+	var logs []func()
+	added := false
+	for _, c := range calls {
+		event, in := "post-tool", hookInput{SessionID: sid, ToolUseID: c.ID, ToolName: c.Name, ToolInput: c.Input}
+		if c.Failed {
+			event, in.Error = "post-tool-failure", c.Result
+		}
+		moment, block := classify(event, in, c.TS.Format(logx.TimeFormat))
+		// The block comes first: a chain with no project is logged once, by the
+		// key moment that is not there yet.
+		if block != nil {
+			log, err := a.writeBlock(tx, block)
+			if err != nil {
+				return nil, err
+			}
+			logs = append(logs, log)
+		}
+		if moment != nil {
+			p := moment.Payload
+			res, err := tx.Exec(`INSERT INTO key_moments (sid, tool_use_id, ts, type, detail) VALUES (?, ?, ?, ?, ?)
+				ON CONFLICT (tool_use_id) DO NOTHING`, p["sid"], p["tool_use_id"], p["ts"], p["type"], p["detail"])
+			if err != nil {
+				return nil, err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return nil, err
+			}
+			added = added || n > 0
+		}
+	}
+	if added {
+		live, err := a.live()
+		if err != nil {
+			return nil, err
+		}
+		s, err := readDistillSession(tx, sid)
+		if err != nil {
+			return nil, err
+		}
+		if live && s.interactive.Int64 == 1 {
+			// "post-tool" is the key moment rule of 7.2.
+			_, drops, err := a.queueDueDistill(tx, "post-tool", sid, s)
+			if err != nil {
+				return nil, err
+			}
+			logs = append(logs, func() { a.logDrops(sid, drops) })
+		}
+	}
+	return func() {
+		for _, log := range logs {
+			log()
+		}
+	}, nil
+}
+
+// writeBlock writes a new guard block of a scan and gives what logs it.
+func (a *app) writeBlock(tx *sql.Tx, block *store.Record) (func(), error) {
+	project, seen, err := blockState(tx, block)
+	if err != nil {
+		return nil, err
+	}
+	var drop map[string]any
+	if project.Valid {
+		// seen is also true for a key moment with no block, which gets one now.
+		if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM guard_blocks WHERE tool_use_id = ?)",
+			block.Payload["tool_use_id"]).Scan(&seen); err != nil {
+			return nil, err
+		}
+		block.Payload["project_id"] = project.Int64
+		if drop, err = store.PutGuardBlock(tx, block.Payload); err != nil {
+			return nil, err
+		}
+	}
+	return func() {
+		if drop != nil {
+			a.logEvent("job_drop", drop)
+		}
+		if !seen {
+			a.logBlock(block, project)
+		}
+	}, nil
+}
