@@ -26,12 +26,13 @@ func (a *app) jobScanner(j *job) owner.Scanner {
 type callRows struct{ moment, block *store.Record }
 
 // writeCalls makes the key moments and guard blocks of the calls of a session by
-// the rules of the hooks. The masks of a long command take time, so they run here
-// and not in the transaction, which only writes the rows.
-func (a *app) writeCalls(sid string, calls []owner.ToolCall) func(*sql.Tx) (func(), error) {
+// the rules of the hooks; agent is set for the calls of a subagent file. The
+// masks of a long command take time, so they run here and not in the
+// transaction, which only writes the rows.
+func (a *app) writeCalls(sid, agent string, calls []owner.ToolCall) func(*sql.Tx) (func(), error) {
 	var rows []callRows
 	for _, c := range calls {
-		event, in := "post-tool", hookInput{SessionID: sid, ToolUseID: c.ID, ToolName: c.Name, ToolInput: c.Input}
+		event, in := "post-tool", hookInput{SessionID: sid, AgentID: agent, ToolUseID: c.ID, ToolName: c.Name, ToolInput: c.Input}
 		if c.Failed {
 			event, in.Error = "post-tool-failure", c.Result
 		}

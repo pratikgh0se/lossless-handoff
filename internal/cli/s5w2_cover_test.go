@@ -211,9 +211,9 @@ func TestS5W2CallsAreMadeBeforeTheLock(t *testing.T) {
 	e.scanPairs(1, 0, false)
 	s := e.scanApp(nil).scanner()
 	calls := s.Calls
-	s.Calls = func(sid string, list []owner.ToolCall) func(*sql.Tx) (func(), error) {
+	s.Calls = func(sid, agent string, list []owner.ToolCall) func(*sql.Tx) (func(), error) {
 		e.exec("UPDATE sessions SET cwd = cwd")
-		return calls(sid, list)
+		return calls(sid, agent, list)
 	}
 	if err := s.Scan(s5Sid); err != nil || !slices.Equal(e.moments(), wantIDs(1)) {
 		t.Fatalf("error %v, rows %v", err, e.moments())
@@ -240,11 +240,11 @@ func TestS5W2DefaultScanLimit(t *testing.T) {
 			s := e.scanApp(nil).scanner()
 			s.Whole = c.whole
 			calls, reads := s.Calls, 0
-			s.Calls = func(sid string, list []owner.ToolCall) func(*sql.Tx) (func(), error) {
+			s.Calls = func(sid, agent string, list []owner.ToolCall) func(*sql.Tx) (func(), error) {
 				if reads++; reads == 1 {
 					time.Sleep(c.wait)
 				}
-				return calls(sid, list)
+				return calls(sid, agent, list)
 			}
 			if err := s.Scan(s5Sid); err != nil {
 				t.Fatal(err)

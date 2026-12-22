@@ -37,7 +37,10 @@ const (
 	popupAskTool = "AskUserQuestion"
 )
 
-var qa = regexp.MustCompile(`"([^"]*)"="([^"]*)"`) // QA_RE (B.3)
+var (
+	qa           = regexp.MustCompile(`"([^"]*)"="([^"]*)"`) // QA_RE (B.3)
+	subagentName = regexp.MustCompile(`^agent-([A-Za-z0-9_-]{1,64})\.jsonl$`)
+)
 
 // FirstSkip reports the first skipped owner input of a session; tx is a write
 // transaction on the common file.
@@ -52,7 +55,7 @@ func FirstSkip(tx *sql.Tx, sid string) (bool, error) {
 
 type session struct{ sid, transcript, cwd string }
 
-// Scanner reads the main transcripts of a chain from their cursors.
+// Scanner reads the transcripts of a chain from their cursors.
 type Scanner struct {
 	Home string
 	Now  time.Time
@@ -60,10 +63,11 @@ type Scanner struct {
 	// Calls makes the rows of the tool calls of one read, with no lock held. The
 	// func that it returns writes them in the transaction of the cursor and gives
 	// what logs them after the commit.
-	Calls func(sid string, calls []ToolCall) func(*sql.Tx) (func(), error)
+	Calls func(sid, agent string, calls []ToolCall) func(*sql.Tx) (func(), error)
 	// Expired stops an inline scan; nil is the limit of 2 s.
 	Expired func() bool
-	// Whole is set for a scan job: the scan has no time limit and commits in parts.
+	// Whole is set for a scan job: the scan has no time limit, commits in parts
+	// and reads the subagent files too.
 	Whole bool
 	// Fence is set for each scan of a job and checks its row in each write.
 	Fence func(*sql.Tx) error
@@ -186,7 +190,8 @@ func between(path string, from, to int64, want func([]byte) bool, add func(trans
 
 // Scan reads the main transcripts of a chain from their cursors, writes the
 // owner inputs that the hooks missed, confirms or revokes the hook rows and
-// gives the tool calls to s.Calls.
+// gives the tool calls to s.Calls. A scan job also gives the tool calls of the
+// subagent files; these give no owner input.
 func (s Scanner) Scan(chain string) error {
 	rules, err := LoadRules(s.Home)
 	if err != nil {
@@ -236,6 +241,7 @@ func chainSessions(db *sql.DB, chain string) (out []session, err error) {
 type reading struct {
 	chain, path, entrypoint, why string
 	session
+	agent           string                     // of a subagent file, "" for a main transcript
 	from            int64                      // where the first part starts
 	started, looked bool                       // the first part is read; asked has the pop-ups before it
 	distiller       bool                       // a distiller chat gives no tool call
@@ -272,22 +278,73 @@ func (s Scanner) scan(db *sql.DB, u Rules, chain string, one session, limit int6
 	if filepath.Base(path) != one.sid+".jsonl" {
 		path = ""
 	}
+	r := newReading(chain, path, one)
+	if err := s.parts(db, u, r, limit); err != nil || !s.Whole || path == "" {
+		return err
+	}
+	files, err := subagentFiles(filepath.Join(filepath.Dir(path), one.sid, "subagents"))
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		sub := newReading(chain, f.path, one)
+		sub.agent, sub.distiller = f.agent, r.distiller
+		if err := s.parts(db, u, sub, limit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func newReading(chain, path string, one session) *reading {
+	return &reading{chain: chain, path: path, session: one,
+		asked: map[string]json.RawMessage{}, uses: map[string]block{}}
+}
+
+type subagentFile struct{ path, agent string }
+
+// subagentFiles gives the files of a subagents folder that a scan reads: regular
+// files with an agent name, inside the projects folder after links are resolved
+// (ruling W3). Nothing else is opened: the open of a FIFO would block.
+func subagentFiles(dir string) (out []subagentFile, err error) {
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return nil, nil // most sessions have none
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		m := subagentName.FindStringSubmatch(e.Name())
+		if m == nil {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && paths.InClaudeProjects(path) {
+			out = append(out, subagentFile{path, m[1]})
+		}
+	}
+	return out, nil
+}
+
+// parts reads one file from its cursor and commits each part.
+func (s Scanner) parts(db *sql.DB, u Rules, r *reading, limit int64) (err error) {
 	var off int64
-	err := db.QueryRow("SELECT off FROM scan_cursors WHERE path = ?", path).Scan(&off)
+	err = db.QueryRow("SELECT off FROM scan_cursors WHERE path = ?", r.path).Scan(&off)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	r := &reading{chain: chain, path: path, session: one,
-		asked: map[string]json.RawMessage{}, uses: map[string]block{}}
 	for {
 		// The transcript and git are read before the write lock is taken.
 		var got found
-		if path != "" {
-			if got, err = read(path, off, s.Expired, limit); err != nil {
+		if r.path != "" {
+			if got, err = read(r.path, off, s.Expired, limit); err != nil {
 				return err
 			}
-			if err := r.prepare(db, u, got); err != nil {
-				return err
+			if r.agent == "" {
+				if err := r.prepare(db, u, got); err != nil {
+					return err
+				}
 			}
 		}
 		if err := s.commit(db, r, got); err != nil {
@@ -348,7 +405,7 @@ func (s Scanner) commit(db *sql.DB, r *reading, got found) error {
 			return err
 		}
 		if len(calls) > 0 {
-			putCalls = s.Calls(r.sid, calls)
+			putCalls = s.Calls(r.sid, r.agent, calls)
 		}
 	}
 
@@ -362,9 +419,11 @@ func (s Scanner) commit(db *sql.DB, r *reading, got found) error {
 			return err
 		}
 	}
-	logInputs, err := s.putInputs(tx, r, got)
-	if err != nil {
-		return err
+	logInputs := func() {}
+	if r.agent == "" { // a subagent file gives no owner input (ruling W3)
+		if logInputs, err = s.putInputs(tx, r, got); err != nil {
+			return err
+		}
 	}
 	logCalls, err := putCalls(tx)
 	if err != nil {
