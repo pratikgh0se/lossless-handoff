@@ -16,6 +16,9 @@ import (
 
 const maxResultLines = 10
 
+// The bytes that the sources table takes as a quote (2.1).
+const minLineQuote, maxLineQuote = 2, 300
+
 // resultLine is one line of the 7.5 format.
 type resultLine struct {
 	Kind     string `json:"kind"`
@@ -69,7 +72,7 @@ func (r resultLine) fieldsValid() bool {
 // holds no quote.
 func (r resultLine) quotes(seg ownerSegment) bool {
 	want := owner.Norm(r.Quote)
-	return len(r.Quote) >= 2 && want != "" && strings.Contains(owner.Norm(seg.content), want)
+	return len(r.Quote) >= minLineQuote && want != "" && strings.Contains(owner.Norm(seg.content), want)
 }
 
 // distillLines counts the lines of one call and verifies each valid one.
@@ -102,9 +105,9 @@ func (a *app) distillSave(db *sql.DB, j *job, p piece, r resultLine) error {
 		fence: func() error { return j.fence(db) }}
 	logSave := func(reason string) { a.logLine(in, &res, reason) }
 
-	// V1: reserved text.
-	if slices.ContainsFunc([]string{s.text, s.why, s.quote}, owner.HasReserved) {
-		logSave("reserved_text")
+	// V1.
+	if reason := r.refused(); reason != "" {
+		logSave(reason)
 		return nil
 	}
 
@@ -144,6 +147,18 @@ func (a *app) distillSave(db *sql.DB, j *job, p piece, r resultLine) error {
 		logSave(reason)
 	}
 	return nil
+}
+
+// refused gives the V1 refusal of a line, or "". A quote that the store cannot
+// hold refuses its line, not the whole job.
+func (r resultLine) refused() string {
+	switch n := len(r.Quote); {
+	case slices.ContainsFunc([]string{r.Text, r.Why, r.Quote}, owner.HasReserved):
+		return "reserved_text"
+	case n > 0 && n < minLineQuote, n > maxLineQuote:
+		return "quote_size"
+	}
+	return ""
 }
 
 // findQuote runs V2: the owner input of the named segment holds the quote. A task

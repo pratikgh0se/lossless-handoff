@@ -277,7 +277,11 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 	}
 
 	var q *question
-	if len(reasons) > 0 {
+	ask, err := in.mayAsk(db, reasons)
+	if err != nil {
+		return "", err
+	}
+	if ask {
 		own, err := questionsOf(db)
 		if err != nil {
 			return "", err
@@ -347,6 +351,20 @@ func (a *app) logBoth(in *stored, dup *candidate) {
 	if in.fence != nil && dup.origin == "pa_save" {
 		a.logEvent("capture_both", map[string]any{"sid": in.sid, "chain": in.chain, "project": in.target.Prefix, "entry_id": dup.id})
 	}
+}
+
+// maxPending is the pending distiller questions of one project file (4.8).
+const maxPending = 10
+
+// mayAsk tells if a new entry gets a question. A held distiller line over the
+// limit is stored with no question (4.8).
+func (in *stored) mayAsk(db store.Querier, reasons []string) (bool, error) {
+	if len(reasons) == 0 || in.fence == nil {
+		return len(reasons) > 0, nil
+	}
+	rows, err := store.Rows(db, `SELECT q.id FROM questions q JOIN entries e ON e.id = q.entry_id
+		WHERE q.status = 'pending' AND e.origin = 'distiller' LIMIT ?`, maxPending)
+	return len(rows) < maxPending, err
 }
 
 // openReasons gives the open reasons of a new entry, in the order of 4.10.
