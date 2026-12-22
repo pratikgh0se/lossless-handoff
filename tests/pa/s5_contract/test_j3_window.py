@@ -18,8 +18,11 @@ class Step3(S5Case):
         return self.rows("SELECT source_id, sid, kind, words, confirmed FROM owner_inputs ORDER BY source_id")
 
     def test_S5_3A_queued_row_that_no_process_claimed_has_null_window(self):
-        self.scanned()
-        self.assertEqual((self.job(1)["window_from"], self.job(1)["window_to"]), (None, None))
+        self.live()
+        self.session()
+        self.notes()
+        self.session_end()
+        self.assertEqual([(j["status"], j["window_from"], j["window_to"]) for j in self.jobs()], [("queued", None, None)])
 
     def test_S5_3A_claim_sets_window_from_distill_off_and_window_to_size(self):
         self.scanned()
