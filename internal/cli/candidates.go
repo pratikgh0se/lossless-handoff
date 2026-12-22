@@ -31,6 +31,7 @@ type execer interface {
 // candidate is an entry that a save is compared with.
 type candidate struct {
 	path, id, kind, status, priority, text, why, created, changed string
+	origin                                                        string
 	hold                                                          int
 	num                                                           int64
 	tokens                                                        []string
@@ -50,7 +51,7 @@ func newest(x, y candidate) int {
 
 func candidates(db store.Querier, path, model string) (out []candidate, err error) {
 	rows, err := db.Query(`SELECT e.id, e.kind, e.status, e.priority, e.text, e.why, e.created_at, e.changed_at, e.hold,
-		e.num, e.tokens, e.neg, e.imported_unverified, v.vec
+		e.num, e.tokens, e.neg, e.imported_unverified, v.vec, e.origin
 		FROM entries e LEFT JOIN entry_vecs v ON v.entry_id = e.id AND v.model = ?`, model)
 	if err != nil {
 		return nil, err
@@ -61,7 +62,7 @@ func candidates(db store.Querier, path, model string) (out []candidate, err erro
 		var tokens string
 		var vec []byte
 		if err := rows.Scan(&c.id, &c.kind, &c.status, &c.priority, &c.text, &c.why, &c.created, &c.changed, &c.hold,
-			&c.num, &tokens, &c.neg, &c.unverified, &vec); err != nil {
+			&c.num, &tokens, &c.neg, &c.unverified, &vec, &c.origin); err != nil {
 			return nil, err
 		}
 		c.tokens, c.vec = strings.Fields(tokens), decodeVec(vec)

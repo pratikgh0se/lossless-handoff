@@ -28,6 +28,8 @@ type stored struct {
 	trust, sourceKind, sourceID string
 	verified                    bool
 	quoteTS                     string // time of the owner input that holds the quote
+	// fence is set for a distiller line only. It reports a job that lost its row.
+	fence func() error
 }
 
 type conflict struct {
@@ -171,6 +173,23 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		dup, also = duplicate()
 	}
 
+	// A distiller line that matches only rejected or archived entries, or a
+	// rejected one first, is dropped (4.8).
+	if in.fence != nil {
+		match := dup
+		if i := slices.IndexFunc(cands, isDup); dup == nil && len(also) == 0 && i >= 0 {
+			match = &cands[i]
+		}
+		if match != nil && (dup == nil || dup.status == "rejected") {
+			res.Status = "dropped"
+			a.logEvent("distill_drop", map[string]any{"sid": in.sid, "chain": in.chain, "project": in.target.Prefix, "entry_id": match.id})
+			return "", nil
+		}
+		if err := in.fence(); err != nil {
+			return "", err
+		}
+	}
+
 	now := a.clock().Format(logx.TimeFormat) // read after the lock (F10-5)
 	if dup != nil {
 		// Nothing goes into the target file for a duplicate in another one, and
@@ -178,7 +197,13 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		if dup.path != path {
 			release()
 		}
-		return "", a.duplicated(in, res, *dup, path, db, exec, commit)
+		if err := a.duplicated(in, res, *dup, path, db, exec, commit); err != nil {
+			return "", err
+		}
+		if in.fence != nil && dup.origin == "pa_save" {
+			a.logEvent("capture_both", map[string]any{"sid": in.sid, "chain": in.chain, "project": in.target.Prefix, "entry_id": dup.id})
+		}
+		return "", nil
 	}
 
 	// V6.
@@ -234,15 +259,19 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 	}
 	res.Hold = hold
 
+	origin, changedChain := "pa_save", in.chain
+	if in.fence != nil {
+		origin, changedChain = "distiller", "distiller"
+	}
 	id, num, err := store.NextEntryID(exec)
 	if err != nil {
 		return "", err
 	}
 	if _, err := exec.Exec(`INSERT INTO entries (id, project_id, num, kind, text, why, tokens, neg, priority, status,
 		hold, trust, origin, labels, created_at, created_sid, created_chain, changed_at, changed_chain, content_hash)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, 'pa_save', ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, in.target.ID, num, s.kind, s.text, s.why, strings.Join(in.tokens, " "), textrules.Negative(s.text), res.Priority,
-		hold, in.trust, strings.Join(s.labels, ","), now, in.sid, in.chain, now, in.chain,
+		hold, in.trust, origin, strings.Join(s.labels, ","), now, in.sid, in.chain, now, changedChain,
 		store.ContentHash(s.kind, s.text, s.why, res.Priority, "proposed", hold, 1)); err != nil {
 		return "", err
 	}

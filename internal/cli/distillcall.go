@@ -136,6 +136,16 @@ func (a *app) distillPieces(db *sql.DB, j *job, project sql.NullInt64) error {
 		if err != nil {
 			return err
 		}
+		var results []string
+		if ok {
+			results, ok = resultLines(env.Result) // a non-JSON result is a failed call
+		}
+		if ok {
+			// Before distill_off moves: a job that stops here reads the piece again.
+			if err := a.distillLines(db, j, p, results); err != nil {
+				return err
+			}
+		}
 		if err := a.finishCall(db, j, p, env, ok); err != nil {
 			return err
 		}

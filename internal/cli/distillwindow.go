@@ -7,8 +7,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
@@ -25,9 +27,13 @@ const (
 
 // piece is the segment lines of one call and the end offset of its window part.
 type piece struct {
-	lines []string
-	end   int64
+	lines  []string
+	owners map[string]ownerSegment // the OWNER segments of lines, by "S<n>"
+	end    int64
 }
+
+// ownerSegment is what a result line may quote.
+type ownerSegment struct{ source, content string }
 
 // distill is the work of one distill job: it runs the owner scan over the window
 // and builds what the calls send, then makes the calls (distillcall.go).
@@ -105,20 +111,26 @@ func makePieces(recs []owner.SegmentRecord, end int64) (out []piece) {
 	n, size := 0, 0
 	for _, r := range recs {
 		lines := make([]string, len(r.Lines))
+		owners := map[string]ownerSegment{}
 		bytes := 0
 		for i, l := range r.Lines {
 			n++
 			lines[i] = fmt.Sprintf("[S%d] %s", n, l)
 			bytes += len(lines[i]) + 1
+			if r.Sources[i] != "" {
+				_, content, _ := strings.Cut(l, ": ")
+				owners[fmt.Sprintf("S%d", n)] = ownerSegment{r.Sources[i], content}
+			}
 		}
 		if len(out) == 0 || size+bytes > pieceBytes {
 			if len(out) > 0 {
 				out[len(out)-1].end = r.Off
 			}
-			out, size = append(out, piece{}), 0
+			out, size = append(out, piece{owners: map[string]ownerSegment{}}), 0
 		}
 		last := &out[len(out)-1]
 		last.lines, size = append(last.lines, lines...), size+bytes
+		maps.Copy(last.owners, owners)
 	}
 	out[len(out)-1].end = end
 	return out

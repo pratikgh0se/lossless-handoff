@@ -534,8 +534,9 @@ func segment(s string, n int) string { return Cap(mask(Flatten(s)), n) }
 // SegmentRecord is a transcript record of a window that gives segment lines.
 // Each line is "label: content"; the caller adds the number.
 type SegmentRecord struct {
-	Off   int64 // byte offset of the start of the record in the transcript
-	Lines []string
+	Off     int64 // byte offset of the start of the record in the transcript
+	Lines   []string
+	Sources []string // per line, the source id of its owner input; "" for another line
 }
 
 // Segments reads the records of the window [from, to) of a transcript and
@@ -549,17 +550,18 @@ func Segments(path string, from, to int64, words map[string]string) (recs []Segm
 		return nil, 0, err
 	}
 	failed := toolErrors(all)
-	popups := popupWords(words)
+	popups := popupSources(words)
 	for i, r := range all {
-		var lines []string
+		var lines, sources []string
 		switch r.Type {
 		case "assistant":
 			lines = assistantLines(r, failed)
+			sources = make([]string, len(lines))
 		default:
-			lines = ownerLines(r, words, popups)
+			lines, sources = ownerLines(r, words, popups)
 		}
 		if len(lines) > 0 {
-			recs = append(recs, SegmentRecord{Off: offs[i], Lines: lines})
+			recs = append(recs, SegmentRecord{Off: offs[i], Lines: lines, Sources: sources})
 		}
 	}
 	return recs, end, nil
@@ -647,39 +649,41 @@ func assistantLines(r transcriptRecord, failed map[string]string) (lines []strin
 }
 
 // ownerLines gives the OWNER lines of a user record: its typed row, or the pop-up
-// rows of each answer that it holds. Only a confirmed row makes a line.
-func ownerLines(r transcriptRecord, words map[string]string, popups map[string][]string) (lines []string) {
+// rows of each answer that it holds, with the source id of each. Only a confirmed
+// row makes a line.
+func ownerLines(r transcriptRecord, words map[string]string, popups map[string][]string) (lines, sources []string) {
 	if _, ok := r.userText(); ok {
 		id := "prompt:" + r.PromptID
 		if r.PromptID == "" {
 			id = "tx:" + r.UUID
 		}
 		if w, ok := words[id]; ok && r.human() && segment(w, capOwner) != "" {
-			lines = append(lines, "OWNER typed: "+segment(w, capOwner))
+			lines, sources = append(lines, "OWNER typed: "+segment(w, capOwner)), append(sources, id)
 		}
-		return lines
+		return lines, sources
 	}
 	for _, b := range blocks(r.Message.Content) {
 		if b.Type != "tool_result" {
 			continue
 		}
-		for _, w := range popups[b.ToolUseID] {
-			if s := segment(w, capOwner); s != "" {
-				lines = append(lines, "OWNER popup: "+s)
+		for _, id := range popups[b.ToolUseID] {
+			if s := segment(words[id], capOwner); s != "" {
+				lines, sources = append(lines, "OWNER popup: "+s), append(sources, id)
 			}
 		}
 	}
-	return lines
+	return lines, sources
 }
 
-// popupWords groups the pop-up rows by tool use id, in the order of their index.
-func popupWords(words map[string]string) map[string][]string {
+// popupSources groups the source ids of the pop-up rows by tool use id, in the
+// order of their index.
+func popupSources(words map[string]string) map[string][]string {
 	type row struct {
-		i int
-		w string
+		i  int
+		id string
 	}
 	rows := map[string][]row{}
-	for id, w := range words {
+	for id := range words {
 		rest, ok := strings.CutPrefix(id, "popup:")
 		if !ok {
 			continue
@@ -689,13 +693,13 @@ func popupWords(words map[string]string) map[string][]string {
 		if cut < 0 || err != nil {
 			continue
 		}
-		rows[rest[:cut]] = append(rows[rest[:cut]], row{i, w})
+		rows[rest[:cut]] = append(rows[rest[:cut]], row{i, id})
 	}
 	out := map[string][]string{}
 	for tool, list := range rows {
 		slices.SortFunc(list, func(a, b row) int { return a.i - b.i })
 		for _, r := range list {
-			out[tool] = append(out[tool], r.w)
+			out[tool] = append(out[tool], r.id)
 		}
 	}
 	return out
