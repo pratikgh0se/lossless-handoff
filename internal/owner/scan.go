@@ -618,6 +618,29 @@ func toolErrors(recs []transcriptRecord) map[string]string {
 	return failed
 }
 
+// jsonString is one string of a JSON text.
+var jsonString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+
+// maskStrings masks the decoded value of each string of a JSON text. In the raw
+// text an escape hides a secret: the n of \n is a letter before the token.
+func maskStrings(in string) string {
+	return jsonString.ReplaceAllStringFunc(in, func(raw string) string {
+		var s string
+		if json.Unmarshal([]byte(raw), &s) != nil {
+			return raw
+		}
+		masked := mask(s)
+		if masked == s {
+			return raw
+		}
+		out, err := json.Marshal(masked)
+		if err != nil {
+			return raw
+		}
+		return string(out)
+	})
+}
+
 func assistantLines(r transcriptRecord, failed map[string]string) (lines []string) {
 	var texts []string
 	var tools []block
@@ -633,7 +656,7 @@ func assistantLines(r transcriptRecord, failed map[string]string) (lines []strin
 		lines = append(lines, "CLAUDE: "+t)
 	}
 	for _, b := range tools {
-		in := string(b.Input)
+		in := maskStrings(string(b.Input))
 		var bash struct {
 			Command string `json:"command"`
 		}
