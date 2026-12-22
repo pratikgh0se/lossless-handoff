@@ -144,8 +144,8 @@ func (a *app) distillPieces(db *sql.DB, j *job, project sql.NullInt64) error {
 			return err
 		}
 		// The tokens are spent, also when the job has lost its row.
-		if _, err := db.Exec("UPDATE cap_days SET tokens = tokens + ? WHERE day = ?",
-			env.tokensIn()+env.Usage.Out, day); err != nil {
+		spent := env.tokensIn() + env.Usage.Out
+		if _, err := db.Exec("UPDATE cap_days SET tokens = tokens + ? WHERE day = ?", spent, day); err != nil {
 			return err
 		}
 		var results []string
