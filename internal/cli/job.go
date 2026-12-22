@@ -42,6 +42,8 @@ type job struct {
 	context []string
 	// Of the work, for the job line.
 	linesValid, linesInvalid int
+	clock                    func() time.Time // the drain clock
+	capped                   bool             // the claim found the day at the cap
 }
 
 // fence reports errLeaseLost when the row of j is no longer its own. The work
@@ -107,7 +109,18 @@ func (a *app) drain(db *sql.DB, work func(*sql.DB, *job) error) error {
 			break
 		}
 		claimed++
-		if err := a.runJob(db, j, work, lease{clock: clock, every: every}); err != nil {
+		if j.capped {
+			err = errCapped
+		} else {
+			j.clock = clock
+			err = a.runJob(db, j, work, lease{clock: clock, every: every})
+		}
+		if errors.Is(err, errCapped) {
+			a.logEvent("distill_capped", map[string]any{"job_id": j.id})
+			why = "capped"
+			break
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -140,6 +153,17 @@ func (a *app) claim(db *sql.DB, at time.Time) (*job, error) {
 		return nil, tx.Commit()
 	} else if err != nil {
 		return nil, err
+	}
+	// The cap check comes first (LLD 7.6): at the cap the claim is undone.
+	_, calls, limit, midnight, err := a.capState(tx, at)
+	if err != nil {
+		return nil, err
+	}
+	if j.capped = calls >= limit; j.capped {
+		if err := requeueCapped(tx, j, midnight, true); err != nil {
+			return nil, err
+		}
+		return j, tx.Commit()
 	}
 	if err := fixWindow(tx, j); err != nil {
 		return nil, err
@@ -258,6 +282,9 @@ func (a *app) runJob(db *sql.DB, j *job, work func(*sql.DB, *job) error, l lease
 	err := work(db, j)
 	close(stop)
 	<-stopped
+	if errors.Is(err, errCapped) {
+		return err // the row is queued again: it has not ended
+	}
 
 	status := "done"
 	if errors.Is(err, errCallFailed) {

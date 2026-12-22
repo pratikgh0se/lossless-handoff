@@ -71,6 +71,9 @@ func read[T any](home, key string) (value T, err error) {
 // Mode is config.mode: "capture" or "live" (15.2).
 func Mode(home string) (string, error) { return read[string](home, "mode") }
 
+// DistillDailyCap is config.distill_daily_cap: model calls per cap day (7.6).
+func DistillDailyCap(home string) (int, error) { return read[int](home, "distill_daily_cap") }
+
 // InteractiveEntrypoints is config.interactive_entrypoints (4.3).
 func InteractiveEntrypoints(home string) ([]string, error) {
 	return read[[]string](home, "interactive_entrypoints")

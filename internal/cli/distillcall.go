@@ -77,6 +77,9 @@ type envelope struct {
 	} `json:"usage"`
 }
 
+// tokensIn is all the input tokens of a call, cached or not.
+func (e envelope) tokensIn() int64 { return e.Usage.In + e.Usage.CacheNew + e.Usage.CacheRead }
+
 // callModel runs one call in a new empty folder under PA_HOME/tmp, removed after.
 // It returns the envelope; ok is false when the call failed (R13).
 func (a *app) callModel(j *job, p piece) (env envelope, ok bool, err error) {
@@ -126,14 +129,23 @@ func (a *app) callModel(j *job, p piece) (env envelope, ok bool, err error) {
 }
 
 // distillPieces makes the calls of j, one per piece, and moves distill_off over
-// each finished piece (LLD 7.3). A failed call ends the job failed.
+// each finished piece (LLD 7.3). A failed call ends the job failed, and the
+// daily cap puts it back in the queue (7.6).
 func (a *app) distillPieces(db *sql.DB, j *job, project sql.NullInt64) error {
-	for _, p := range j.pieces {
-		if err := j.fence(db); err != nil {
+	full := false
+	for i, p := range j.pieces {
+		day, reached, err := a.takeCall(db, j, i == 0, full)
+		if err != nil {
 			return err
 		}
+		full = reached
 		env, ok, err := a.callModel(j, p)
 		if err != nil {
+			return err
+		}
+		// The tokens are spent, also when the job has lost its row.
+		if _, err := db.Exec("UPDATE cap_days SET tokens = tokens + ? WHERE day = ?",
+			env.tokensIn()+env.Usage.Out, day); err != nil {
 			return err
 		}
 		var results []string
@@ -185,7 +197,7 @@ func (a *app) finishCall(db *sql.DB, j *job, p piece, env envelope, ok bool) err
 	u := env.Usage
 	if _, err := tx.Exec(`UPDATE jobs SET calls = calls + 1, tokens_in = COALESCE(tokens_in, 0) + ?1,
 		tokens_out = COALESCE(tokens_out, 0) + ?2, cost_usd = COALESCE(cost_usd, 0) + ?3 WHERE id = ?4`,
-		u.In+u.CacheNew+u.CacheRead, u.Out, env.TotalCost, j.id); err != nil {
+		env.tokensIn(), u.Out, env.TotalCost, j.id); err != nil {
 		return err
 	}
 	skipped := false
