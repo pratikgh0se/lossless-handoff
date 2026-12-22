@@ -14,7 +14,7 @@ const spoolLimit = 200
 const markDays = 30
 
 // skippedParts are the nightly parts (G.1) that this stage does not build.
-var skippedParts = []string{"question_normalisation", "missed_distill_jobs", "index_catch_up",
+var skippedParts = []string{"question_normalisation", "index_catch_up",
 	"deferred_questions", "backup", "delivery_check", "md_sync", "level_sweep", "view_refresh", "purges", "gate2_checker"}
 
 func (a *app) nightly(args []string) error {
@@ -43,6 +43,9 @@ func (a *app) nightly(args []string) error {
 	}
 	// After the replay, which can make provisional chains.
 	if err := a.repairChains(); err != nil {
+		return err
+	}
+	if err := a.missedDistill(); err != nil {
 		return err
 	}
 	for _, part := range skippedParts {
