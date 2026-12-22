@@ -30,6 +30,7 @@ type stored struct {
 	quoteTS                     string // time of the owner input that holds the quote
 	// fence is set for a distiller line only. It reports a job that lost its row.
 	fence func() error
+	scan  owner.Scanner // looks for the quote of a distiller line
 }
 
 type conflict struct {

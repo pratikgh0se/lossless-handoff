@@ -88,8 +88,8 @@ func (a *app) work(db *sql.DB, j *job) error {
 		if err := db.QueryRow("SELECT chain FROM sessions WHERE sid = ?", j.sid).Scan(&chain); err != nil {
 			return err
 		}
-		s := a.scanner()
-		s.Fence = func(tx *sql.Tx) error { return j.fence(tx) }
+		s := a.jobScanner(j)
+		s.Whole = true
 		return s.Scan(chain)
 	}
 	return nil // guard_line has no effect yet

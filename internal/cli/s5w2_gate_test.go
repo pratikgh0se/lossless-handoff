@@ -91,11 +91,13 @@ func TestS5W2InlineScanLimit(t *testing.T) {
 	if got := e.moments(); !slices.Equal(got, wantIDs(4)) {
 		t.Fatalf("rows before the cursor: %v", got)
 	}
-	// The next scan goes on, and finds the 5th tool use before its cursor.
+	// The next scan goes on, and finds the 5th tool use before its cursor. It does
+	// not read the first pair again.
+	e.exec("DELETE FROM key_moments WHERE tool_use_id = 'toolu_0000'")
 	if err := e.scanApp(nil).scanner().Scan(s5Sid); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.moments(); !slices.Equal(got, wantIDs(10)) || e.cursor() != int64(len(e.read(e.transcript))) {
+	if got := e.moments(); !slices.Equal(got, wantIDs(10)[1:]) || e.cursor() != int64(len(e.read(e.transcript))) {
 		t.Fatalf("after the next scan: cursor %d, rows %v", e.cursor(), got)
 	}
 }
@@ -111,7 +113,7 @@ func TestS5W2ScanJobNoLimit(t *testing.T) {
 	if e.cursor() != 0 || len(e.moments()) != 0 {
 		t.Fatalf("the inline scan read past its limit: cursor %d, rows %v", e.cursor(), e.moments())
 	}
-	s.Fence = func(*sql.Tx) error { return nil } // the scan of a scan job
+	s.Whole = true // the scan of a scan job
 	if err := s.Scan(s5Sid); err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +131,7 @@ func TestS5W2ScanParts(t *testing.T) {
 	}
 	var offs []int64 // the committed cursor at the start of each write
 	s := e.scanApp(nil).scanner()
+	s.Whole = true
 	s.Fence = func(*sql.Tx) error {
 		offs = append(offs, e.cursor())
 		return nil
@@ -184,6 +187,9 @@ func TestS5W2ScanFence(t *testing.T) {
 			}
 			if blocks == 0 || blocks >= 50 || blocks != strings.Count(events, "guard_block ") {
 				t.Errorf("%d blocks; log %q", blocks, events)
+			}
+			if got := e.moments(); !slices.Equal(got, wantIDs(blocks)) { // one for each block
+				t.Errorf("%d blocks, but key_moments %v", blocks, got)
 			}
 			if !strings.Contains(events, "lease_lost") || fmt.Sprint(e.rows(row)) != changed {
 				t.Errorf("job row %v, want %s; log %q", e.rows(row), changed, events)

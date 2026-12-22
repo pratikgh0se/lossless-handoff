@@ -48,7 +48,7 @@ func (a *app) distill(db *sql.DB, j *job) error {
 	if err != nil {
 		return err
 	}
-	if err := a.scanner().Scan(chain); err != nil {
+	if err := a.jobScanner(j).Scan(chain); err != nil {
 		return err
 	}
 	// Only a transcript under the Claude projects folder is read (as the scan does,

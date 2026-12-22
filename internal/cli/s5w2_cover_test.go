@@ -1,10 +1,16 @@
 package cli
 
 import (
+	"database/sql"
+	"errors"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
@@ -59,5 +65,193 @@ func TestS5W2DropOfAReplayedBlock(t *testing.T) {
 	var early int
 	if err := tx.QueryRow("SELECT COUNT(*) FROM jobs WHERE status = 'dropped' AND ended_at < created_at").Scan(&early); err != nil || early != 0 {
 		t.Errorf("%d dropped jobs end before they start (error %v)", early, err)
+	}
+}
+
+// The records of a transcript that has a pop-up.
+var (
+	s5Question = map[string]any{"questions": []any{map[string]any{"question": "Which?",
+		"options": []any{map[string]any{"label": "Blue one"}}}}}
+	s5PopupUse = s5JSON(map[string]any{"type": "assistant", "timestamp": s5Now, "message": map[string]any{"content": []any{
+		map[string]any{"type": "tool_use", "id": "toolu_ask", "name": "AskUserQuestion", "input": s5Question}}}}) + "\n"
+	s5PopupAnswer = s5JSON(map[string]any{"type": "user", "uuid": "r1", "timestamp": s5Now,
+		"toolUseResult": map[string]any{"questions": s5Question["questions"], "answers": map[string]any{"Which?": "Blue one"}},
+		"message": map[string]any{"content": []any{
+			map[string]any{"type": "tool_result", "tool_use_id": "toolu_ask", "content": "ok"}}}}) + "\n"
+	// s5FullPart fills a part and is not a user or assistant record.
+	s5FullPart = s5JSON(map[string]any{"type": "attachment", "timestamp": s5Now, "data": strings.Repeat("z", 4<<20)}) + "\n"
+)
+
+func s5Typed(words string, origin any) string {
+	r := map[string]any{"type": "user", "uuid": "h-" + words, "promptId": "p-" + words, "timestamp": s5Now,
+		"message": map[string]any{"content": words}}
+	if origin != nil {
+		r["origin"] = origin
+	}
+	return s5JSON(r) + "\n"
+}
+
+// runWork runs one claimed job of a type as the drain does, and gives its log
+// events. With lost its row is another run's before the work starts.
+func (e s5Env) runWork(typ string, lost bool) (events string) {
+	e.t.Helper()
+	e.exec(`INSERT INTO jobs (id, type, sid, trigger, status, pid, attempts, created_at, lease_until)
+		VALUES ('j', ?, ?, '["pre_compact"]', 'running', ?, 1, ?, ?)`, typ, s5Sid, os.Getpid(), s5Now, s5Now)
+	if lost {
+		e.exec("UPDATE jobs SET attempts = 2 WHERE id = 'j'")
+	}
+	a := e.scanApp(func(ev string, _ map[string]any) { events += ev + " " })
+	db, err := store.OpenWrite(store.Path(e.home, "common"))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer db.Close()
+	j := e.claimed(typ)
+	if err := a.runJob(db, j, a.work, lease{clock: func() time.Time { return a.now }, every: time.Hour}); err != nil {
+		e.t.Fatal(err)
+	}
+	return events
+}
+
+func (e s5Env) claimed(typ string) *job {
+	return &job{id: "j", typ: typ, sid: s5Sid, trigger: `["pre_compact"]`, pid: os.Getpid(), attempts: 1,
+		windowTo: int64(len(e.read(e.transcript)))}
+}
+
+func (e s5Env) popups() int {
+	e.t.Helper()
+	return len(e.rows("SELECT source_id FROM owner_inputs WHERE kind = 'popup'"))
+}
+
+// A scan job finds the pop-up before its cursor when the first part has no user
+// or assistant record.
+func TestS5W2PopupBeforeAFullPart(t *testing.T) {
+	e := s5Setup(t, "")
+	e.write(e.transcript, e.read(e.transcript)+s5PopupUse, 0o600)
+	if err := e.scanApp(nil).scanner().Scan(s5Sid); err != nil {
+		t.Fatal(err)
+	}
+	e.write(e.transcript, e.read(e.transcript)+s5FullPart+s5PopupAnswer, 0o600)
+	e.runWork("scan", false)
+	if got := e.popups(); got != 1 {
+		t.Errorf("%d pop-up answers, want 1", got)
+	}
+}
+
+// A scan job in parts decides if the session is interactive as a scan of the
+// whole file does: the first human record is in the second part.
+func TestS5W2DecideOverAllParts(t *testing.T) {
+	human := s5Typed("keep the blue one", map[string]any{"kind": "human"})
+	for name, c := range map[string]struct {
+		text, before           string
+		interactive            any
+		popups, typed, skipped int
+	}{
+		"not decided":      {s5PopupUse + s5PopupAnswer + s5FullPart + human, "NULL", int64(1), 1, 1, 0},
+		"first has none":   {s5PopupUse + s5PopupAnswer + s5Typed("no origin", nil) + s5FullPart + human, "NULL", int64(1), 1, 1, 0},
+		"no human at all":  {s5PopupUse + s5PopupAnswer + s5Typed("no origin", nil) + s5FullPart + s5PopupUse, "NULL", int64(0), 0, 0, 1},
+		"origin comes 2nd": {s5PopupUse + s5PopupAnswer + s5FullPart + s5Typed("no origin", nil) + human, "NULL", int64(1), 1, 1, 0},
+		"final 0":          {s5PopupUse + s5PopupAnswer + s5FullPart + human, "0", int64(0), 0, 0, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := s5Setup(t, "")
+			e.exec("UPDATE sessions SET interactive = " + c.before)
+			e.exec("DELETE FROM owner_inputs")
+			e.write(e.transcript, c.text, 0o600)
+			events := e.runWork("scan", false)
+			if got := e.rows("SELECT interactive FROM sessions")[0]["interactive"]; got != c.interactive {
+				t.Errorf("interactive %v, want %v", got, c.interactive)
+			}
+			typed := len(e.rows("SELECT source_id FROM owner_inputs WHERE kind = 'typed'"))
+			if e.popups() != c.popups || typed != c.typed {
+				t.Errorf("%d pop-up and %d typed rows, want %d and %d", e.popups(), typed, c.popups, c.typed)
+			}
+			if got := strings.Count(events, "owner_input_skipped "); got != c.skipped {
+				t.Errorf("%d owner_input_skipped, want %d; log %q", got, c.skipped, events)
+			}
+		})
+	}
+}
+
+// The scans inside a distill job that lost its row write nothing (LLD 7.7).
+func TestS5W2DistillScansCheckTheJob(t *testing.T) {
+	nothing := func(t *testing.T, e s5Env) {
+		t.Helper()
+		if e.cursor() != 0 || len(e.moments()) != 0 || len(e.rows("SELECT 1 FROM guard_blocks")) != 0 {
+			t.Errorf("a lost job wrote: cursor %d, rows %v", e.cursor(), e.moments())
+		}
+	}
+	t.Run("window", func(t *testing.T) {
+		e := s5Setup(t, "")
+		e.scanPairs(3, 0, true)
+		if events := e.runWork("distill", true); !strings.Contains(events, "lease_lost") {
+			t.Errorf("log %q", events)
+		}
+		nothing(t, e)
+	})
+	t.Run("quote", func(t *testing.T) {
+		e := s5Setup(t, "")
+		e.scanPairs(3, 0, true)
+		db, err := store.OpenWrite(store.Path(e.home, "common"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		line := resultLine{Kind: "task", Text: "Build the green shed", Quote: "words that no owner input holds"}
+		if err := e.scanApp(nil).distillSave(db, e.claimed("distill"), piece{}, line); !errors.Is(err, errLeaseLost) {
+			t.Errorf("error %v, want %v", err, errLeaseLost)
+		}
+		nothing(t, e)
+	})
+}
+
+// The text work on the calls holds no write lock: another process can write.
+func TestS5W2CallsAreMadeBeforeTheLock(t *testing.T) {
+	e := s5Setup(t, "")
+	e.scanPairs(1, 0, false)
+	s := e.scanApp(nil).scanner()
+	calls := s.Calls
+	s.Calls = func(sid string, list []owner.ToolCall) func(*sql.Tx) (func(), error) {
+		e.exec("UPDATE sessions SET cwd = cwd")
+		return calls(sid, list)
+	}
+	if err := s.Scan(s5Sid); err != nil || !slices.Equal(e.moments(), wantIDs(1)) {
+		t.Fatalf("error %v, rows %v", err, e.moments())
+	}
+}
+
+// An inline scan with no limit of its own stops after 2 s, over all the
+// sessions of the chain; a scan job does not.
+func TestS5W2DefaultScanLimit(t *testing.T) {
+	for name, c := range map[string]struct {
+		wait  time.Duration
+		whole bool
+		want  int
+	}{"inside the limit": {200 * time.Millisecond, false, 2}, "past the limit": {2 * time.Second, false, 1},
+		"scan job": {2 * time.Second, true, 2}} {
+		t.Run(name, func(t *testing.T) {
+			e := s5Setup(t, "")
+			e.scanPairs(1, 0, false)
+			const sid = "0a0a0a0a-1111-4222-8333-444444444444"
+			second := filepath.Join(filepath.Dir(e.transcript), sid+".jsonl")
+			e.write(second, strings.ReplaceAll(e.read(e.transcript), "toolu_0000", "toolu_0001"), 0o600)
+			e.exec("CREATE TEMP TABLE s AS SELECT * FROM sessions; UPDATE s SET sid = '" + sid + "', transcript = '" + second +
+				"', started_at = '2999-01-01T00:00:00.000Z'; INSERT INTO sessions SELECT * FROM s; DROP TABLE s")
+			s := e.scanApp(nil).scanner()
+			s.Whole = c.whole
+			calls, reads := s.Calls, 0
+			s.Calls = func(sid string, list []owner.ToolCall) func(*sql.Tx) (func(), error) {
+				if reads++; reads == 1 {
+					time.Sleep(c.wait)
+				}
+				return calls(sid, list)
+			}
+			if err := s.Scan(s5Sid); err != nil {
+				t.Fatal(err)
+			}
+			if got := e.moments(); !slices.Equal(got, wantIDs(c.want)) {
+				t.Errorf("rows %v, want %v", got, wantIDs(c.want))
+			}
+		})
 	}
 }

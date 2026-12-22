@@ -102,7 +102,7 @@ func (a *app) distillSave(db *sql.DB, j *job, p piece, r resultLine) error {
 		return err
 	}
 	in := &stored{args: s, chain: chain, sid: j.sid, trust: "claude", sourceKind: "claude", sourceID: j.sid,
-		fence: func() error { return j.fence(db) }}
+		fence: func() error { return j.fence(db) }, scan: a.jobScanner(j)}
 	logSave := func(reason string) { a.logLine(in, &res, reason) }
 
 	// V1.
@@ -175,7 +175,7 @@ func (a *app) findQuote(db *sql.DB, in *stored, res *saveResult, r resultLine, s
 			err = nil
 		}
 	} else if !r.owned() {
-		m, found, err = a.scanner().Lookup(in.chain, r.Quote)
+		m, found, err = in.scan.Lookup(in.chain, r.Quote)
 	}
 	if err != nil || !found {
 		return err

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -56,13 +57,15 @@ type Scanner struct {
 	Home string
 	Now  time.Time
 	Log  func(string, map[string]any)
-	// Calls writes the rows of the tool calls of one read, in the transaction of
-	// the cursor. The func that it returns logs them after the commit.
-	Calls func(tx *sql.Tx, sid string, calls []ToolCall) (func(), error)
+	// Calls makes the rows of the tool calls of one read, with no lock held. The
+	// func that it returns writes them in the transaction of the cursor and gives
+	// what logs them after the commit.
+	Calls func(sid string, calls []ToolCall) func(*sql.Tx) (func(), error)
 	// Expired stops an inline scan; nil is the limit of 2 s.
 	Expired func() bool
-	// Fence is set for a scan job and checks its row in each write. Such a scan
-	// has no time limit and commits in parts.
+	// Whole is set for a scan job: the scan has no time limit and commits in parts.
+	Whole bool
+	// Fence is set for each scan of a job and checks its row in each write.
 	Fence func(*sql.Tx) error
 }
 
@@ -74,11 +77,31 @@ type found struct {
 	more      bool      // the part is full and the file goes on
 }
 
+// openAt opens a transcript at off, or at 0 when the file is shorter: it was
+// rewritten. from is the offset that it took.
+func openAt(path string, off int64) (file *os.File, from int64, err error) {
+	if file, err = os.Open(path); err != nil {
+		return nil, off, err
+	}
+	info, err := file.Stat()
+	if err == nil && info.Size() >= off {
+		from = off
+	}
+	if err == nil {
+		_, err = file.Seek(from, io.SeekStart)
+	}
+	if err != nil {
+		file.Close()
+		return nil, off, err
+	}
+	return file, from, nil
+}
+
 // read returns the complete lines after off, until expired is true. With a
 // limit it stops before the line that would pass it; a longer line is alone.
 func read(path string, off int64, expired func() bool, limit int64) (f found, err error) {
-	f.off = off
-	file, err := os.Open(path)
+	file, from, err := openAt(path, off)
+	f.from, f.off = from, from
 	if errors.Is(err, fs.ErrNotExist) {
 		return f, nil
 	}
@@ -86,17 +109,6 @@ func read(path string, off int64, expired func() bool, limit int64) (f found, er
 		return f, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return f, err
-	}
-	if info.Size() < f.off {
-		f.off = 0 // the file was rewritten
-	}
-	f.from = f.off
-	if _, err := file.Seek(f.off, io.SeekStart); err != nil {
-		return f, err
-	}
 	lines := bufio.NewReader(file)
 	for !expired() {
 		line, err := lines.ReadBytes('\n')
@@ -110,19 +122,24 @@ func read(path string, off int64, expired func() bool, limit int64) (f found, er
 			f.more = true
 			break
 		}
-		f.off += int64(len(line))
-		r, ok := parse(line)
-		if !ok {
-			continue
-		}
-		if ts, err := time.Parse(time.RFC3339Nano, r.Timestamp); err == nil && ts.After(f.until) {
-			f.until = ts.UTC()
-		}
-		if r.Type == "user" || r.Type == "assistant" {
-			f.records = append(f.records, r)
-		}
+		f.add(line)
 	}
 	return f, nil
+}
+
+// add takes the next line of a read.
+func (f *found) add(line []byte) {
+	f.off += int64(len(line))
+	r, ok := parse(line)
+	if !ok {
+		return
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, r.Timestamp); err == nil && ts.After(f.until) {
+		f.until = ts.UTC()
+	}
+	if r.Type == "user" || r.Type == "assistant" {
+		f.records = append(f.records, r)
+	}
 }
 
 // addAsked notes the input of each AskUserQuestion tool use of a record.
@@ -140,24 +157,29 @@ func addAsked(asked map[string]json.RawMessage, r transcriptRecord) {
 // earlier gives add each record in the first end bytes of a transcript whose
 // line want accepts. It has no deadline: a missed one drops a real answer.
 func earlier(path string, end int64, want func([]byte) bool, add func(transcriptRecord)) error {
-	file, err := os.Open(path)
+	return between(path, 0, end, want, add)
+}
+
+// between is earlier for the complete lines from from to to.
+func between(path string, from, to int64, want func([]byte) bool, add func(transcriptRecord)) error {
+	file, from, err := openAt(path, from)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	lines := bufio.NewReader(io.LimitReader(file, end))
+	lines := bufio.NewReader(io.LimitReader(file, to-from))
 	for {
 		line, err := lines.ReadBytes('\n')
-		if want(line) { // parse only these
-			if r, ok := parse(line); ok {
-				add(r)
-			}
-		}
 		if err == io.EOF {
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		if want(line) { // parse only these
+			if r, ok := parse(line); ok {
+				add(r)
+			}
 		}
 	}
 }
@@ -180,7 +202,7 @@ func (s Scanner) Scan(chain string) error {
 		return err
 	}
 	var limit int64
-	if s.Fence != nil {
+	if s.Whole {
 		s.Expired, limit = func() bool { return false }, partBytes
 	} else if s.Expired == nil {
 		deadline := time.Now().Add(scanLimit)
@@ -214,10 +236,30 @@ func chainSessions(db *sql.DB, chain string) (out []session, err error) {
 type reading struct {
 	chain, path, entrypoint, why string
 	session
-	distiller bool                       // a distiller chat gives no tool call
-	asked     map[string]json.RawMessage // tool_use id to the pop-up input
-	uses      map[string]block           // tool uses with no result yet
-	until     time.Time
+	from            int64                      // where the first part starts
+	started, looked bool                       // the first part is read; asked has the pop-ups before it
+	distiller       bool                       // a distiller chat gives no tool call
+	asked           map[string]json.RawMessage // tool_use id to the pop-up input
+	uses            map[string]block           // tool uses with no result yet
+	until           time.Time
+	typed           typedFacts
+}
+
+// typedFacts is what the typed records of a scan say about its session.
+type typedFacts struct{ any, noOrigin, human bool }
+
+func (f *typedFacts) add(r transcriptRecord) {
+	s, ok := r.userText()
+	if !ok {
+		return
+	}
+	if words, _ := typed(s); words == "" {
+		return
+	}
+	if !f.any {
+		f.any, f.noOrigin = true, r.Origin == nil // of the first typed record
+	}
+	f.human = f.human || r.human()
 }
 
 func (s Scanner) scan(db *sql.DB, u Rules, chain string, one session, limit int64) error {
@@ -237,25 +279,15 @@ func (s Scanner) scan(db *sql.DB, u Rules, chain string, one session, limit int6
 	}
 	r := &reading{chain: chain, path: path, session: one,
 		asked: map[string]json.RawMessage{}, uses: map[string]block{}}
-	for first := true; ; first = false {
+	for {
 		// The transcript and git are read before the write lock is taken.
 		var got found
 		if path != "" {
 			if got, err = read(path, off, s.Expired, limit); err != nil {
 				return err
 			}
-			if first {
-				if record, ok := firstUser(path); ok {
-					r.entrypoint = record.Entrypoint
-				}
-				r.why = u.final(r.entrypoint, one.cwd, path)
-				r.distiller = distillerChat(path)
-				if off > 0 && len(got.records) > 0 {
-					ask := func(line []byte) bool { return bytes.Contains(line, []byte(popupAskTool)) }
-					if err := earlier(path, off, ask, func(t transcriptRecord) { addAsked(r.asked, t) }); err != nil {
-						return err
-					}
-				}
+			if err := r.prepare(db, u, got); err != nil {
+				return err
 			}
 		}
 		if err := s.commit(db, r, got); err != nil {
@@ -268,17 +300,56 @@ func (s Scanner) scan(db *sql.DB, u Rules, chain string, one session, limit int6
 	}
 }
 
-// commit writes the rows of one read and moves the cursor, in one transaction.
-func (s Scanner) commit(db *sql.DB, r *reading, got found) error {
-	var calls []ToolCall
-	if s.Calls != nil && !r.distiller {
-		var err error
-		if calls, err = pairs(r.uses, r.path, got, s.Now); err != nil {
+// prepare reads what the rows of a part need from other parts of the transcript.
+func (r *reading) prepare(db *sql.DB, u Rules, got found) error {
+	first := !r.started
+	if first {
+		r.started, r.from = true, got.from
+		if record, ok := firstUser(r.path); ok {
+			r.entrypoint = record.Entrypoint
+		}
+		r.why = u.final(r.entrypoint, r.cwd, r.path)
+		r.distiller = distillerChat(r.path)
+	}
+	for _, t := range got.records {
+		r.typed.add(t)
+	}
+	if first && got.more {
+		if err := r.readAhead(db, got.off); err != nil {
 			return err
 		}
 	}
-	if got.until.After(r.until) {
-		r.until = got.until
+	if r.looked || r.from == 0 || len(got.records) == 0 {
+		return nil
+	}
+	r.looked = true
+	ask := func(line []byte) bool { return bytes.Contains(line, []byte(popupAskTool)) }
+	return earlier(r.path, r.from, ask, func(t transcriptRecord) { addAsked(r.asked, t) })
+}
+
+// readAhead adds the typed records after off to r.typed when the session is not
+// decided yet: a scan in parts decides as a scan of the whole file does.
+func (r *reading) readAhead(db *sql.DB, off int64) error {
+	_, final, err := decided(db, r.sid)
+	if err != nil || final || r.why != "" {
+		return err
+	}
+	user := func(line []byte) bool { return !r.typed.human && bytes.Contains(line, []byte(`"user"`)) }
+	return between(r.path, off, math.MaxInt64, user, r.typed.add)
+}
+
+// commit writes the rows of one read and moves the cursor, in one transaction.
+func (s Scanner) commit(db *sql.DB, r *reading, got found) error {
+	// The text work on the calls is done before the write lock is taken.
+	putCalls := func(*sql.Tx) (func(), error) { return func() {}, nil }
+	if s.Calls != nil && !r.distiller {
+		calls, err := pairs(r.uses, r.path, got, s.Now)
+		if err != nil {
+			return err
+		}
+		if len(calls) > 0 {
+			putCalls = s.Calls(r.sid, calls)
+		}
 	}
 
 	tx, err := db.Begin()
@@ -291,28 +362,13 @@ func (s Scanner) commit(db *sql.DB, r *reading, got found) error {
 			return err
 		}
 	}
-	interactive, skipped, err := decide(tx, r.sid, r.why, got.records)
+	logInputs, err := s.putInputs(tx, r, got)
 	if err != nil {
 		return err
 	}
-	if interactive {
-		if err := write(tx, r.chain, r.sid, got.records, r.asked); err != nil {
-			return err
-		}
-	}
-	for _, t := range got.records {
-		addAsked(r.asked, t) // for the answers of a later part
-	}
-	// A row with no record is judged after the last part only.
-	revoked, err := revoke(tx, r.chain, r.sid, got.records, r.until, !got.more, s.Now)
+	logCalls, err := putCalls(tx)
 	if err != nil {
 		return err
-	}
-	logCalls := func() {}
-	if len(calls) > 0 {
-		if logCalls, err = s.Calls(tx, r.sid, calls); err != nil {
-			return err
-		}
 	}
 	if r.path != "" {
 		if _, err := tx.Exec(`INSERT INTO scan_cursors (path, sid, off) VALUES (?, ?, ?)
@@ -323,52 +379,74 @@ func (s Scanner) commit(db *sql.DB, r *reading, got found) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if skipped != "" {
-		s.Log("owner_input_skipped", map[string]any{"sid": r.sid, "chain": r.chain,
-			"entrypoint": r.entrypoint, "why": skipped})
-	}
-	for _, row := range revoked {
-		s.Log("owner_input_revoked", map[string]any{"sid": r.sid, "chain": r.chain,
-			"source_id": row[0], "why": row[1]})
-	}
+	logInputs()
 	logCalls()
 	return nil
 }
 
+// putInputs decides the session and writes, confirms and revokes its owner
+// inputs. It gives what logs them after the commit.
+func (s Scanner) putInputs(tx *sql.Tx, r *reading, got found) (func(), error) {
+	interactive, skipped, err := decide(tx, r.sid, r.why, r.typed)
+	if err != nil {
+		return nil, err
+	}
+	if interactive {
+		if err := write(tx, r.chain, r.sid, got.records, r.asked); err != nil {
+			return nil, err
+		}
+	}
+	for _, t := range got.records {
+		addAsked(r.asked, t) // for the answers of a later part
+	}
+	if got.until.After(r.until) {
+		r.until = got.until
+	}
+	revoked, err := revoke(tx, r, got, s.Now)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		if skipped != "" {
+			s.Log("owner_input_skipped", map[string]any{"sid": r.sid, "chain": r.chain,
+				"entrypoint": r.entrypoint, "why": skipped})
+		}
+		for _, row := range revoked {
+			s.Log("owner_input_revoked", map[string]any{"sid": r.sid, "chain": r.chain,
+				"source_id": row[0], "why": row[1]})
+		}
+	}, nil
+}
+
+// decided gives the interactive value of a session. final is false when the
+// typed records of a scan can still set it.
+func decided(q interface {
+	QueryRow(string, ...any) *sql.Row
+}, sid string) (value sql.NullInt64, final bool, err error) {
+	var fromD bool
+	err = q.QueryRow("SELECT interactive, EXISTS (SELECT 1 FROM meta WHERE k = ?) FROM sessions WHERE sid = ?",
+		dMarkerKey+sid, sid).Scan(&value, &fromD)
+	// Never from 1 to 0; a 0 from (a) is final.
+	return value, value.Valid && (value.Int64 == 1 || !fromD), err
+}
+
 // decide applies the scan's rules (a), (b) and (d) of 4.3 and reports whether
 // the session is interactive. skipped is the why to log.
-func decide(tx *sql.Tx, sid, why string, records []transcriptRecord) (interactive bool, skipped string, err error) {
-	var value sql.NullInt64
-	var fromD bool
-	err = tx.QueryRow("SELECT interactive, EXISTS (SELECT 1 FROM meta WHERE k = ?) FROM sessions WHERE sid = ?",
-		dMarkerKey+sid, sid).Scan(&value, &fromD)
+func decide(tx *sql.Tx, sid, why string, seen typedFacts) (interactive bool, skipped string, err error) {
+	value, final, err := decided(tx, sid)
 	if err != nil {
 		return false, "", err
 	}
-	if value.Valid && (value.Int64 == 1 || !fromD) {
-		return value.Int64 == 1, "", nil // never from 1 to 0; a 0 from (a) is final
-	}
-	var first *transcriptRecord // the first typed record
-	human := false
-	for _, r := range records {
-		s, ok := r.userText()
-		if !ok {
-			continue
-		}
-		if words, _ := typed(s); words != "" {
-			if first == nil {
-				first = &r
-			}
-			human = human || r.human()
-		}
+	if final {
+		return value.Int64 == 1, "", nil
 	}
 	var next any
 	switch {
 	case why != "":
 		next, skipped = 0, why
-	case human:
+	case seen.human:
 		next = 1
-	case !value.Valid && first != nil && first.Origin == nil:
+	case !value.Valid && seen.noOrigin:
 		next, skipped = 0, "no_origin"
 		if _, err := tx.Exec("INSERT OR IGNORE INTO meta (k, v) VALUES (?, '1')", dMarkerKey+sid); err != nil {
 			return false, "", err
@@ -488,9 +566,9 @@ func writeTyped(tx *sql.Tx, chain, sid string, r transcriptRecord, message strin
 }
 
 // revoke deletes the unconfirmed rows that the transcript does not back (4.3).
-// It returns their source ids with the why.
-func revoke(tx *sql.Tx, chain, sid string, records []transcriptRecord, until time.Time, last bool,
-	now time.Time) (out [][2]string, err error) {
+// It returns their source ids with the why. A row with no record is judged after
+// the last part only.
+func revoke(tx *sql.Tx, r *reading, got found, now time.Time) (out [][2]string, err error) {
 	remove := func(why, where string, args ...any) error {
 		rows, err := tx.Query("DELETE FROM owner_inputs WHERE confirmed = 0 AND "+where+" RETURNING source_id", args...)
 		if err != nil {
@@ -506,28 +584,28 @@ func revoke(tx *sql.Tx, chain, sid string, records []transcriptRecord, until tim
 		}
 		return rows.Err()
 	}
-	for _, r := range records {
-		s, ok := r.userText()
-		ts, err := time.Parse(time.RFC3339Nano, r.Timestamp)
-		if !ok || r.human() || err != nil {
+	for _, t := range got.records {
+		s, ok := t.userText()
+		ts, err := time.Parse(time.RFC3339Nano, t.Timestamp)
+		if !ok || t.human() || err != nil {
 			continue
 		}
 		if words, _ := typed(s); words != "" {
 			from, to := window(ts.UTC())
-			if err := remove("no_origin", sameMessage, chain, textSHA(words), from, to); err != nil {
+			if err := remove("no_origin", sameMessage, r.chain, textSHA(words), from, to); err != nil {
 				return nil, err
 			}
 		}
 	}
-	if !last {
+	if got.more {
 		return out, nil
 	}
 	passed := ""
-	if !until.IsZero() {
-		passed = until.Add(-passedBy).Format(logx.TimeFormat)
+	if !r.until.IsZero() {
+		passed = r.until.Add(-passedBy).Format(logx.TimeFormat)
 	}
 	err = remove("no_record", "chain = ? AND sid = ? AND (ts <= ? OR ts <= ?)",
-		chain, sid, passed, now.Add(-maxAge).Format(logx.TimeFormat))
+		r.chain, r.sid, passed, now.Add(-maxAge).Format(logx.TimeFormat))
 	return out, err
 }
 
