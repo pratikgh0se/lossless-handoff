@@ -260,7 +260,9 @@ func (a *app) runJob(db *sql.DB, j *job, work func(*sql.DB, *job) error, l lease
 	<-stopped
 
 	status := "done"
-	if err != nil && !errors.Is(err, errLeaseLost) {
+	if errors.Is(err, errCallFailed) {
+		status, err = "failed", nil
+	} else if err != nil && !errors.Is(err, errLeaseLost) {
 		a.logEvent("error", map[string]any{"message": "job " + j.id + ": " + err.Error()})
 		status, err = "failed", nil
 	}

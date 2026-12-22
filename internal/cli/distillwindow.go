@@ -30,8 +30,7 @@ type piece struct {
 }
 
 // distill is the work of one distill job: it runs the owner scan over the window
-// and builds what the calls send. The calls are not built yet, so the job ends
-// done with distill_off moved only when the window has no segment record.
+// and builds what the calls send, then makes the calls (distillcall.go).
 func (a *app) distill(db *sql.DB, j *job) error {
 	if j.windowTo <= j.windowFrom {
 		return nil // an empty job (R4)
@@ -65,8 +64,10 @@ func (a *app) distill(db *sql.DB, j *job) error {
 	}
 	all := makePieces(recs, end)
 	j.pieces, j.more = all[:min(len(all), pieceMax)], len(all) > pieceMax
-	j.context, err = a.contextBlock(db, project)
-	return err
+	if j.context, err = a.contextBlock(db, project); err != nil {
+		return err
+	}
+	return a.distillPieces(db, j, project)
 }
 
 // moveOff sets distill_off of the session of j, inside the fence.
