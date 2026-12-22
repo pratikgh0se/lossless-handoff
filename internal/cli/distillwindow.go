@@ -51,9 +51,10 @@ func (a *app) distill(db *sql.DB, j *job) error {
 	if err := owner.Scan(a.home, chain, a.now, a.logEvent); err != nil {
 		return err
 	}
-	// Only a transcript under the Claude projects folder is read (as the scan does).
+	// Only a transcript under the Claude projects folder is read (as the scan does,
+	// which logs transcript_outside). distill_off stays: nothing was read.
 	if !paths.InClaudeProjects(transcript) {
-		return a.moveOff(db, j, j.windowTo)
+		return nil
 	}
 	words, err := ownerWords(db, chain)
 	if err != nil {
