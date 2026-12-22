@@ -1,0 +1,4 @@
+test_S5_3J_lines_have_the_form_of_r12_newest_first_across_both_files: CODE - R12 and S5-3J say the context lines are `- {id} [{kind}] {text}`, newest `created_at` first, across the primary project file and the common file.
+test_S5_3J_proposed_archived_rejected_and_other_project_entries_are_absent: CODE - S5-3J says "proposed, archived and rejected entries and entries of another project are not in it", and R12 lists only active entries.
+test_S5_3J_text_is_cut_to_100_bytes_at_a_character_boundary: CODE - R12 says "with the text cut to 100 bytes at a character boundary".
+test_S5_3J_whole_lines_are_added_while_the_sum_stays_at_or_under_6000_bytes: CODE - R12 says "Whole lines are added while the sum of their bytes (each with its `\n`) stays at or under 6,000".
