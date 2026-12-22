@@ -1,7 +1,7 @@
 package cli
 
-// Distill triggers and the drain spawn (LLD 7.2, 7.6 queue limit, 7.7 queue rule
-// and drain; contract S5-2A to S5-2H).
+// Scan and distill triggers and the drain spawn (LLD 1.2, 7.2, 7.6 queue limit,
+// 7.7 queue rule and drain; contract S5-2A to S5-2H and W2-2A to W2-2K).
 
 import (
 	"database/sql"
@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	queueLimit     = 200 // queued jobs (7.6)
+	scanBytes      = 65536 // unread bytes at which a prompt queues a scan (1.2)
 	closeBytes     = 1000
 	keyMomentBytes = 4000
 	keyMomentGap   = 15 * time.Minute
@@ -57,53 +57,93 @@ func (a *app) live() (bool, error) {
 	return mode == "live", err
 }
 
-// hookDistill queues the distill job that a main-chat event makes due, then
-// starts a drain. It never fails the hook: a missed job is queued by pa nightly.
-func (a *app) hookDistill(event string, in hookInput) {
+// hookJobs queues the scan job and the distill job that a main-chat event makes
+// due, then starts a drain. It never fails the hook.
+func (a *app) hookJobs(event string, in hookInput) {
 	moment, block := classify(event, in, "")
 	keyMoment := moment != nil || block != nil
-	if event != "pre-compact" && event != "session-end" && !keyMoment {
+	if event != "prompt" && event != "pre-compact" && event != "session-end" && !keyMoment {
 		return
 	}
-	if err := a.queueFromHook(event, in.SessionID, keyMoment); err != nil {
-		a.logEvent("error", map[string]any{"message": "distill queue: " + err.Error()})
+	if err := a.queueFromHook(event, in, keyMoment); err != nil {
+		a.logEvent("error", map[string]any{"message": "job queue: " + err.Error()})
 	}
 }
 
-func (a *app) queueFromHook(event, sid string, keyMoment bool) error {
-	if on, err := a.live(); err != nil || !on {
-		return err
+// scanTrigger names the scan trigger of a hook event and says if a scan job is
+// due: always before a compaction and at the end, at a prompt only when the main
+// transcript grew by scanBytes past its cursor. It does not read the mode (1.2).
+func scanTrigger(db *sql.DB, event, transcript string) (string, bool, error) {
+	switch event {
+	case "pre-compact":
+		return "pre_compact", true, nil
+	case "session-end":
+		return "session_end", true, nil
+	case "prompt":
+		var off int64
+		err := db.QueryRow("SELECT off FROM scan_cursors WHERE path = ?", transcript).Scan(&off)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", false, err
+		}
+		return "prompt", transcriptSize(transcript)-off >= scanBytes, nil
+	}
+	return "", false, nil
+}
+
+// queueFromHook queues the scan job first and the distill job second (7.6).
+func (a *app) queueFromHook(event string, in hookInput, keyMoment bool) error {
+	distill := false
+	var modeErr error // it stops the distill job only
+	if event != "prompt" {
+		distill, modeErr = a.live()
 	}
 	db, err := store.OpenWriteWait(store.Path(a.home, "common"), a.lockWait)
 	if err != nil {
-		return err
+		return errors.Join(modeErr, err)
 	}
 	defer db.Close()
+	// Read before the write lock: most prompts make no job due.
+	scanName, scan, err := scanTrigger(db, event, in.Transcript)
+	if err != nil || !scan && !distill {
+		return errors.Join(modeErr, err)
+	}
 	tx, err := db.Begin()
 	if err != nil {
-		return err
+		return errors.Join(modeErr, err)
 	}
 	defer tx.Rollback()
+	sid := in.SessionID
 	s, err := readDistillSession(tx, sid)
-	if err != nil || s.interactive.Int64 != 1 {
-		return err
+	if err != nil {
+		return errors.Join(modeErr, err)
 	}
-	name, due := distillTrigger(event, s, a.now)
-	if !due {
-		return nil
+	var queued bool
+	var drops []map[string]any
+	if scan {
+		if queued, drops, err = queueJob(tx, "scan", s.project, sid, scanName, a.now); err != nil {
+			return errors.Join(modeErr, err)
+		}
 	}
-	queued, drops, err := queueDistill(tx, s.project, sid, name, a.now)
-	if err == nil && queued && name == "key_moment" {
-		_, err = tx.Exec("UPDATE sessions SET last_key_moment_distill = ? WHERE sid = ?", a.now.Format(logx.TimeFormat), sid)
+	if distill && s.interactive.Int64 == 1 {
+		if name, due := distillTrigger(event, s, a.now); due {
+			added, more, err := queueDistill(tx, s.project, sid, name, a.now)
+			if err == nil && added && name == "key_moment" {
+				_, err = tx.Exec("UPDATE sessions SET last_key_moment_distill = ? WHERE sid = ?", a.now.Format(logx.TimeFormat), sid)
+			}
+			if err != nil {
+				return errors.Join(modeErr, err)
+			}
+			queued, drops = queued || added, append(drops, more...)
+		}
 	}
-	if err = errors.Join(err, tx.Commit()); err != nil {
-		return err
+	if err := tx.Commit(); err != nil {
+		return errors.Join(modeErr, err)
 	}
 	a.logDrops(sid, drops)
 	if queued {
 		a.spawnDrain(db)
 	}
-	return nil
+	return modeErr
 }
 
 // distillTrigger names the trigger of a hook event and says if a job is due by
@@ -124,12 +164,17 @@ func distillTrigger(event string, s distillSession, now time.Time) (string, bool
 	return name, s.open() >= need
 }
 
-// queueDistill adds a trigger to the queued distill job of (project, sid), or
-// inserts a job (7.7), within the queue limit (7.6). It returns each dropped job.
+// queueDistill is queueJob for a distill job.
 func queueDistill(tx *sql.Tx, project sql.NullInt64, sid, name string, now time.Time) (bool, []map[string]any, error) {
+	return queueJob(tx, "distill", project, sid, name, now)
+}
+
+// queueJob adds a trigger to the queued job of (typ, project, sid), or inserts a
+// job (7.7), within the queue limit (7.6). It returns each dropped job.
+func queueJob(tx *sql.Tx, typ string, project sql.NullInt64, sid, name string, now time.Time) (bool, []map[string]any, error) {
 	var id, trigger string
-	err := tx.QueryRow(`SELECT id, trigger FROM jobs WHERE type = 'distill' AND status = 'queued'
-		AND project_id IS ? AND sid = ? ORDER BY unixepoch(created_at, 'subsec'), id LIMIT 1`, project, sid).Scan(&id, &trigger)
+	err := tx.QueryRow(`SELECT id, trigger FROM jobs WHERE type = ? AND status = 'queued'
+		AND project_id IS ? AND sid = ? ORDER BY unixepoch(created_at, 'subsec'), id LIMIT 1`, typ, project, sid).Scan(&id, &trigger)
 	if err == nil {
 		merged, err := mergeTriggers(trigger, `["`+name+`"]`)
 		if err != nil {
@@ -142,28 +187,16 @@ func queueDistill(tx *sql.Tx, project sql.NullInt64, sid, name string, now time.
 		return false, nil, err
 	}
 	var drops []map[string]any
-	var queued int
-	if err := tx.QueryRow("SELECT COUNT(*) FROM jobs WHERE status = 'queued'").Scan(&queued); err != nil {
-		return false, nil, err
+	drop, room, err := store.MakeRoom(tx, now)
+	if drop != nil {
+		drops = append(drops, drop)
 	}
-	if queued >= queueLimit {
-		// The oldest job that only key moments queued; none: the new trigger is dropped.
-		err := tx.QueryRow(`SELECT id FROM jobs WHERE type = 'distill' AND status = 'queued'
-			AND NOT EXISTS (SELECT 1 FROM json_each(trigger) WHERE value <> 'key_moment')
-			ORDER BY unixepoch(created_at, 'subsec'), id LIMIT 1`).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, []map[string]any{{}}, nil
-		} else if err != nil {
-			return false, nil, err
-		}
-		if _, err := tx.Exec("UPDATE jobs SET status = 'dropped', ended_at = ? WHERE id = ?", now.Format(logx.TimeFormat), id); err != nil {
-			return false, nil, err
-		}
-		drops = append(drops, map[string]any{"job_id": id})
+	if err != nil || !room {
+		return false, drops, err
 	}
 	_, err = tx.Exec(`INSERT INTO jobs (id, type, project_id, sid, trigger, status, created_at)
-		VALUES (?, 'distill', ?, ?, ?, 'queued', ?)`,
-		store.NewULID(now), project, sid, `["`+name+`"]`, now.Format(logx.TimeFormat))
+		VALUES (?, ?, ?, ?, ?, 'queued', ?)`,
+		store.NewULID(now), typ, project, sid, `["`+name+`"]`, now.Format(logx.TimeFormat))
 	return err == nil, drops, err
 }
 

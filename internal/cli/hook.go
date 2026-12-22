@@ -118,7 +118,7 @@ func (a *app) handle(event string, in hookInput) (string, error) {
 		result, err = a.prompt(in, result)
 	}
 	if err == nil && result != "spooled" {
-		a.hookDistill(event, in)
+		a.hookJobs(event, in)
 	}
 	return result, err
 }

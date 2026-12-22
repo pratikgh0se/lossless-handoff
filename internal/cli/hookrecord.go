@@ -143,6 +143,7 @@ func (r *hookRun) unchanged() bool {
 func (a *app) writeRun(r *hookRun) (spooled bool, err error) {
 	skipped := false
 	var project sql.NullInt64
+	var drop map[string]any
 	more := func(tx *sql.Tx) (err error) {
 		// A session that is already 0 was logged when it was decided.
 		if r.why != "" && (r.event == "prompt" || r.interactive != nil) {
@@ -152,7 +153,7 @@ func (a *app) writeRun(r *hookRun) (spooled bool, err error) {
 		if err == nil && r.block != nil {
 			if project, _, err = blockState(tx, r.block); err == nil && project.Valid {
 				r.block.Payload["project_id"] = project.Int64
-				err = store.PutGuardBlock(tx, r.block.Payload)
+				drop, err = store.PutGuardBlock(tx, r.block.Payload)
 			}
 		}
 		return err
@@ -169,6 +170,9 @@ func (a *app) writeRun(r *hookRun) (spooled bool, err error) {
 	}
 	if err == nil {
 		r.project = project
+		if drop != nil {
+			a.logEvent("job_drop", drop)
+		}
 		a.logWritten(r, skipped)
 		return false, nil
 	}
