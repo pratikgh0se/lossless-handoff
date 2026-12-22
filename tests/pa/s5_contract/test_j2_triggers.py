@@ -180,39 +180,39 @@ class Step2(S5Case):
     def test_S5_2E_nightly_queues_job_with_nightly_trigger_for_a_due_session(self):
         self.ready()
         self.set_session(last_hook_at=OLD, distill_off=self.size() - 1000)
-        self.pa("nightly", "--no-backup")
+        self.assertEqual(self.pa("nightly", "--no-backup")[0], 0)
         self.assertEqual(self.triggers(), [["nightly"]])
         self.assertEqual(self.jobs()[0]["created_at"], NOW_MS)
 
     def test_S5_2E_nightly_queues_for_distill_fails_below_2(self):
         self.ready()
         self.set_session(last_hook_at=OLD, distill_fails=1)
-        self.pa("nightly", "--no-backup")
+        self.assertEqual(self.pa("nightly", "--no-backup")[0], 0)
         self.assertEqual(self.triggers(), [["nightly"]])
 
     def test_S5_2E_nightly_merges_into_a_queued_job(self):
         self.ready()
         self.set_session(last_hook_at=OLD)
         self.seed_job(1)
-        self.pa("nightly", "--no-backup")
+        self.assertEqual(self.pa("nightly", "--no-backup")[0], 0)
         self.assertEqual(self.triggers(), [["pre_compact", "nightly"]])
 
     def test_S5_2E_nightly_skips_a_session_with_a_hook_in_the_last_23_hours(self):
         self.ready()
         self.set_session(last_hook_at=RECENT)
-        self.pa("nightly", "--no-backup")
+        self.assertEqual(self.pa("nightly", "--no-backup")[0], 0)
         self.assertEqual(self.jobs(), [])
 
     def test_S5_2E_nightly_skips_a_session_with_999_open_bytes(self):
         self.ready()
         self.set_session(last_hook_at=OLD, distill_off=self.size() - 999)
-        self.pa("nightly", "--no-backup")
+        self.assertEqual(self.pa("nightly", "--no-backup")[0], 0)
         self.assertEqual(self.jobs(), [])
 
     def test_S5_2E_nightly_skips_a_session_with_distill_fails_2(self):
         self.ready()
         self.set_session(last_hook_at=OLD, distill_fails=2)
-        self.pa("nightly", "--no-backup")
+        self.assertEqual(self.pa("nightly", "--no-backup")[0], 0)
         self.assertEqual(self.jobs(), [])
 
     def test_S5_2E_nightly_skips_a_session_that_is_not_interactive(self):
@@ -220,14 +220,14 @@ class Step2(S5Case):
         self.session("s-sdk", entrypoint="sdk-cli")
         self.notes("s-sdk", 20)
         self.set_session("s-sdk", last_hook_at=OLD)
-        self.pa("nightly", "--no-backup")
+        self.assertEqual(self.pa("nightly", "--no-backup")[0], 0)
         self.assertEqual(self.jobs(), [])
 
     def test_S5_2E_nightly_in_capture_mode_queues_nothing(self):
         self.session()
         self.notes(count=20)
         self.set_session(last_hook_at=OLD)
-        self.pa("nightly", "--no-backup")
+        self.assertEqual(self.pa("nightly", "--no-backup")[0], 0)
         self.assertEqual(self.jobs(), [])
 
     # ---- S5-2F ----------------------------------------------------------------
@@ -356,7 +356,7 @@ class Step2(S5Case):
         self.seed_running(1, "other-1")
         self.seed_running(2, "other-2")
         self.set_session(last_hook_at=OLD)
-        self.pa("nightly", "--no-backup", **SPAWN)
+        self.assertEqual(self.pa("nightly", "--no-backup", **SPAWN)[0], 0)
         time.sleep(5)
         self.assertEqual(self.events("job_drain"), [])
         self.assertEqual([(j["status"], j["attempts"]) for j in self.jobs(SID)], [("queued", 0)])
