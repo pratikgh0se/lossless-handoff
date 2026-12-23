@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
@@ -34,7 +35,9 @@ func freeSlots(db store.Querier) (int, error) {
 func (a *app) deferredQuestions() error {
 	var errs []error
 	for _, path := range a.files {
-		errs = append(errs, a.deferredIn(path))
+		if err := a.deferredIn(path); err != nil {
+			errs = append(errs, fmt.Errorf("questions of %s: %w", filepath.Base(path), err))
+		}
 	}
 	return errors.Join(errs...)
 }

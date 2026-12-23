@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,8 +132,8 @@ func TestF39OneBadProject(t *testing.T) {
 	}
 	a := &app{home: home, now: now, files: []string{store.Path(home, "bad-1"), store.Path(home, "common")},
 		logEvent: func(string, map[string]any) {}}
-	if err := a.deferredQuestions(); err == nil {
-		t.Error("the bad project gave no error")
+	if err := a.deferredQuestions(); err == nil || !strings.Contains(err.Error(), "bad-1") {
+		t.Errorf("error %v does not name the file of the bad project", err)
 	}
 	var rows int
 	if err := common.QueryRow("SELECT COUNT(*) FROM questions WHERE entry_id = 'ALL-D1' AND status = 'pending'").
