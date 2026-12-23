@@ -144,3 +144,43 @@ func TestF39OneBadProject(t *testing.T) {
 		t.Errorf("%d questions in the good file, want 1", rows)
 	}
 }
+
+// TestF39OverLimit: with more than 10 pending questions there is no free place
+// (a negative LIMIT would mean no limit in SQLite).
+func TestF39OverLimit(t *testing.T) {
+	a, db := f39Common(t)
+	for n := 1; n <= maxPending+3; n++ {
+		f39Hold(t, db, n, "important", "2026-11-01")
+		if n <= maxPending+1 {
+			if _, err := db.Exec(`INSERT INTO questions (id, tag, entry_id, reasons, strict, text, options, status, asked_at)
+				VALUES (?1, ?1, ?2, '["all"]', 1, 'seeded', '["a","b"]', 'pending', '2026-12-02')`,
+				"q"+strconv.Itoa(n), "ALL-D"+strconv.Itoa(n)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got, want := f39Asked(t, a, db), "D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11"; got != want {
+		t.Errorf("asked %s, want %s", got, want)
+	}
+}
+
+// TestF39UnverifiedQuote: with no verified source the question has the newest
+// source quote.
+func TestF39UnverifiedQuote(t *testing.T) {
+	a, db := f39Common(t)
+	f39Hold(t, db, 1, "important", "2026-11-01")
+	for _, quote := range []string{"an older quote", "the newest quote"} {
+		if _, err := db.Exec(`INSERT INTO sources (entry_id, quote, source_id, source_kind, verified, created_at)
+			VALUES ('ALL-D1', ?, 's', 'claude', 0, '2026-11-01')`, quote); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f39Asked(t, a, db)
+	var text string
+	if err := db.QueryRow("SELECT text FROM questions WHERE entry_id = 'ALL-D1'").Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, `"the newest quote"`) {
+		t.Errorf("question %q does not have the newest quote", text)
+	}
+}
