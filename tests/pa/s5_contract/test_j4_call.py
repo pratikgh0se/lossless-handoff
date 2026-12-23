@@ -343,11 +343,24 @@ class Step4(S5Case):
     def test_S5_4E_is_error_true_fails_the_job_and_counts_the_first_failure(self):
         self.failed_once({"is_error": True})
 
-    def test_S5_4E_stdout_not_json_fails_the_job_and_counts_the_first_failure(self):
-        self.failed_once({"raw": "not json"})
+    # f41-model-retry: a call with no envelope is "no answer" and no longer a counted failure (contract
+    # F41-A rows 1 and 3 hold the new values). These two tests keep what holds before and after f41.
+    def no_envelope(self, raw):
+        self.ready()
+        self.notes()
+        self.plan(raw=raw)
+        self.seed_job(1)
+        self.drain()
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual((self.job(1)["calls"], self.col("distill_off") or 0), (1, 0))
+        self.assertEqual(self.events("distill_skip"), [])
+        self.assertFalse(os.path.lexists(self.job_folder(1)))
 
-    def test_S5_4E_empty_stdout_fails_the_job_and_counts_the_first_failure(self):
-        self.failed_once({"raw": ""})
+    def test_S5_4E_stdout_not_json_counts_the_call_and_keeps_the_offset(self):
+        self.no_envelope("not json")
+
+    def test_S5_4E_empty_stdout_counts_the_call_and_keeps_the_offset(self):
+        self.no_envelope("")
 
     def test_S5_4E_second_failure_at_the_same_offset_skips_the_window(self):
         self.failed_once({"exit": 3})
@@ -400,11 +413,12 @@ class Step4(S5Case):
         call = self.timed_out()
         self.wait_for(lambda: not alive(call["pid"]) and not alive(call["child"]), 20)
 
-    def test_S5_4F_timeout_fails_the_job_as_a_failed_call(self):
+    # f41-model-retry: a timeout with no envelope is "no answer" (contract F41-A row 11 holds the new
+    # values). This test keeps what holds before and after f41.
+    def test_S5_4F_timeout_counts_the_call_and_keeps_the_offset(self):
         self.timed_out()
-        self.assertEqual((self.job(1)["status"], self.job(1)["calls"]), ("failed", 1))
-        self.assertIsNotNone(self.job(1)["ended_at"])
-        self.assertEqual((self.col("distill_off") or 0, self.col("distill_fails")), (0, 1))
+        self.assertEqual((self.job(1)["calls"], self.col("distill_off") or 0), (1, 0))
+        self.assertEqual(self.events("distill_skip"), [])
 
     # ---- S5-4G ----------------------------------------------------------------
     def guard(self, event, name, **fields):
