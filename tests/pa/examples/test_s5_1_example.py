@@ -253,7 +253,7 @@ class S5Step1Example(S5Case):
         self.seed_job(3)
         self.seed_job(4, sid="other-4", status="running", attempts=1, pid=1, started_at=dead, lease_until=dead)
         self.seed_job(5, sid="other-5", status="running", attempts=3, pid=1, started_at=dead, lease_until=dead)
-        self.seed_job(6, type="guard_line", sid=None, trigger='["guard_block"]')
+        self.seed_job(6, type="index_words", sid=None, trigger='["nightly"]')
         self.seed_job(7, type="chain_repair", sid="other-7", status="running", attempts=1, trigger='["nightly"]')
         self.drain()
         got = {n: (self.job(n)["status"], self.job(n)["attempts"]) for n in range(1, 8)}

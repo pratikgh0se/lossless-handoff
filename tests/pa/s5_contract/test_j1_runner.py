@@ -156,22 +156,30 @@ class Step1(S5Case):
         self.assertEqual(self.state(1), ("done", 2))
 
     # ---- S5-1F ----------------------------------------------------------------
-    def test_S5_1F_queued_guard_line_row_is_unchanged(self):
+    def test_S5_1F_queued_index_words_row_is_unchanged(self):
         self.empty("s-x")
-        self.seed_job(1, sid=None, type="guard_line", trigger='["guard_block"]')
-        before = self.rows("SELECT * FROM jobs WHERE type = 'guard_line'")
+        self.seed_job(1, sid=None, type="index_words", trigger='["nightly"]')
+        before = self.rows("SELECT * FROM jobs WHERE type = 'index_words'")
         self.seed_job(4, sid="s-x")
         self.drain()
-        self.assertEqual(self.rows("SELECT * FROM jobs WHERE type = 'guard_line'"), before)
+        self.assertEqual(self.rows("SELECT * FROM jobs WHERE type = 'index_words'"), before)
 
-    def test_S5_1F_running_scan_row_with_expired_lease_is_unchanged(self):
+    def test_S5_1F_queued_export_row_is_unchanged(self):
         self.empty("s-x")
-        self.seed_job(3, sid="other-3", type="scan", status="running", attempts=1, pid=1,
-                      started_at=DEAD, lease_until=DEAD)
-        before = self.rows("SELECT * FROM jobs WHERE type = 'scan'")
+        self.seed_job(3, sid=None, type="export", trigger='["nightly"]')
+        before = self.rows("SELECT * FROM jobs WHERE type = 'export'")
         self.seed_job(4, sid="s-x")
         self.drain()
-        self.assertEqual(self.rows("SELECT * FROM jobs WHERE type = 'scan'"), before)
+        self.assertEqual(self.rows("SELECT * FROM jobs WHERE type = 'export'"), before)
+
+    def test_S5_1F_expired_index_words_row_goes_back_and_is_not_claimed(self):
+        self.empty("s-x")
+        self.seed_job(3, sid=None, type="index_words", status="running", attempts=1, pid=1,
+                      trigger='["nightly"]', started_at=DEAD, lease_until=DEAD)
+        self.seed_job(4, sid="s-x")
+        self.drain()
+        self.assertEqual(self.state(3), ("queued", 1))
+        self.assertEqual(self.job_lines(3), [])
 
     # ---- S5-1K ----------------------------------------------------------------
     def test_S5_1K_running_chain_repair_does_not_block_a_distill_claim(self):

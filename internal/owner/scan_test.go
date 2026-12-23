@@ -81,10 +81,11 @@ const human = `,"origin":{"kind":"human"}`
 
 func lookup(t *testing.T, home, quote string, events *[]string) (Match, bool) {
 	t.Helper()
-	m, ok, err := Lookup(home, "s", quote, now, func(ev string, f map[string]any) {
+	s := Scanner{Home: home, Now: now, Log: func(ev string, f map[string]any) {
 		why, _ := f["why"].(string)
 		*events = append(*events, ev+" "+why)
-	})
+	}}
+	m, ok, err := s.Lookup("s", quote)
 	if err != nil {
 		t.Fatal(err)
 	}

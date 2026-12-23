@@ -2,7 +2,6 @@ package owner
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -50,10 +49,10 @@ func History(home, chain string, in Input) (said []Said, at time.Time, err error
 	}
 	deadline, row := time.Now().Add(historyLimit), at
 	for _, s := range sessions {
-		if filepath.Base(s.transcript) != s.sid+".jsonl" || !paths.InClaudeProjects(s.transcript) {
+		if !OwnFile(s.transcript, s.sid) || !paths.InClaudeProjects(s.transcript) {
 			continue
 		}
-		got, err := read(s.transcript, 0, deadline)
+		got, err := read(s.transcript, 0, func() bool { return !time.Now().Before(deadline) }, 0)
 		if err != nil {
 			return nil, at, err
 		}

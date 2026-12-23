@@ -234,7 +234,7 @@ func accepted(mem *sql.DB, records []Record) bool {
 			roots[sid] = ""
 		}
 	}
-	if _, err := writeRecords(tx, records, roots, applyOpts{check: check}); err != nil {
+	if _, _, err := writeRecords(tx, records, roots, applyOpts{check: check}); err != nil {
 		return false
 	}
 	return tx.Commit() == nil
@@ -281,7 +281,7 @@ func apply(db *sql.DB, records []Record, o applyOpts) error {
 		return err
 	}
 	defer tx.Rollback()
-	created, err := writeRecords(tx, records, roots, o)
+	created, drops, err := writeRecords(tx, records, roots, o)
 	if err != nil {
 		return err
 	}
@@ -295,6 +295,9 @@ func apply(db *sql.DB, records []Record, o applyOpts) error {
 	}
 	for _, sid := range created {
 		o.logEvent("chain_provisional", map[string]any{"sid": sid, "chain": sid})
+	}
+	for _, drop := range drops {
+		o.logEvent("job_drop", drop)
 	}
 	return nil
 }
@@ -359,12 +362,11 @@ func passes(db *sql.DB, check func(*sql.Tx, Record) error, r Record) (bool, erro
 
 // writeRecords checks and replays the records in tx. It gives the sessions
 // that got a provisional chain.
-func writeRecords(tx *sql.Tx, records []Record, roots map[string]string, o applyOpts) ([]string, error) {
-	var created []string
+func writeRecords(tx *sql.Tx, records []Record, roots map[string]string, o applyOpts) (created []string, drops []map[string]any, err error) {
 	for _, r := range records {
 		if o.check != nil {
 			if err := o.check(tx, r); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		if sid, _ := r.Payload["sid"].(string); r.Type == "session" {
@@ -372,18 +374,26 @@ func writeRecords(tx *sql.Tx, records []Record, roots map[string]string, o apply
 			if root, missing := roots[sid]; missing && r.Payload["chain"] == sid {
 				added, err := provisionalChain(tx, sid, root, fmt.Sprint(r.Payload["started_at"]))
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				if added {
 					created = append(created, sid)
 				}
 			}
 		}
-		if err := replay(tx, r); err != nil {
-			return nil, err
+		if r.Type == "guard_block" {
+			drop, err := PutGuardBlock(tx, r.Payload)
+			if err != nil {
+				return nil, nil, err
+			}
+			if drop != nil {
+				drops = append(drops, drop)
+			}
+		} else if err := replay(tx, r); err != nil {
+			return nil, nil, err
 		}
 	}
-	return created, nil
+	return created, drops, nil
 }
 
 // provisionalChain makes the chain of an unknown session and gives it the
@@ -474,32 +484,76 @@ func replay(tx *sql.Tx, r Record) error {
 		}
 		return nil
 	}
-	if r.Type == "guard_block" {
-		return PutGuardBlock(tx, r.Payload)
-	}
 	return insert(tx, to, r.Payload)
 }
 
+const queueLimit = 200 // queued jobs (7.6)
+
+// MakeRoom applies the queue limit before a new job (7.6). In a full queue it
+// drops the oldest job that only key moments queued; with no such job there is no
+// room. A replayed record can be older than the job it drops: ended_at is never
+// before created_at. drop holds the fields of the job_drop line, nil when nothing is dropped.
+func MakeRoom(tx *sql.Tx, now time.Time) (drop map[string]any, room bool, err error) {
+	var queued int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM jobs WHERE status = 'queued'").Scan(&queued); err != nil {
+		return nil, false, err
+	}
+	if queued < queueLimit {
+		return nil, true, nil
+	}
+	var id string
+	err = tx.QueryRow(`SELECT id FROM jobs WHERE type = 'distill' AND status = 'queued'
+		AND NOT EXISTS (SELECT 1 FROM json_each(trigger) WHERE value <> 'key_moment')
+		ORDER BY unixepoch(created_at, 'subsec'), id LIMIT 1`).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return map[string]any{}, false, nil // the new job is dropped
+	} else if err != nil {
+		return nil, false, err
+	}
+	if _, err := tx.Exec("UPDATE jobs SET status = 'dropped', ended_at = MAX(?, created_at) WHERE id = ?", now.Format(logx.TimeFormat), id); err != nil {
+		return nil, false, err
+	}
+	return map[string]any{"job_id": id}, true, nil
+}
+
 // PutGuardBlock writes a guard block row. A new one queues the guard_line job of
-// its project unless one waits (7.7, 8.1).
-func PutGuardBlock(tx *sql.Tx, payload map[string]any) error {
+// its project unless one waits (7.7, 8.1), within the queue limit (7.6). drop is
+// as of MakeRoom; the caller logs it after its commit.
+func PutGuardBlock(tx *sql.Tx, payload map[string]any) (drop map[string]any, err error) {
 	var known bool
 	if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM guard_blocks WHERE tool_use_id = ?)",
 		payload["tool_use_id"]).Scan(&known); err != nil || known {
-		return err
+		return nil, err
 	}
 	if err := insert(tx, spooled["guard_block"], payload); err != nil {
-		return err
+		return nil, err
 	}
 	at, err := time.Parse(logx.TimeFormat, fmt.Sprint(payload["ts"]))
 	if err != nil {
-		return err
+		return nil, err
+	}
+	return QueueGuardLine(tx, payload["project_id"], payload["sid"], at)
+}
+
+// QueueGuardLine queues the guard_line job of a project unless one waits, within
+// the queue limit. drop is as of PutGuardBlock; sid is of the block.
+func QueueGuardLine(tx *sql.Tx, project, sid any, at time.Time) (drop map[string]any, err error) {
+	var waits bool
+	if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM jobs WHERE type = 'guard_line' AND project_id = ? AND status = 'queued')",
+		project).Scan(&waits); err != nil || waits {
+		return nil, err
+	}
+	drop, room, err := MakeRoom(tx, at)
+	if drop != nil {
+		drop["sid"] = sid
+	}
+	if err != nil || !room {
+		return drop, err
 	}
 	_, err = tx.Exec(`INSERT INTO jobs (id, type, project_id, trigger, status, created_at)
-		SELECT ?1, 'guard_line', ?2, '["guard_block"]', 'queued', ?3 WHERE NOT EXISTS
-		(SELECT 1 FROM jobs WHERE type = 'guard_line' AND project_id = ?2 AND status = 'queued')`,
-		NewULID(at), payload["project_id"], payload["ts"])
-	return err
+		VALUES (?, 'guard_line', ?, '["guard_block"]', 'queued', ?)`,
+		NewULID(at), project, at.Format(logx.TimeFormat))
+	return drop, err
 }
 
 // PutReceipt writes a receipt with its delivery rows and moves the cycle of its

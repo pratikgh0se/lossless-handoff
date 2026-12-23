@@ -1,3 +1,4 @@
+import json
 import os
 
 from s3_helper import Case, at, before, boundary, compact, mode, rec, title
@@ -174,4 +175,7 @@ class CompactEnd(Case):
                 e.hook(event, stdin(e, event, sid))
         self.assertEqual(e.count("compact_marks"), 3)
         self.assertEqual(e.count(
-            "jobs", "type IN ('distill','scan','index_words','index_meaning','export')"), 0)
+            "jobs", "type IN ('distill','index_words','index_meaning','export')"), 0)
+        scans = e.q("SELECT sid, status, trigger FROM jobs WHERE type = 'scan' ORDER BY sid")
+        self.assertEqual([(r["sid"], r["status"], json.loads(r["trigger"])) for r in scans],
+                         [(sid, "queued", ["pre_compact", "session_end"]) for sid in ("k", "n")])

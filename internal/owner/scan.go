@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -25,6 +27,7 @@ import (
 
 const (
 	scanLimit    = 2 * time.Second  // inline scan (4.3)
+	partBytes    = 4 << 20          // of one transaction of a scan job
 	dedupWindow  = 5 * time.Second  // one message
 	passedBy     = 60 * time.Second // the cursor is this far past an unconfirmed row
 	maxAge       = 24 * time.Hour   // of an unconfirmed row
@@ -35,7 +38,10 @@ const (
 	popupAskTool = "AskUserQuestion"
 )
 
-var qa = regexp.MustCompile(`"([^"]*)"="([^"]*)"`) // QA_RE (B.3)
+var (
+	qa           = regexp.MustCompile(`"([^"]*)"="([^"]*)"`) // QA_RE (B.3)
+	subagentName = regexp.MustCompile(`^agent-([A-Za-z0-9_-]{1,64})\.jsonl$`)
+)
 
 // FirstSkip reports the first skipped owner input of a session; tx is a write
 // transaction on the common file.
@@ -50,17 +56,65 @@ func FirstSkip(tx *sql.Tx, sid string) (bool, error) {
 
 type session struct{ sid, transcript, cwd string }
 
-// found is what one read of a transcript gave.
-type found struct {
-	records []transcriptRecord
-	off     int64
-	until   time.Time // the newest timestamp that was read
+// Scanner reads the transcripts of a chain from their cursors.
+type Scanner struct {
+	Home string
+	Now  time.Time
+	Log  func(string, map[string]any)
+	// Calls makes the rows of the tool calls of one read, with no lock held. The
+	// func that it returns writes them in the transaction of the cursor and gives
+	// what logs them after the commit.
+	Calls func(sid, agent string, calls []ToolCall) func(*sql.Tx) (func(), error)
+	// Fill is used by a scan job. It gets the commands that worked after older
+	// blocked calls of a session, by tool use id; the func that it returns is as
+	// that of Calls.
+	Fill func(sid string, commands map[string]string) func(*sql.Tx) (func(), error)
+	// Expired stops an inline scan; nil is the limit of 2 s.
+	Expired func() bool
+	// Whole is set for a scan job: the scan has no time limit, commits in parts
+	// and reads the subagent files too.
+	Whole bool
+	// Fence is set for each scan of a job and checks its row in each write.
+	Fence func(*sql.Tx) error
 }
 
-// read returns the complete lines after off, until the deadline.
-func read(path string, off int64, deadline time.Time) (f found, err error) {
-	f.off = off
-	file, err := os.Open(path)
+// found is what one read of a transcript gave.
+type found struct {
+	records   []transcriptRecord
+	from, off int64     // the bytes that were read
+	until     time.Time // the newest timestamp that was read
+	more      bool      // the part is full and the file goes on
+}
+
+// openAt opens a transcript at off, or at 0 when the file is shorter: it was
+// rewritten. from is the offset that it took. Only a regular file is read; the
+// open does not wait for the writer of a FIFO.
+func openAt(path string, off int64) (file *os.File, from int64, err error) {
+	if file, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0); err != nil {
+		return nil, off, err
+	}
+	info, err := file.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = &fs.PathError{Op: "read", Path: path, Err: errors.New("not a regular file")}
+	}
+	if err == nil && info.Size() >= off {
+		from = off
+	}
+	if err == nil {
+		_, err = file.Seek(from, io.SeekStart)
+	}
+	if err != nil {
+		file.Close()
+		return nil, off, err
+	}
+	return file, from, nil
+}
+
+// read returns the complete lines after off, until expired is true. With a
+// limit it stops before the line that would pass it; a longer line is alone.
+func read(path string, off int64, expired func() bool, limit int64) (f found, err error) {
+	file, from, err := openAt(path, off)
+	f.from, f.off = from, from
 	if errors.Is(err, fs.ErrNotExist) {
 		return f, nil
 	}
@@ -68,18 +122,8 @@ func read(path string, off int64, deadline time.Time) (f found, err error) {
 		return f, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return f, err
-	}
-	if info.Size() < f.off {
-		f.off = 0 // the file was rewritten
-	}
-	if _, err := file.Seek(f.off, io.SeekStart); err != nil {
-		return f, err
-	}
 	lines := bufio.NewReader(file)
-	for time.Now().Before(deadline) {
+	for !expired() {
 		line, err := lines.ReadBytes('\n')
 		if err == io.EOF {
 			break // a line with no end is still being written
@@ -87,19 +131,28 @@ func read(path string, off int64, deadline time.Time) (f found, err error) {
 		if err != nil {
 			return f, err
 		}
-		f.off += int64(len(line))
-		r, ok := parse(line)
-		if !ok {
-			continue
+		if limit > 0 && f.off > f.from && f.off-f.from+int64(len(line)) > limit {
+			f.more = true
+			break
 		}
-		if ts, err := time.Parse(time.RFC3339Nano, r.Timestamp); err == nil && ts.After(f.until) {
-			f.until = ts.UTC()
-		}
-		if r.Type == "user" || r.Type == "assistant" {
-			f.records = append(f.records, r)
-		}
+		f.add(line)
 	}
 	return f, nil
+}
+
+// add takes the next line of a read.
+func (f *found) add(line []byte) {
+	f.off += int64(len(line))
+	r, ok := parse(line)
+	if !ok {
+		return
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, r.Timestamp); err == nil && ts.After(f.until) {
+		f.until = ts.UTC()
+	}
+	if r.Type == "user" || r.Type == "assistant" {
+		f.records = append(f.records, r)
+	}
 }
 
 // addAsked notes the input of each AskUserQuestion tool use of a record.
@@ -114,39 +167,46 @@ func addAsked(asked map[string]json.RawMessage, r transcriptRecord) {
 	}
 }
 
-// askedBefore notes the AskUserQuestion tool uses in the first end bytes of a
-// transcript. It has no deadline: a missed one drops a real answer.
-func askedBefore(asked map[string]json.RawMessage, path string, end int64) error {
-	file, err := os.Open(path)
+// earlier gives add each record in the first end bytes of a transcript whose
+// line want accepts. It has no deadline: a missed one drops a real answer.
+func earlier(path string, end int64, want func([]byte) bool, add func(transcriptRecord)) error {
+	return between(path, 0, end, want, add)
+}
+
+// between is earlier for the complete lines from from to to.
+func between(path string, from, to int64, want func([]byte) bool, add func(transcriptRecord)) error {
+	file, from, err := openAt(path, from)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	lines := bufio.NewReader(io.LimitReader(file, end))
+	lines := bufio.NewReader(io.LimitReader(file, to-from))
 	for {
 		line, err := lines.ReadBytes('\n')
-		if bytes.Contains(line, []byte(popupAskTool)) { // parse only these
-			if r, ok := parse(line); ok {
-				addAsked(asked, r)
-			}
-		}
 		if err == io.EOF {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
+		if want(line) { // parse only these
+			if r, ok := parse(line); ok {
+				add(r)
+			}
+		}
 	}
 }
 
 // Scan reads the main transcripts of a chain from their cursors, writes the
-// owner inputs that the hooks missed, and confirms or revokes the hook rows.
-func Scan(home, chain string, now time.Time, logEvent func(string, map[string]any)) error {
-	rules, err := LoadRules(home)
+// owner inputs that the hooks missed, confirms or revokes the hook rows and
+// gives the tool calls to s.Calls. A scan job also gives the tool calls of the
+// subagent files; these give no owner input.
+func (s Scanner) Scan(chain string) error {
+	rules, err := LoadRules(s.Home)
 	if err != nil {
 		return err
 	}
-	db, err := store.OpenWrite(store.Path(home, "common"))
+	db, err := store.OpenWrite(store.Path(s.Home, "common"))
 	if err != nil {
 		return err
 	}
@@ -155,9 +215,15 @@ func Scan(home, chain string, now time.Time, logEvent func(string, map[string]an
 	if err != nil {
 		return err
 	}
-	deadline := time.Now().Add(scanLimit)
-	for _, s := range sessions {
-		if err := rules.scan(db, chain, s, now, deadline, logEvent); err != nil {
+	var limit int64
+	if s.Whole {
+		s.Expired, limit = func() bool { return false }, partBytes
+	} else if s.Expired == nil {
+		deadline := time.Now().Add(scanLimit)
+		s.Expired = func() bool { return !time.Now().Before(deadline) }
+	}
+	for _, one := range sessions {
+		if err := s.scan(db, rules, chain, one, limit); err != nil {
 			return err
 		}
 	}
@@ -180,38 +246,187 @@ func chainSessions(db *sql.DB, chain string) (out []session, err error) {
 	return out, rows.Err()
 }
 
-func (u Rules) scan(db *sql.DB, chain string, s session, now, deadline time.Time,
-	logEvent func(string, map[string]any)) error {
-	// A session is its own transcript file; a subagent file has another name.
-	path := s.transcript
+// reading is what the parts of one transcript share.
+type reading struct {
+	chain, path, entrypoint, why string
+	session
+	agent           string                     // of a subagent file, "" for a main transcript
+	from            int64                      // where the first part starts
+	started, looked bool                       // the first part is read; asked has the pop-ups before it
+	distiller       bool                       // a distiller chat gives no tool call
+	asked           map[string]json.RawMessage // tool_use id to the pop-up input
+	uses            map[string]block           // tool uses with no result yet
+	until           time.Time
+	typed           typedFacts
+}
+
+// typedFacts is what the typed records of a scan say about its session.
+type typedFacts struct{ any, noOrigin, human bool }
+
+func (f *typedFacts) add(r transcriptRecord) {
+	s, ok := r.userText()
+	if !ok {
+		return
+	}
+	if words, _ := typed(s); words == "" {
+		return
+	}
+	if !f.any {
+		f.any, f.noOrigin = true, r.Origin == nil // of the first typed record
+	}
+	f.human = f.human || r.human()
+}
+
+// OwnFile reports a transcript path with the name of the session. A subagent file
+// has another name.
+func OwnFile(path, sid string) bool { return filepath.Base(path) == sid+".jsonl" }
+
+func (s Scanner) scan(db *sql.DB, u Rules, chain string, one session, limit int64) error {
+	path := one.transcript
 	if path != "" && !paths.InClaudeProjects(path) {
-		logEvent("transcript_outside", map[string]any{"sid": s.sid, "chain": chain})
+		s.Log("transcript_outside", map[string]any{"sid": one.sid, "chain": chain})
 		path = "" // read as empty
 	}
-	if filepath.Base(path) != s.sid+".jsonl" {
+	if !OwnFile(path, one.sid) {
 		path = ""
 	}
+	r := newReading(chain, path, one)
+	if err := s.parts(db, u, r, limit); err != nil || !s.Whole || path == "" {
+		return err
+	}
+	files, err := subagentFiles(filepath.Join(filepath.Dir(path), one.sid, "subagents"))
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		sub := newReading(chain, f.path, one)
+		sub.agent, sub.distiller = f.agent, r.distiller
+		err := s.parts(db, u, sub, limit)
+		if errors.As(err, new(*fs.PathError)) { // the next scan job tries this file again
+			s.Log("error", map[string]any{"message": "subagent file: " + err.Error()})
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func newReading(chain, path string, one session) *reading {
+	return &reading{chain: chain, path: path, session: one,
+		asked: map[string]json.RawMessage{}, uses: map[string]block{}}
+}
+
+type subagentFile struct{ path, agent string }
+
+// subagentFiles gives the files of a subagents folder that a scan reads: regular
+// files with an agent name, inside the projects folder after links are resolved
+// (ruling W3). Nothing else is opened: the open of a FIFO would block.
+func subagentFiles(dir string) (out []subagentFile, err error) {
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return nil, nil // most sessions have none
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		m := subagentName.FindStringSubmatch(e.Name())
+		if m == nil {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && paths.InClaudeProjects(path) {
+			out = append(out, subagentFile{path, m[1]})
+		}
+	}
+	return out, nil
+}
+
+// parts reads one file from its cursor and commits each part.
+func (s Scanner) parts(db *sql.DB, u Rules, r *reading, limit int64) (err error) {
 	var off int64
-	err := db.QueryRow("SELECT off FROM scan_cursors WHERE path = ?", path).Scan(&off)
+	err = db.QueryRow("SELECT off FROM scan_cursors WHERE path = ?", r.path).Scan(&off)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	// The transcript and git are read before the write lock is taken.
-	var got found
-	var why, entrypoint string
-	asked := map[string]json.RawMessage{} // tool_use id to the pop-up input
-	if path != "" {
-		if got, err = read(path, off, deadline); err != nil {
-			return err
+	for {
+		// The transcript and git are read before the write lock is taken.
+		var got found
+		if r.agent != "" && !paths.InClaudeProjects(r.path) {
+			return nil // a link took its place after the list was made
 		}
-		if first, ok := firstUser(path); ok {
-			entrypoint = first.Entrypoint
-		}
-		why = u.final(entrypoint, s.cwd, path)
-		if off > 0 && len(got.records) > 0 {
-			if err := askedBefore(asked, path, off); err != nil {
+		if r.path != "" {
+			if got, err = read(r.path, off, s.Expired, limit); err != nil {
 				return err
 			}
+			if r.agent == "" {
+				if err := r.prepare(db, u, got); err != nil {
+					return err
+				}
+			}
+		}
+		if err := s.commit(db, r, got); err != nil {
+			return err
+		}
+		if !got.more {
+			return s.fill(db, r)
+		}
+		off = got.off
+	}
+}
+
+// prepare reads what the rows of a part need from other parts of the transcript.
+func (r *reading) prepare(db *sql.DB, u Rules, got found) error {
+	first := !r.started
+	if first {
+		r.started, r.from = true, got.from
+		if record, ok := firstUser(r.path); ok {
+			r.entrypoint = record.Entrypoint
+		}
+		r.why = u.final(r.entrypoint, r.cwd, r.path)
+		r.distiller = distillerChat(r.path)
+	}
+	for _, t := range got.records {
+		r.typed.add(t)
+	}
+	if first && got.more {
+		if err := r.readAhead(db, got.off); err != nil {
+			return err
+		}
+	}
+	if r.looked || r.from == 0 || len(got.records) == 0 {
+		return nil
+	}
+	r.looked = true
+	ask := func(line []byte) bool { return bytes.Contains(line, []byte(popupAskTool)) }
+	return earlier(r.path, r.from, ask, func(t transcriptRecord) { addAsked(r.asked, t) })
+}
+
+// readAhead adds the typed records after off to r.typed when the session is not
+// decided yet: a scan in parts decides as a scan of the whole file does.
+func (r *reading) readAhead(db *sql.DB, off int64) error {
+	_, final, err := decided(db, r.sid)
+	if err != nil || final || r.why != "" {
+		return err
+	}
+	user := func(line []byte) bool { return !r.typed.human && bytes.Contains(line, []byte(`"user"`)) }
+	return between(r.path, off, math.MaxInt64, user, r.typed.add)
+}
+
+// commit writes the rows of one read and moves the cursor, in one transaction.
+func (s Scanner) commit(db *sql.DB, r *reading, got found) error {
+	// The text work on the calls is done before the write lock is taken.
+	putCalls := func(*sql.Tx) (func(), error) { return func() {}, nil }
+	if s.Calls != nil && !r.distiller {
+		calls, err := pairs(r.uses, r.path, got, s.Now)
+		if err != nil {
+			return err
+		}
+		if len(calls) > 0 {
+			if err := setAlternatives(r.path, got, calls); err != nil {
+				return err
+			}
+			putCalls = s.Calls(r.sid, r.agent, calls)
 		}
 	}
 
@@ -220,73 +435,98 @@ func (u Rules) scan(db *sql.DB, chain string, s session, now, deadline time.Time
 		return err
 	}
 	defer tx.Rollback()
-	interactive, skipped, err := decide(tx, s.sid, why, got.records)
-	if err != nil {
-		return err
-	}
-	if interactive {
-		if err := write(tx, chain, s.sid, got.records, asked); err != nil {
+	if s.Fence != nil {
+		if err := s.Fence(tx); err != nil {
 			return err
 		}
 	}
-	revoked, err := revoke(tx, chain, s.sid, got, now)
+	logInputs := func() {}
+	if r.agent == "" { // a subagent file gives no owner input (ruling W3)
+		if logInputs, err = s.putInputs(tx, r, got); err != nil {
+			return err
+		}
+	}
+	logCalls, err := putCalls(tx)
 	if err != nil {
 		return err
 	}
-	if path != "" {
+	if r.path != "" {
 		if _, err := tx.Exec(`INSERT INTO scan_cursors (path, sid, off) VALUES (?, ?, ?)
-			ON CONFLICT (path) DO UPDATE SET off = excluded.off`, path, s.sid, got.off); err != nil {
+			ON CONFLICT (path) DO UPDATE SET off = excluded.off`, r.path, r.sid, got.off); err != nil {
 			return err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if skipped != "" {
-		logEvent("owner_input_skipped", map[string]any{"sid": s.sid, "chain": chain,
-			"entrypoint": entrypoint, "why": skipped})
-	}
-	for _, r := range revoked {
-		logEvent("owner_input_revoked", map[string]any{"sid": s.sid, "chain": chain,
-			"source_id": r[0], "why": r[1]})
-	}
+	logInputs()
+	logCalls()
 	return nil
+}
+
+// putInputs decides the session and writes, confirms and revokes its owner
+// inputs. It gives what logs them after the commit.
+func (s Scanner) putInputs(tx *sql.Tx, r *reading, got found) (func(), error) {
+	interactive, skipped, err := decide(tx, r.sid, r.why, r.typed)
+	if err != nil {
+		return nil, err
+	}
+	if interactive {
+		if err := write(tx, r.chain, r.sid, got.records, r.asked); err != nil {
+			return nil, err
+		}
+	}
+	for _, t := range got.records {
+		addAsked(r.asked, t) // for the answers of a later part
+	}
+	if got.until.After(r.until) {
+		r.until = got.until
+	}
+	revoked, err := revoke(tx, r, got, s.Now)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		if skipped != "" {
+			s.Log("owner_input_skipped", map[string]any{"sid": r.sid, "chain": r.chain,
+				"entrypoint": r.entrypoint, "why": skipped})
+		}
+		for _, row := range revoked {
+			s.Log("owner_input_revoked", map[string]any{"sid": r.sid, "chain": r.chain,
+				"source_id": row[0], "why": row[1]})
+		}
+	}, nil
+}
+
+// decided gives the interactive value of a session. final is false when the
+// typed records of a scan can still set it.
+func decided(q interface {
+	QueryRow(string, ...any) *sql.Row
+}, sid string) (value sql.NullInt64, final bool, err error) {
+	var fromD bool
+	err = q.QueryRow("SELECT interactive, EXISTS (SELECT 1 FROM meta WHERE k = ?) FROM sessions WHERE sid = ?",
+		dMarkerKey+sid, sid).Scan(&value, &fromD)
+	// Never from 1 to 0; a 0 from (a) is final.
+	return value, value.Valid && (value.Int64 == 1 || !fromD), err
 }
 
 // decide applies the scan's rules (a), (b) and (d) of 4.3 and reports whether
 // the session is interactive. skipped is the why to log.
-func decide(tx *sql.Tx, sid, why string, records []transcriptRecord) (interactive bool, skipped string, err error) {
-	var value sql.NullInt64
-	var fromD bool
-	err = tx.QueryRow("SELECT interactive, EXISTS (SELECT 1 FROM meta WHERE k = ?) FROM sessions WHERE sid = ?",
-		dMarkerKey+sid, sid).Scan(&value, &fromD)
+func decide(tx *sql.Tx, sid, why string, seen typedFacts) (interactive bool, skipped string, err error) {
+	value, final, err := decided(tx, sid)
 	if err != nil {
 		return false, "", err
 	}
-	if value.Valid && (value.Int64 == 1 || !fromD) {
-		return value.Int64 == 1, "", nil // never from 1 to 0; a 0 from (a) is final
-	}
-	var first *transcriptRecord // the first typed record
-	human := false
-	for _, r := range records {
-		s, ok := r.userText()
-		if !ok {
-			continue
-		}
-		if words, _ := typed(s); words != "" {
-			if first == nil {
-				first = &r
-			}
-			human = human || r.human()
-		}
+	if final {
+		return value.Int64 == 1, "", nil
 	}
 	var next any
 	switch {
 	case why != "":
 		next, skipped = 0, why
-	case human:
+	case seen.human:
 		next = 1
-	case !value.Valid && first != nil && first.Origin == nil:
+	case !value.Valid && seen.noOrigin:
 		next, skipped = 0, "no_origin"
 		if _, err := tx.Exec("INSERT OR IGNORE INTO meta (k, v) VALUES (?, '1')", dMarkerKey+sid); err != nil {
 			return false, "", err
@@ -406,8 +646,9 @@ func writeTyped(tx *sql.Tx, chain, sid string, r transcriptRecord, message strin
 }
 
 // revoke deletes the unconfirmed rows that the transcript does not back (4.3).
-// It returns their source ids with the why.
-func revoke(tx *sql.Tx, chain, sid string, got found, now time.Time) (out [][2]string, err error) {
+// It returns their source ids with the why. A row with no record is judged after
+// the last part only.
+func revoke(tx *sql.Tx, r *reading, got found, now time.Time) (out [][2]string, err error) {
 	remove := func(why, where string, args ...any) error {
 		rows, err := tx.Query("DELETE FROM owner_inputs WHERE confirmed = 0 AND "+where+" RETURNING source_id", args...)
 		if err != nil {
@@ -423,25 +664,28 @@ func revoke(tx *sql.Tx, chain, sid string, got found, now time.Time) (out [][2]s
 		}
 		return rows.Err()
 	}
-	for _, r := range got.records {
-		s, ok := r.userText()
-		ts, err := time.Parse(time.RFC3339Nano, r.Timestamp)
-		if !ok || r.human() || err != nil {
+	for _, t := range got.records {
+		s, ok := t.userText()
+		ts, err := time.Parse(time.RFC3339Nano, t.Timestamp)
+		if !ok || t.human() || err != nil {
 			continue
 		}
 		if words, _ := typed(s); words != "" {
 			from, to := window(ts.UTC())
-			if err := remove("no_origin", sameMessage, chain, textSHA(words), from, to); err != nil {
+			if err := remove("no_origin", sameMessage, r.chain, textSHA(words), from, to); err != nil {
 				return nil, err
 			}
 		}
 	}
+	if got.more {
+		return out, nil
+	}
 	passed := ""
-	if !got.until.IsZero() {
-		passed = got.until.Add(-passedBy).Format(logx.TimeFormat)
+	if !r.until.IsZero() {
+		passed = r.until.Add(-passedBy).Format(logx.TimeFormat)
 	}
 	err = remove("no_record", "chain = ? AND sid = ? AND (ts <= ? OR ts <= ?)",
-		chain, sid, passed, now.Add(-maxAge).Format(logx.TimeFormat))
+		r.chain, r.sid, passed, now.Add(-maxAge).Format(logx.TimeFormat))
 	return out, err
 }
 
@@ -492,19 +736,19 @@ func search(home, chain, want string, now time.Time) (m Match, ok, pending bool,
 
 // Lookup finds the confirmed owner input of a chain that holds quote (4.3). It
 // scans the transcripts on a miss or when an unconfirmed row would match.
-func Lookup(home, chain, quote string, now time.Time, logEvent func(string, map[string]any)) (Match, bool, error) {
+func (s Scanner) Lookup(chain, quote string) (Match, bool, error) {
 	want := Norm(quote)
 	if want == "" {
 		return Match{}, false, nil
 	}
-	m, ok, pending, err := search(home, chain, want, now)
+	m, ok, pending, err := search(s.Home, chain, want, s.Now)
 	if err != nil || (ok && !pending) {
 		return m, ok, err
 	}
-	if err := Scan(home, chain, now, logEvent); err != nil {
+	if err := s.Scan(chain); err != nil {
 		return Match{}, false, err
 	}
-	m, ok, _, err = search(home, chain, want, now)
+	m, ok, _, err = search(s.Home, chain, want, s.Now)
 	return m, ok, err
 }
 
