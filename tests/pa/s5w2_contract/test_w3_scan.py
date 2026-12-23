@@ -251,6 +251,7 @@ class Step3(Case):
         self.scan(1, sid)
         self.one_km("toolu_k0")
         self.assertEqual(self.jobs("distill", sid), [])
+        self.assertIsNone(self.q("SELECT last_key_moment_distill AS at FROM sessions WHERE sid = ?", (sid,))[0]["at"])
 
     def test_W2_3F_pair_stored_by_a_hook_queues_none(self):
         self.live()
@@ -370,6 +371,7 @@ class Step3(Case):
         self.scan(1)
         self.add(blocked("toolu_g", sid=SID2), SID2)
         self.scan(2, SID2, now=at(180))
+        self.assertEqual(self.cursor(SID2), self.size(SID2))
         self.assertEqual((self.one_km("toolu_g")["sid"], self.one_gb("toolu_g")["sid"]), (SID, SID))
 
     # ---- W2-3L ----

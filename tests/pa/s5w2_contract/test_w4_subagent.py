@@ -146,6 +146,7 @@ class Step4(Case):
 
     def test_W2_4E_folder_with_a_file_name_is_ignored(self):
         self.ignored("subagents/agent-y.jsonl/agent-inner.jsonl")
+        self.assertEqual(self.cursor_paths("agent-y.jsonl"), [])
 
     def test_W2_4E_id_of_64_characters_is_read(self):
         self.session()
@@ -220,6 +221,7 @@ class Step4(Case):
         self.fail_hook("toolu_s", agent_id="a1b2", agent_type="general")
         self.sub_block("agent-a1b2.jsonl")
         self.scan(1)
+        self.assertEqual(len(self.cursor_paths("agent-a1b2.jsonl")), 1)
         self.assertEqual([r["agent_id"] for r in self.gb("toolu_s")], ["a1b2"])
 
     # ---- W2-4I ----

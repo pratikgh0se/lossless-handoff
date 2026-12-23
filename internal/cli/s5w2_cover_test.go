@@ -465,3 +465,23 @@ func TestS5W2PromptScanOfAFileThatIsNotRead(t *testing.T) {
 		})
 	}
 }
+
+// A scan job reads the subagent files of each session of the chain (A14).
+func TestS5W2SubagentFilesOfTheChain(t *testing.T) {
+	e := s5Setup(t, "")
+	const sid = "0a0a0a0a-1111-4222-8333-444444444444"
+	dir := filepath.Dir(e.transcript)
+	e.exec("CREATE TEMP TABLE s AS SELECT * FROM sessions; UPDATE s SET sid = '" + sid + "', transcript = '" +
+		filepath.Join(dir, sid+".jsonl") + "' WHERE sid = '" + s5Sid + "'; INSERT INTO sessions SELECT * FROM s")
+	e.write(filepath.Join(dir, sid+".jsonl"), "", 0o600)
+	for id, session := range map[string]string{"t1": s5Sid, "t2": sid} {
+		sub := filepath.Join(dir, session, "subagents")
+		if err := os.MkdirAll(sub, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		e.write(filepath.Join(sub, "agent-a.jsonl"), s5Pair(id, "git commit -m x", "ok", false), 0o600)
+	}
+	e.runWork("scan", false)
+	e.want(e.rows("SELECT tool_use_id, sid FROM key_moments ORDER BY tool_use_id"),
+		map[string]any{"tool_use_id": "t1", "sid": s5Sid}, map[string]any{"tool_use_id": "t2", "sid": sid})
+}
