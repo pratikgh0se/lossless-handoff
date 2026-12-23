@@ -15,7 +15,7 @@ const markDays = 30
 
 // skippedParts are the nightly parts (G.1) that this stage does not build.
 var skippedParts = []string{"question_normalisation", "index_catch_up",
-	"deferred_questions", "backup", "delivery_check", "md_sync", "level_sweep", "view_refresh", "purges", "gate2_checker"}
+	"backup", "delivery_check", "md_sync", "level_sweep", "view_refresh", "purges", "gate2_checker"}
 
 func (a *app) nightly(args []string) error {
 	flags := flag.NewFlagSet("nightly", flag.ContinueOnError)
@@ -46,6 +46,9 @@ func (a *app) nightly(args []string) error {
 		return err
 	}
 	if err := a.missedDistill(); err != nil {
+		return err
+	}
+	if err := a.deferredQuestions(); err != nil {
 		return err
 	}
 	for _, part := range skippedParts {

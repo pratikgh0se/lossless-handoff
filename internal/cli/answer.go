@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -284,69 +285,9 @@ func (a *app) effectOf(q *asked, option string) (e effect, built bool, err error
 // reask builds the question for the reasons that stay after a conflict answer,
 // from the stored entry. It reads other files, so it runs before the lock.
 func (a *app) reask(q *asked, reasons []string, chain string) (*question, error) {
-	common := q.path == store.Path(a.home, "common")
-	quote := ""
-	rows, err := query(q.path, "SELECT quote FROM sources WHERE entry_id = ? ORDER BY verified DESC, id DESC LIMIT 1", q.entryID)
+	p, err := a.storedParts(q, slices.Contains(reasons, "flag"))
 	if err != nil {
 		return nil, err
-	}
-	if len(rows) > 0 {
-		quote = fmt.Sprint(rows[0]["quote"])
-	}
-	in := &stored{args: saveArgs{kind: q.kind, text: q.body, why: q.why}, tokens: textrules.Tokens(q.body)}
-
-	var cands []candidate
-	var vec []float32
-	var also []string
-	for _, path := range a.files {
-		if !common && path != q.path && path != store.Path(a.home, "common") {
-			continue
-		}
-		list, err := a.candidatesOf(path)
-		if err != nil {
-			return nil, err
-		}
-		for _, c := range list {
-			switch {
-			case c.id == q.entryID:
-				vec = c.vec
-			case c.id == q.oldID: // the conflict is answered
-			case common && path != q.path && c.status == "active" && c.kind == q.kind &&
-				textrules.Duplicate(q.body, in.tokens, c.text, c.tokens):
-				also = append(also, c.id)
-			default:
-				cands = append(cands, c)
-			}
-		}
-	}
-	slices.Sort(also)
-	info, err := a.projectInfo(q.projectID)
-	if err != nil {
-		return nil, err
-	}
-	p := questionParts{id: q.entryID, name: info.name, md: info.md, text: q.body, why: q.why, quote: "none", also: also}
-	if quote != "" {
-		p.quote = owner.Clean(quote)
-	}
-	if slices.Contains(reasons, "flag") {
-		var flags []string
-		if quote != "" {
-			_, flags = follows(quote, q.body, in.tokens)
-		}
-		dup, against, err := a.mdLines(in, info, common)
-		if err != nil {
-			return nil, err
-		}
-		flags, details, ok := textFlags(in, flags, cands, vec, dup, against)
-		if !ok {
-			flags = nil // the other text cannot be shown
-		}
-		for _, f := range flags {
-			if d := details[f]; d != "" {
-				f = d
-			}
-			p.flags = append(p.flags, f)
-		}
 	}
 	taken, err := a.askedBefore("")
 	if err != nil {
@@ -355,6 +296,82 @@ func (a *app) reask(q *asked, reasons []string, chain string) (*question, error)
 	out := &question{ID: store.ULIDAfter(a.now, taken.newest), Tag: newTag(taken.tags), Reasons: reasons}
 	out.Text, out.Options, out.Strict = p.build(reasons, out.Tag)
 	return out, nil
+}
+
+// storedParts reads what a question shows of a stored entry. With flagged it
+// runs the checks of 4.5 and 4.7 again and gives their flags.
+func (a *app) storedParts(q *asked, flagged bool) (p questionParts, err error) {
+	quote := ""
+	rows, err := query(q.path, "SELECT quote FROM sources WHERE entry_id = ? ORDER BY verified DESC, id DESC LIMIT 1", q.entryID)
+	if err != nil {
+		return p, err
+	}
+	if len(rows) > 0 {
+		quote = fmt.Sprint(rows[0]["quote"])
+	}
+	in := &stored{args: saveArgs{kind: q.kind, text: q.body, why: q.why}, tokens: textrules.Tokens(q.body)}
+
+	cands, vec, also, err := a.othersOf(q, in.tokens)
+	if err != nil {
+		return p, err
+	}
+	info, err := a.projectInfo(q.projectID)
+	if err != nil {
+		return p, err
+	}
+	p = questionParts{id: q.entryID, name: info.name, md: info.md, text: q.body, why: q.why, quote: "none", also: also}
+	if quote != "" {
+		p.quote = owner.Clean(quote)
+	}
+	if !flagged {
+		return p, nil
+	}
+	var flags []string
+	if quote != "" {
+		_, flags = follows(quote, q.body, in.tokens)
+	}
+	dup, against, err := a.mdLines(in, info, q.path == store.Path(a.home, "common"))
+	if err != nil {
+		return p, err
+	}
+	flags, details, ok := textFlags(in, flags, cands, vec, dup, against)
+	if !ok {
+		flags = nil // the other text cannot be shown
+	}
+	for _, f := range flags {
+		p.flags = append(p.flags, cmp.Or(details[f], f))
+	}
+	return p, nil
+}
+
+// othersOf reads the entries that a stored entry is compared with, its own vector,
+// and the project entries that a common entry replaces.
+func (a *app) othersOf(q *asked, tokens []string) (cands []candidate, vec []float32, also []string, err error) {
+	commonPath := store.Path(a.home, "common")
+	common := q.path == commonPath
+	for _, path := range a.files {
+		if !common && path != q.path && path != commonPath {
+			continue
+		}
+		list, err := a.candidatesOf(path)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for _, c := range list {
+			switch {
+			case c.id == q.entryID:
+				vec = c.vec
+			case c.id == q.oldID: // the conflict is answered
+			case common && path != q.path && c.status == "active" && c.kind == q.kind &&
+				textrules.Duplicate(q.body, tokens, c.text, c.tokens):
+				also = append(also, c.id)
+			default:
+				cands = append(cands, c)
+			}
+		}
+	}
+	slices.Sort(also)
+	return cands, vec, also, nil
 }
 
 // answer binds the owner's words to one option (4.11) and applies it (4.12).
