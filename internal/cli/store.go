@@ -295,7 +295,11 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		}
 		q = &question{ID: store.ULIDAfter(a.now, asked.newest), Tag: newTag(asked.tags), Reasons: reasons}
 		q.Text, q.Options, q.Strict = p.build(reasons, q.Tag)
-		if err := insertQuestion(exec, q, id, conflictID, in.chain, now); err != nil {
+		var chain any = in.chain
+		if in.fence != nil {
+			chain = nil // any chain of the scope (4.10)
+		}
+		if err := insertQuestion(exec, q, id, conflictID, chain, now); err != nil {
 			return "", err
 		}
 		res.Ask = q
@@ -363,9 +367,8 @@ func (in *stored) mayAsk(db store.Querier, reasons []string) (bool, error) {
 	if len(reasons) == 0 || in.fence == nil {
 		return len(reasons) > 0, nil
 	}
-	rows, err := store.Rows(db, `SELECT q.id FROM questions q JOIN entries e ON e.id = q.entry_id
-		WHERE q.status = 'pending' AND e.origin = 'distiller' LIMIT ?`, maxPending)
-	return len(rows) < maxPending, err
+	free, err := freeSlots(db)
+	return free > 0, err
 }
 
 // openReasons gives the open reasons of a new entry, in the order of 4.10.

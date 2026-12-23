@@ -284,11 +284,27 @@ func (a *app) effectOf(q *asked, option string) (e effect, built bool, err error
 // reask builds the question for the reasons that stay after a conflict answer,
 // from the stored entry. It reads other files, so it runs before the lock.
 func (a *app) reask(q *asked, reasons []string, chain string) (*question, error) {
+	p, err := a.storedParts(q, slices.Contains(reasons, "flag"))
+	if err != nil {
+		return nil, err
+	}
+	taken, err := a.askedBefore("")
+	if err != nil {
+		return nil, err
+	}
+	out := &question{ID: store.ULIDAfter(a.now, taken.newest), Tag: newTag(taken.tags), Reasons: reasons}
+	out.Text, out.Options, out.Strict = p.build(reasons, out.Tag)
+	return out, nil
+}
+
+// storedParts reads what a question shows of a stored entry. With flagged it
+// runs the checks of 4.5 and 4.7 again and gives their flags.
+func (a *app) storedParts(q *asked, flagged bool) (p questionParts, err error) {
 	common := q.path == store.Path(a.home, "common")
 	quote := ""
 	rows, err := query(q.path, "SELECT quote FROM sources WHERE entry_id = ? ORDER BY verified DESC, id DESC LIMIT 1", q.entryID)
 	if err != nil {
-		return nil, err
+		return p, err
 	}
 	if len(rows) > 0 {
 		quote = fmt.Sprint(rows[0]["quote"])
@@ -304,7 +320,7 @@ func (a *app) reask(q *asked, reasons []string, chain string) (*question, error)
 		}
 		list, err := a.candidatesOf(path)
 		if err != nil {
-			return nil, err
+			return p, err
 		}
 		for _, c := range list {
 			switch {
@@ -322,20 +338,20 @@ func (a *app) reask(q *asked, reasons []string, chain string) (*question, error)
 	slices.Sort(also)
 	info, err := a.projectInfo(q.projectID)
 	if err != nil {
-		return nil, err
+		return p, err
 	}
-	p := questionParts{id: q.entryID, name: info.name, md: info.md, text: q.body, why: q.why, quote: "none", also: also}
+	p = questionParts{id: q.entryID, name: info.name, md: info.md, text: q.body, why: q.why, quote: "none", also: also}
 	if quote != "" {
 		p.quote = owner.Clean(quote)
 	}
-	if slices.Contains(reasons, "flag") {
+	if flagged {
 		var flags []string
 		if quote != "" {
 			_, flags = follows(quote, q.body, in.tokens)
 		}
 		dup, against, err := a.mdLines(in, info, common)
 		if err != nil {
-			return nil, err
+			return p, err
 		}
 		flags, details, ok := textFlags(in, flags, cands, vec, dup, against)
 		if !ok {
@@ -348,13 +364,7 @@ func (a *app) reask(q *asked, reasons []string, chain string) (*question, error)
 			p.flags = append(p.flags, f)
 		}
 	}
-	taken, err := a.askedBefore("")
-	if err != nil {
-		return nil, err
-	}
-	out := &question{ID: store.ULIDAfter(a.now, taken.newest), Tag: newTag(taken.tags), Reasons: reasons}
-	out.Text, out.Options, out.Strict = p.build(reasons, out.Tag)
-	return out, nil
+	return p, nil
 }
 
 // answer binds the owner's words to one option (4.11) and applies it (4.12).
