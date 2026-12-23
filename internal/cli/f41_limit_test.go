@@ -1,6 +1,6 @@
 package cli
 
-// Gate test of step 1 of f41-model-retry (design ruling R10; contract clauses F41-O and F41-P).
+// Gate test of step 1 of f41-model-retry (design ruling R10; contract clauses F41-O).
 //
 // The stdout of one model call is kept up to maxCallOut bytes (1 MiB), and a program that writes more is
 // a failed call. Before this work the limit never held: capBuffer embedded bytes.Buffer, so io.Copy of

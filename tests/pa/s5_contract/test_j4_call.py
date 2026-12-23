@@ -413,7 +413,7 @@ class Step4(S5Case):
         call = self.timed_out()
         self.wait_for(lambda: not alive(call["pid"]) and not alive(call["child"]), 20)
 
-    # f41-model-retry: a timeout with no envelope is "no answer" (contract F41-A row 11 holds the new
+    # f41-model-retry: a timeout with no envelope is "no answer" (contract F41-A row 12 holds the new
     # values). This test keeps what holds before and after f41.
     def test_S5_4F_timeout_counts_the_call_and_keeps_the_offset(self):
         self.timed_out()
