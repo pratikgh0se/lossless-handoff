@@ -4,6 +4,7 @@ package cli
 // because their file had maxPending distiller questions (LLD 4.8, G.1).
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -27,13 +28,14 @@ func freeSlots(db store.Querier) (int, error) {
 	return maxPending - len(rows), err
 }
 
+// deferredQuestions does every store file, also after an error in one of them.
+// A project that cannot be read would else stop the others each night.
 func (a *app) deferredQuestions() error {
+	var errs []error
 	for _, path := range a.files {
-		if err := a.deferredIn(path); err != nil {
-			return err
-		}
+		errs = append(errs, a.deferredIn(path))
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // deferred is the question of one waiting entry, not yet tagged.
