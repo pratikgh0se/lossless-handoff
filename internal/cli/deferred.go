@@ -4,6 +4,7 @@ package cli
 // because their file had maxPending distiller questions (LLD 4.8, G.1).
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -68,17 +69,32 @@ func (a *app) deferredIn(path string) error {
 		return err
 	}
 	defer tx.Rollback()
-	own, err := questionsOf(tx)
+	made, err := a.askDeferred(tx, list, asked)
 	if err != nil {
 		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, fields := range made {
+		a.logEvent("question", fields)
+	}
+	return nil
+}
+
+// askDeferred inserts the questions of list that still hold under the lock, and
+// gives their log lines.
+func (a *app) askDeferred(tx *sql.Tx, list []deferred, asked askedQuestions) (made []map[string]any, err error) {
+	own, err := questionsOf(tx)
+	if err != nil {
+		return nil, err
 	}
 	asked.add(own)
 	free, err := freeSlots(tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	now := a.clock().Format(logx.TimeFormat)
-	var made []map[string]any // the log lines
 	for _, d := range list {
 		if len(made) >= free {
 			break
@@ -86,7 +102,7 @@ func (a *app) deferredIn(path string) error {
 		// Another writer can have changed the entry since it was read.
 		still, err := store.Rows(tx, waiting+" AND id = ?", d.parts.id)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(still) == 0 {
 			continue
@@ -98,20 +114,14 @@ func (a *app) deferredIn(path string) error {
 			conflictID = d.parts.conflict.ID
 		}
 		if err := insertQuestion(tx, q, d.parts.id, conflictID, nil, now); err != nil {
-			return err
+			return nil, err
 		}
 		asked.add([]map[string]any{{"id": q.ID, "tag": q.Tag}})
 		prefix, _, _ := strings.Cut(d.parts.id, "-")
 		made = append(made, map[string]any{"chain": "", "project": prefix, "question_id": q.ID,
 			"entry_id": d.parts.id, "reasons": q.Reasons})
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	for _, fields := range made {
-		a.logEvent("question", fields)
-	}
-	return nil
+	return made, nil
 }
 
 // readDeferred builds the questions of a store file from its stored state, the

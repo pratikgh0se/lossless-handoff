@@ -295,11 +295,7 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		}
 		q = &question{ID: store.ULIDAfter(a.now, asked.newest), Tag: newTag(asked.tags), Reasons: reasons}
 		q.Text, q.Options, q.Strict = p.build(reasons, q.Tag)
-		var chain any = in.chain
-		if in.fence != nil {
-			chain = nil // any chain of the scope (4.10)
-		}
-		if err := insertQuestion(exec, q, id, conflictID, chain, now); err != nil {
+		if err := insertQuestion(exec, q, id, conflictID, in.questionChain(), now); err != nil {
 			return "", err
 		}
 		res.Ask = q
@@ -330,6 +326,15 @@ func (in *stored) origin() (origin, changedChain string) {
 		return "distiller", "distiller"
 	}
 	return "pa_save", in.chain
+}
+
+// questionChain gives questions.chain of a new entry: a question of the distiller
+// belongs to any chain of the scope (4.10).
+func (in *stored) questionChain() any {
+	if in.fence != nil {
+		return nil
+	}
+	return in.chain
 }
 
 // dropLine drops a distiller line that matches only rejected or archived entries,
