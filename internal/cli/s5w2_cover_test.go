@@ -3,6 +3,7 @@ package cli
 import (
 	"database/sql"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -330,5 +331,47 @@ func TestS5W2SwappedSubagentFile(t *testing.T) {
 				t.Fatal("the scan blocks")
 			}
 		})
+	}
+}
+
+// A block row with no alternative is filled by the scan of a scan job only,
+// which changes no other column and queues the guard_line job (W7, A13).
+func TestS5W2FillOfAnOlderBlock(t *testing.T) {
+	e := s5Setup(t, "")
+	e.scanPairs(1, 0, true)
+	if err := e.scanApp(nil).scanner().Scan(s5Sid); err != nil {
+		t.Fatal(err)
+	}
+	const row = "SELECT * FROM guard_blocks"
+	before := e.rows(row)[0]
+	e.exec("DELETE FROM jobs")
+	// The pair of e.scanPairs has the ids of the first call: give the next one another.
+	e.write(e.transcript, e.read(e.transcript)+s5JSON(map[string]any{"type": "assistant", "timestamp": s5Now,
+		"message": map[string]any{"content": []any{map[string]any{"type": "tool_use", "id": "toolu_good", "name": "Bash",
+			"input": map[string]any{"command": "deploy --staging /srv/app 7"}}}}})+"\n"+
+		s5JSON(map[string]any{"type": "user", "timestamp": s5Now, "message": map[string]any{"content": []any{
+			map[string]any{"type": "tool_result", "tool_use_id": "toolu_good", "content": "ok"}}}})+"\n", 0o600)
+
+	if err := e.scanApp(nil).scanner().Scan(s5Sid); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.rows(row)[0]["alternative"]; got != nil {
+		t.Fatalf("the inline scan filled an older row: %v", got)
+	}
+	s := e.scanApp(nil).scanner()
+	s.Whole = true // the scan of a scan job, with no new bytes
+	if err := s.Scan(s5Sid); err != nil {
+		t.Fatal(err)
+	}
+	after := e.rows(row)[0]
+	if after["alternative"] != "deploy --staging /…/app N" {
+		t.Fatalf("alternative %v", after["alternative"])
+	}
+	after["alternative"] = before["alternative"]
+	if !maps.Equal(before, after) {
+		t.Errorf("row %v, was %v", after, before)
+	}
+	if n := len(e.rows("SELECT id FROM jobs WHERE type = 'guard_line'")); n != 1 {
+		t.Errorf("%d guard_line jobs", n)
 	}
 }

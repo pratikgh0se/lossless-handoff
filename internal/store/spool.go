@@ -532,21 +532,27 @@ func PutGuardBlock(tx *sql.Tx, payload map[string]any) (drop map[string]any, err
 	if err != nil {
 		return nil, err
 	}
+	return QueueGuardLine(tx, payload["project_id"], payload["sid"], at)
+}
+
+// QueueGuardLine queues the guard_line job of a project unless one waits, within
+// the queue limit. drop is as of PutGuardBlock; sid is of the block.
+func QueueGuardLine(tx *sql.Tx, project, sid any, at time.Time) (drop map[string]any, err error) {
 	var waits bool
 	if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM jobs WHERE type = 'guard_line' AND project_id = ? AND status = 'queued')",
-		payload["project_id"]).Scan(&waits); err != nil || waits {
+		project).Scan(&waits); err != nil || waits {
 		return nil, err
 	}
 	drop, room, err := MakeRoom(tx, at)
 	if drop != nil {
-		drop["sid"] = payload["sid"]
+		drop["sid"] = sid
 	}
 	if err != nil || !room {
 		return drop, err
 	}
 	_, err = tx.Exec(`INSERT INTO jobs (id, type, project_id, trigger, status, created_at)
 		VALUES (?, 'guard_line', ?, '["guard_block"]', 'queued', ?)`,
-		NewULID(at), payload["project_id"], payload["ts"])
+		NewULID(at), project, at.Format(logx.TimeFormat))
 	return drop, err
 }
 

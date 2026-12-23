@@ -4,6 +4,9 @@ package cli
 
 import (
 	"database/sql"
+	"errors"
+	"maps"
+	"slices"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
@@ -12,7 +15,7 @@ import (
 
 // scanner is the inline scan of this run.
 func (a *app) scanner() owner.Scanner {
-	return owner.Scanner{Home: a.home, Now: a.now, Log: a.logEvent, Calls: a.writeCalls}
+	return owner.Scanner{Home: a.home, Now: a.now, Log: a.logEvent, Calls: a.writeCalls, Fill: a.fillAlternatives}
 }
 
 // jobScanner is the inline scan of a job: each write checks the row of j.
@@ -37,11 +40,51 @@ func (a *app) writeCalls(sid, agent string, calls []owner.ToolCall) func(*sql.Tx
 			event, in.Error = "post-tool-failure", c.Result
 		}
 		moment, block := classify(event, in, c.TS.Format(logx.TimeFormat))
+		if block != nil && c.Alternative != "" {
+			block.Payload["alternative"] = alternativeShape(c.Alternative)
+		}
 		if moment != nil || block != nil {
 			rows = append(rows, callRows{moment, block})
 		}
 	}
 	return func(tx *sql.Tx) (func(), error) { return a.putCalls(tx, sid, rows) }
+}
+
+// alternativeShape is a command as the field alternative holds it (8.1).
+func alternativeShape(command string) string { return cut(shape(command), 120) }
+
+// fillAlternatives sets the alternative of older guard blocks that have none,
+// changes no other column, and queues the guard_line job of each project (A13).
+func (a *app) fillAlternatives(sid string, commands map[string]string) func(*sql.Tx) (func(), error) {
+	for id, command := range commands {
+		commands[id] = alternativeShape(command)
+	}
+	return func(tx *sql.Tx) (func(), error) {
+		var drops []map[string]any
+		for _, id := range slices.Sorted(maps.Keys(commands)) {
+			var project int64
+			err := tx.QueryRow(`UPDATE guard_blocks SET alternative = ?
+				WHERE tool_use_id = ? AND COALESCE(alternative, '') = '' RETURNING project_id`, commands[id], id).Scan(&project)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue // filled since it was read
+			}
+			if err != nil {
+				return nil, err
+			}
+			drop, err := store.QueueGuardLine(tx, project, sid, a.now)
+			if err != nil {
+				return nil, err
+			}
+			if drop != nil {
+				drops = append(drops, drop)
+			}
+		}
+		return func() {
+			for _, drop := range drops {
+				a.logEvent("job_drop", drop)
+			}
+		}, nil
+	}
 }
 
 // putCalls writes the rows and queues the distill job that a new key moment

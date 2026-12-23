@@ -2,7 +2,12 @@ package owner
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"io/fs"
+	"math"
+	"strings"
 	"time"
 )
 
@@ -13,6 +18,8 @@ type ToolCall struct {
 	Failed   bool
 	Result   string    // the text of the result
 	TS       time.Time // of the record of the result
+	// Alternative is the command that worked after a blocked call, "" for none.
+	Alternative string
 }
 
 // pairs gives a call for each tool result of a read. A tool use that is not in
@@ -75,4 +82,138 @@ func pairs(uses map[string]block, path string, got found, now time.Time) ([]Tool
 		}
 	}
 	return out, nil
+}
+
+// The alternative of a blocked call (8.1, ruling W7).
+
+const windowUses = 5 // tool uses after a blocked one
+
+// alternatives reads the complete lines from from to to of a transcript. For
+// each blocked tool use of ids it gives the command of the first Bash tool use,
+// among the 5 tool uses after it, that has a result without an error (A13).
+func alternatives(path string, from, to int64, ids map[string]bool) (map[string]string, error) {
+	after, good := map[string][]block{}, map[string]bool{}
+	has := func(line []byte) bool { return bytes.Contains(line, []byte("tool_use")) }
+	err := between(path, from, to, has, func(r transcriptRecord) {
+		if r.Message == nil {
+			return
+		}
+		for _, b := range blocks(r.Message.Content) {
+			if r.Type == "user" && b.Type == "tool_result" && !b.IsError {
+				good[b.ToolUseID] = true
+			}
+			if r.Type != "assistant" || b.Type != "tool_use" {
+				continue
+			}
+			for id, list := range after {
+				if len(list) < windowUses {
+					after[id] = append(list, b)
+				}
+			}
+			if ids[b.ID] {
+				after[b.ID] = []block{}
+			}
+		}
+	})
+	out := map[string]string{}
+	for id, list := range after {
+		for _, b := range list {
+			var input struct {
+				Command string `json:"command"`
+			}
+			if b.Name == "Bash" && good[b.ID] && json.Unmarshal(b.Input, &input) == nil && input.Command != "" {
+				out[id] = input.Command
+				break
+			}
+		}
+	}
+	return out, err
+}
+
+// setAlternatives gives each blocked call of a read the alternative that the
+// file holds up to the end of the read, for the row that it may insert.
+func setAlternatives(path string, got found, calls []ToolCall) error {
+	ids := map[string]bool{}
+	for _, c := range calls {
+		if c.Failed && strings.HasPrefix(c.Result, "PreToolUse:") {
+			ids[c.ID] = true
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	here := 0 // the blocked tool uses that are in this read
+	for _, r := range got.records {
+		if r.Type != "assistant" || r.Message == nil {
+			continue
+		}
+		for _, b := range blocks(r.Message.Content) {
+			if b.Type == "tool_use" && ids[b.ID] {
+				here++
+			}
+		}
+	}
+	from := got.from
+	if here < len(ids) {
+		from = 0 // a tool use before the cursor (ruling W6)
+	}
+	commands, err := alternatives(path, from, got.off, ids)
+	for i := range calls {
+		calls[i].Alternative = commands[calls[i].ID]
+	}
+	return err
+}
+
+// fill finds in the whole file the alternatives of the older rows of a scan job
+// that have none, and gives them to s.Fill. The 5 tool uses of a row do not
+// change once they are in the file, so a complete window stays empty.
+func (s Scanner) fill(db *sql.DB, r *reading) error {
+	var agent any // NULL for a main transcript
+	if r.agent != "" {
+		agent = r.agent
+	}
+	rows, err := db.Query(`SELECT tool_use_id FROM guard_blocks
+		WHERE sid = ? AND agent_id IS ? AND COALESCE(alternative, '') = ''`, r.sid, agent)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	ids := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		ids[id] = true
+	}
+	if err := rows.Err(); err != nil || len(ids) == 0 {
+		return err
+	}
+	commands, err := alternatives(r.path, 0, math.MaxInt64, ids)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil || len(commands) == 0 {
+		return err
+	}
+	put := s.Fill(r.sid, commands) // the text work is done before the lock
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if s.Fence != nil {
+		if err := s.Fence(tx); err != nil {
+			return err
+		}
+	}
+	logFill, err := put(tx)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	logFill()
+	return nil
 }

@@ -154,7 +154,7 @@ func spoolBlock(records []store.Record, block *store.Record, project sql.NullInt
 func (a *app) logBlock(block *store.Record, project sql.NullInt64) {
 	agent, _ := block.Payload["agent_id"].(string)
 	fields := map[string]any{"sid": block.Payload["sid"], "guard": block.Payload["guard"], "agent_id": agent,
-		"has_alternative": false} // no writer sets alternative yet
+		"has_alternative": block.Payload["alternative"] != nil && block.Payload["alternative"] != ""}
 	if !project.Valid {
 		fields["project"] = nil
 	}

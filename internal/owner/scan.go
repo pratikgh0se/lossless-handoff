@@ -65,6 +65,10 @@ type Scanner struct {
 	// func that it returns writes them in the transaction of the cursor and gives
 	// what logs them after the commit.
 	Calls func(sid, agent string, calls []ToolCall) func(*sql.Tx) (func(), error)
+	// Fill is used by a scan job. It gets the commands that worked after older
+	// blocked calls of a session, by tool use id; the func that it returns is as
+	// that of Calls.
+	Fill func(sid string, commands map[string]string) func(*sql.Tx) (func(), error)
 	// Expired stops an inline scan; nil is the limit of 2 s.
 	Expired func() bool
 	// Whole is set for a scan job: the scan has no time limit, commits in parts
@@ -362,6 +366,9 @@ func (s Scanner) parts(db *sql.DB, u Rules, r *reading, limit int64) (err error)
 			return err
 		}
 		if !got.more {
+			if s.Whole && s.Fill != nil && r.path != "" && !r.distiller {
+				return s.fill(db, r)
+			}
 			return nil
 		}
 		off = got.off
@@ -416,6 +423,9 @@ func (s Scanner) commit(db *sql.DB, r *reading, got found) error {
 			return err
 		}
 		if len(calls) > 0 {
+			if err := setAlternatives(r.path, got, calls); err != nil {
+				return err
+			}
 			putCalls = s.Calls(r.sid, r.agent, calls)
 		}
 	}
