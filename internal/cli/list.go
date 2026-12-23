@@ -66,14 +66,22 @@ func (a *app) list(args []string) error {
 		}
 	}
 
+	// Stored text is cleaned before it is printed, and before it is cut.
+	for _, r := range rows {
+		if *questions {
+			r["text"] = questionText(fmt.Sprint(r["text"]), fmt.Sprint(r["tag"]))
+		} else {
+			deliverColumns(r, "text", "why")
+		}
+	}
 	if *asJSON {
 		return a.printJSON(rows)
 	}
 	for _, r := range rows {
 		if *questions {
-			fmt.Fprintf(a.stdout, "%s %s %s\n", r["id"], r["tag"], oneLine(r["text"]))
+			fmt.Fprintf(a.stdout, "%s %s %s\n", r["id"], r["tag"], r["text"])
 		} else {
-			fmt.Fprintf(a.stdout, "- %s [%s] %s\n", r["id"], r["kind"], cut(oneLine(r["text"]), 100))
+			fmt.Fprintf(a.stdout, "- %s [%s] %s\n", r["id"], r["kind"], cut(fmt.Sprint(r["text"]), 100))
 		}
 	}
 	return nil
@@ -81,6 +89,16 @@ func (a *app) list(args []string) error {
 
 func oneLine(v any) string {
 	return strings.NewReplacer("\r", " ", "\n", " ").Replace(fmt.Sprint(v))
+}
+
+// deliverColumns cleans the stored strings of a row for print (I18). A NULL or a
+// number stays as it is.
+func deliverColumns(row map[string]any, columns ...string) {
+	for _, c := range columns {
+		if s, ok := row[c].(string); ok {
+			row[c] = owner.Deliver(s)
+		}
+	}
 }
 
 // echo is an argument as an unknown_id error shows it: cleaned, then cut.

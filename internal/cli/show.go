@@ -69,9 +69,13 @@ func (a *app) show(args []string) error {
 	}
 	path := store.Path(a.home, key)
 
+	deliverColumns(entry, "text", "why", "labels", "tokens", "status_source")
 	entry["file"] = prefix
 	if entry["sources"], err = query(path, "SELECT quote, source_id, source_kind, verified FROM sources WHERE entry_id = ? ORDER BY id", id); err != nil {
 		return err
+	}
+	for _, source := range entry["sources"].([]map[string]any) {
+		deliverColumns(source, "quote")
 	}
 	// A link or conflict is stored in the file of its newer entry, which may
 	// not be this entry's file.

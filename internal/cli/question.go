@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
@@ -163,6 +165,15 @@ func pendingQuestion(db store.Querier, entryID string) (*question, error) {
 	return q, json.Unmarshal([]byte(fmt.Sprint(r["reasons"])), &q.Reasons)
 }
 
+var lastTag = regexp.MustCompile(` \[q:[0-9a-f]{8}\]$`)
+
+// popupText cleans a stored question text for the pop-up. A last tag stays, also
+// when it is not the row's own tag.
+func popupText(text string) string {
+	suffix := lastTag.FindString(text)
+	return owner.Deliver(strings.TrimSuffix(text, suffix)) + suffix
+}
+
 type askOption struct {
 	Label       string `json:"label"`
 	Description string `json:"description"`
@@ -215,9 +226,9 @@ func (a *app) ask(args []string) error {
 		}
 		return errRefused
 	}
-	input := askQuestion{Question: q.text, Header: "Plot Armor"}
+	input := askQuestion{Question: popupText(q.text), Header: "Plot Armor"}
 	for _, l := range q.options {
-		input.Options = append(input.Options, askOption{Label: l})
+		input.Options = append(input.Options, askOption{Label: owner.Deliver(l)})
 	}
 	return a.printJSON(map[string]any{"questions": []askQuestion{input}})
 }
