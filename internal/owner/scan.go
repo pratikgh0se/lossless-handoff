@@ -366,10 +366,7 @@ func (s Scanner) parts(db *sql.DB, u Rules, r *reading, limit int64) (err error)
 			return err
 		}
 		if !got.more {
-			if s.Whole && s.Fill != nil && r.path != "" && !r.distiller {
-				return s.fill(db, r)
-			}
-			return nil
+			return s.fill(db, r)
 		}
 		off = got.off
 	}

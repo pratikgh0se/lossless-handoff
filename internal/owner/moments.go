@@ -168,6 +168,9 @@ func setAlternatives(path string, got found, calls []ToolCall) error {
 // that have none, and gives them to s.Fill. The 5 tool uses of a row do not
 // change once they are in the file, so a complete window stays empty.
 func (s Scanner) fill(db *sql.DB, r *reading) error {
+	if !s.Whole || s.Fill == nil || r.path == "" || r.distiller {
+		return nil
+	}
 	var agent any // NULL for a main transcript
 	if r.agent != "" {
 		agent = r.agent
