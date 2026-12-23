@@ -174,12 +174,13 @@ func popupText(text string) string {
 	return owner.Deliver(strings.TrimSuffix(text, suffix)) + suffix
 }
 
-// forPopup cleans a stored question, so that it reads as pa ask prints it.
-func (q *question) forPopup() {
-	q.Text = popupText(q.Text)
-	for i, l := range q.Options {
-		q.Options[i] = owner.Deliver(l)
+// forPopup cleans the text and the options of a stored question for the pop-up.
+func forPopup(text string, options []string) (string, []string) {
+	labels := make([]string, len(options))
+	for i, l := range options {
+		labels[i] = owner.Deliver(l)
 	}
+	return popupText(text), labels
 }
 
 type askOption struct {
@@ -234,9 +235,10 @@ func (a *app) ask(args []string) error {
 		}
 		return errRefused
 	}
-	input := askQuestion{Question: popupText(q.text), Header: "Plot Armor"}
-	for _, l := range q.options {
-		input.Options = append(input.Options, askOption{Label: owner.Deliver(l)})
+	text, labels := forPopup(q.text, q.options)
+	input := askQuestion{Question: text, Header: "Plot Armor"}
+	for _, l := range labels {
+		input.Options = append(input.Options, askOption{Label: l})
 	}
 	return a.printJSON(map[string]any{"questions": []askQuestion{input}})
 }

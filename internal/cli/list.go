@@ -73,10 +73,10 @@ func (a *app) list(args []string) error {
 // printed, and before it is cut.
 func (a *app) printList(rows []map[string]any, questions, asJSON bool) error {
 	for _, r := range rows {
-		text := questionText(fmt.Sprint(r["text"]), fmt.Sprint(r["tag"]))
+		text, tag := fmt.Sprint(r["text"]), fmt.Sprint(r["tag"])
 		deliverRow(r)
 		if questions { // its own tag stays
-			r["text"] = text
+			r["text"] = questionText(text, tag)
 		}
 	}
 	if asJSON {

@@ -111,7 +111,7 @@ func (a *app) printEntry(entry map[string]any) {
 			}
 			value = strings.Join(parts, " ")
 		}
-		fmt.Fprintf(a.stdout, "%s: %s\n", k, oneLine(value))
+		fmt.Fprintf(a.stdout, "%s: %v\n", k, value)
 	}
 }
 

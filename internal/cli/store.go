@@ -462,7 +462,7 @@ func (a *app) duplicated(in *stored, res *saveResult, dup candidate, target stri
 			return err
 		}
 		if q != nil {
-			q.forPopup()
+			q.Text, q.Options = forPopup(q.Text, q.Options)
 			res.Ask = q
 		}
 	}
