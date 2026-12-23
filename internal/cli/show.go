@@ -78,15 +78,11 @@ func (a *app) show(args []string) error {
 	return nil
 }
 
-// fillEntry cleans the stored text of an entry for print and adds its sources,
-// links, conflicts and successor.
+// fillEntry adds the sources, links, conflicts and successor of an entry, and
+// cleans each stored string for print.
 func (a *app) fillEntry(entry map[string]any, path, id string) (err error) {
-	deliverColumns(entry, "text", "why", "labels", "tokens", "status_source")
 	if entry["sources"], err = query(path, "SELECT quote, source_id, source_kind, verified FROM sources WHERE entry_id = ? ORDER BY id", id); err != nil {
 		return err
-	}
-	for _, source := range entry["sources"].([]map[string]any) {
-		deliverColumns(source, "quote")
 	}
 	// A link or conflict is stored in the file of its newer entry, which may
 	// not be this entry's file.
@@ -97,6 +93,7 @@ func (a *app) fillEntry(entry map[string]any, path, id string) (err error) {
 		return err
 	}
 	entry["resolved_to"], err = a.resolve(id)
+	deliverRow(entry)
 	return err
 }
 

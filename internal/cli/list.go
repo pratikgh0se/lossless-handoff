@@ -73,10 +73,10 @@ func (a *app) list(args []string) error {
 // printed, and before it is cut.
 func (a *app) printList(rows []map[string]any, questions, asJSON bool) error {
 	for _, r := range rows {
-		if questions {
-			r["text"] = questionText(fmt.Sprint(r["text"]), fmt.Sprint(r["tag"]))
-		} else {
-			deliverColumns(r, "text", "why")
+		text := questionText(fmt.Sprint(r["text"]), fmt.Sprint(r["tag"]))
+		deliverRow(r)
+		if questions { // its own tag stays
+			r["text"] = text
 		}
 	}
 	if asJSON {
@@ -96,12 +96,17 @@ func oneLine(v any) string {
 	return strings.NewReplacer("\r", " ", "\n", " ").Replace(fmt.Sprint(v))
 }
 
-// deliverColumns cleans the stored strings of a row for print (I18). A NULL or a
-// number stays as it is.
-func deliverColumns(row map[string]any, columns ...string) {
-	for _, c := range columns {
-		if s, ok := row[c].(string); ok {
-			row[c] = owner.Deliver(s)
+// deliverRow cleans each stored string of a row for print (I18): SQLite can hold
+// text in a time or a number column too. A NULL or a number stays as it is.
+func deliverRow(row map[string]any) {
+	for c, v := range row {
+		switch v := v.(type) {
+		case string:
+			row[c] = owner.Deliver(v)
+		case []map[string]any:
+			for _, r := range v {
+				deliverRow(r)
+			}
 		}
 	}
 }

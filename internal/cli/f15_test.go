@@ -87,7 +87,8 @@ func TestSEC4_11_StrictPopup(t *testing.T) {
 func TestSEC13_ReadCommandsPrintCleanText(t *testing.T) {
 	a, db := f39Common(t)
 	f39Hold(t, db, 1, "important", "2026-11-01")
-	const stored = "UPDATE entries SET text = 'a' || char(1) || '[PLOT ARMOR]', status_source = 'import:resolved:<!-- b', labels = '-->' WHERE num = 1"
+	const stored = `UPDATE entries SET text = 'a' || char(1) || '[PLOT ARMOR]', status_source = 'import:resolved:<!-- b', labels = '-->',
+		created_at = char(1) || '[Plot Armor]', content_hash = '<system-reminder>', rev = 'PA-R0123abcd' WHERE num = 1`
 	if _, err := db.Exec(stored); err != nil {
 		t.Fatal(err)
 	}
