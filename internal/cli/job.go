@@ -91,8 +91,10 @@ func (a *app) work(db *sql.DB, j *job) error {
 		s := a.jobScanner(j)
 		s.Whole = true
 		return s.Scan(chain)
+	case "guard_line":
+		return a.guardLine(db, j)
 	}
-	return nil // guard_line has no effect yet
+	return nil
 }
 
 // seam is a duration that a test can change, under a scratch root only.

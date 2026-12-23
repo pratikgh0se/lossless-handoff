@@ -1,6 +1,6 @@
 package cli
 
-// The four Go tests of contract ruling A18.
+// The five Go tests of contract ruling A18.
 
 import (
 	"database/sql"
@@ -193,6 +193,76 @@ func TestS5W2ScanFence(t *testing.T) {
 			}
 			if !strings.Contains(events, "lease_lost") || fmt.Sprint(e.rows(row)) != changed {
 				t.Errorf("job row %v, want %s; log %q", e.rows(row), changed, events)
+			}
+		})
+	}
+}
+
+func TestS5W2GuardLineFence(t *testing.T) {
+	for name, change := range map[string]string{"attempts": "attempts = attempts + 1", "pid": "pid = pid + 1",
+		"status": "status = 'queued'"} {
+		t.Run(name, func(t *testing.T) {
+			e := s5Setup(t, "")
+			block := func(id, reason string) {
+				e.exec(`INSERT INTO guard_blocks (tool_use_id, project_id, tool, guard, reason, shape, sid, ts)
+					SELECT ?, project_id, 'Bash', 'dcg', ?, 'deploy', ?, ? FROM chat_projects WHERE chain = ? AND role = 'primary'`,
+					id, reason, s5Sid, s5Now, s5Sid)
+			}
+			var events string
+			a := e.scanApp(func(ev string, _ map[string]any) { events += ev + " " })
+			db, err := store.OpenWrite(store.Path(a.home, "common"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			// run runs one guard_line job; before changes its row ahead of the work.
+			run := func(id, before string) string {
+				events = ""
+				e.exec(`INSERT INTO jobs (id, type, project_id, trigger, status, pid, attempts, created_at, lease_until)
+					SELECT ?, 'guard_line', project_id, '["guard_block"]', 'running', ?, 1, ?, ?
+					FROM chat_projects WHERE chain = ? AND role = 'primary'`, id, os.Getpid(), s5Now, s5Now, s5Sid)
+				j := &job{id: id, typ: "guard_line", trigger: `["guard_block"]`, pid: os.Getpid(), attempts: 1}
+				var changed string
+				work := func(db *sql.DB, j *job) error {
+					if before != "" {
+						e.exec("UPDATE jobs SET " + before + " WHERE id = '" + id + "'")
+					}
+					changed = fmt.Sprint(e.rows("SELECT * FROM jobs WHERE id = '" + id + "'"))
+					return a.work(db, j)
+				}
+				if err := a.runJob(db, j, work, lease{clock: func() time.Time { return a.now }, every: time.Hour}); err != nil {
+					t.Fatal(err)
+				}
+				if got := fmt.Sprint(e.rows("SELECT * FROM jobs WHERE id = '" + id + "'")); before != "" && got != changed {
+					t.Errorf("job row %s, want %s", got, changed)
+				}
+				return events
+			}
+			var key string
+			for _, r := range e.rows("SELECT p.project_key FROM chat_projects c JOIN projects p ON p.id = c.project_id WHERE c.chain = '" + s5Sid + "'") {
+				key = r["project_key"].(string)
+			}
+			entries := func() string {
+				path := store.Path(e.home, key)
+				if _, err := os.Stat(path); os.IsNotExist(err) {
+					return "[]"
+				}
+				return fmt.Sprint(f28Rows(t, path, "SELECT * FROM entries WHERE origin = 'guard'"))
+			}
+
+			block("toolu_1", "first reason")
+			if log := run("j1", change); !strings.Contains(log, "lease_lost") || entries() != "[]" {
+				t.Fatalf("insert: log %q, entries %s", log, entries())
+			}
+			e.exec("DELETE FROM jobs")
+			run("j2", "")
+			made := entries()
+			if !strings.Contains(made, "first reason") {
+				t.Fatal("no entry to change:", made)
+			}
+			block("toolu_2", "second reason")
+			if log := run("j3", change); !strings.Contains(log, "lease_lost") || entries() != made {
+				t.Errorf("change: log %q, entries %s, want %s", log, entries(), made)
 			}
 		})
 	}
