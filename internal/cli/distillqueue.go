@@ -13,6 +13,7 @@ import (
 
 	"github.com/pratikgh0se/lossless-handoff/internal/config"
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
@@ -72,8 +73,9 @@ func (a *app) hookJobs(event string, in hookInput) {
 
 // scanTrigger names the scan trigger of a hook event and says if a scan job is
 // due: always before a compaction and at the end, at a prompt only when the main
-// transcript grew by scanBytes past its cursor. It does not read the mode (1.2).
-func scanTrigger(db *sql.DB, event, transcript string) (string, bool, error) {
+// transcript grew by scanBytes past its cursor. A file that the scan does not read
+// has no cursor, so it makes none due at a prompt. It does not read the mode (1.2).
+func scanTrigger(db *sql.DB, event, sid, transcript string) (string, bool, error) {
 	switch event {
 	case "pre-compact":
 		return "pre_compact", true, nil
@@ -89,7 +91,8 @@ func scanTrigger(db *sql.DB, event, transcript string) (string, bool, error) {
 		if size < off {
 			off = 0 // the file was rewritten: all of it is unread
 		}
-		return "prompt", size-off >= scanBytes, nil
+		due := size-off >= scanBytes && owner.OwnFile(transcript, sid)
+		return "prompt", due, nil
 	}
 	return "", false, nil
 }
@@ -107,7 +110,7 @@ func (a *app) queueFromHook(event string, in hookInput, keyMoment bool) error {
 	}
 	defer db.Close()
 	// Read before the write lock: most prompts make no job due.
-	scanName, scan, err := scanTrigger(db, event, in.Transcript)
+	scanName, scan, err := scanTrigger(db, event, in.SessionID, in.Transcript)
 	if err != nil || !scan && !distill {
 		return errors.Join(modeErr, err)
 	}

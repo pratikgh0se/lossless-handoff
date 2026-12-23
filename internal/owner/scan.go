@@ -277,14 +277,17 @@ func (f *typedFacts) add(r transcriptRecord) {
 	f.human = f.human || r.human()
 }
 
+// OwnFile reports a transcript path with the name of the session. A subagent file
+// has another name.
+func OwnFile(path, sid string) bool { return filepath.Base(path) == sid+".jsonl" }
+
 func (s Scanner) scan(db *sql.DB, u Rules, chain string, one session, limit int64) error {
-	// A session is its own transcript file; a subagent file has another name.
 	path := one.transcript
 	if path != "" && !paths.InClaudeProjects(path) {
 		s.Log("transcript_outside", map[string]any{"sid": one.sid, "chain": chain})
 		path = "" // read as empty
 	}
-	if filepath.Base(path) != one.sid+".jsonl" {
+	if !OwnFile(path, one.sid) {
 		path = ""
 	}
 	r := newReading(chain, path, one)

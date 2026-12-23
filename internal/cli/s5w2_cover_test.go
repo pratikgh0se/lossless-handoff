@@ -438,3 +438,30 @@ func TestS5W2GuardWordOfAnotherLine(t *testing.T) {
 		}
 	}
 }
+
+// A prompt queues no scan job for a transcript that the scan does not read: it
+// gets no cursor, so each later prompt would queue one again.
+func TestS5W2PromptScanOfAFileThatIsNotRead(t *testing.T) {
+	for name, path := range map[string]func(e s5Env) string{
+		"other name": func(e s5Env) string { return filepath.Join(filepath.Dir(e.transcript), "other.jsonl") },
+		"outside":    func(e s5Env) string { return filepath.Join(e.home, filepath.Base(e.transcript)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := s5Setup(t, "")
+			e.exec("DELETE FROM jobs")
+			e.write(e.transcript, e.read(e.transcript)+strings.Repeat(" ", 70000)+"\n", 0o600)
+			e.write(path(e), e.read(e.transcript), 0o600)
+			own := e.transcript
+			e.transcript = path(e)
+			e.hook("prompt", "UserPromptSubmit")
+			if got := e.scans(); got != 0 {
+				t.Errorf("%d scan jobs, want 0", got)
+			}
+			e.transcript = own
+			e.hook("prompt", "UserPromptSubmit")
+			if got := e.scans(); got != 1 {
+				t.Errorf("%d scan jobs of the own file, want 1", got)
+			}
+		})
+	}
+}

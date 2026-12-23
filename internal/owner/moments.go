@@ -93,6 +93,7 @@ const windowUses = 5 // tool uses after a blocked one
 // among the 5 tool uses after it, that has a result without an error (A13).
 func alternatives(path string, from, to int64, ids map[string]bool) (map[string]string, error) {
 	after, good := map[string][]block{}, map[string]bool{}
+	open := map[string]bool{} // the blocked calls whose window is not full
 	has := func(line []byte) bool { return bytes.Contains(line, []byte("tool_use")) }
 	err := between(path, from, to, has, func(r transcriptRecord) {
 		if r.Message == nil {
@@ -105,13 +106,13 @@ func alternatives(path string, from, to int64, ids map[string]bool) (map[string]
 			if r.Type != "assistant" || b.Type != "tool_use" {
 				continue
 			}
-			for id, list := range after {
-				if len(list) < windowUses {
-					after[id] = append(list, b)
+			for id := range open {
+				if after[id] = append(after[id], b); len(after[id]) == windowUses {
+					delete(open, id)
 				}
 			}
 			if _, again := after[b.ID]; ids[b.ID] && !again {
-				after[b.ID] = []block{}
+				after[b.ID], open[b.ID] = []block{}, true
 			}
 		}
 	})
