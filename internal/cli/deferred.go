@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
@@ -179,6 +180,7 @@ func (a *app) openConflict(db store.Querier, id string) (*conflict, error) {
 	if s := old[0]["status"]; s != "active" && s != "proposed" {
 		return nil, nil
 	}
-	c.OldText, c.OldWhy = fmt.Sprint(old[0]["text"]), fmt.Sprint(old[0]["why"])
+	// The old entry's words are cleaned before they go into a new question.
+	c.OldText, c.OldWhy = owner.Deliver(fmt.Sprint(old[0]["text"])), owner.Deliver(fmt.Sprint(old[0]["why"]))
 	return c, nil
 }

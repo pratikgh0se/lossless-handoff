@@ -47,7 +47,10 @@ func Deliver(s string) string { return delivery.ReplaceAllString(Flatten(s), "[x
 func clean(s string) string { return mask(reserved.ReplaceAllString(Flatten(s), "[x]")) }
 
 // Clean makes text that code takes from a file safe to store (4.2).
-func Clean(s string) string { return strings.ReplaceAll(clean(s), "[q:", "[x]") }
+func Clean(s string) string { return tagOpen.ReplaceAllString(clean(s), "[x]") }
+
+// tagOpen is the start of a question tag, in any letter case.
+var tagOpen = regexp.MustCompile(`(?i)\[q:`)
 
 // Mask replaces each B.1 secret of s.
 func Mask(s string) string { return mask(s) }

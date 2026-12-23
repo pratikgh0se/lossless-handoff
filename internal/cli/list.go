@@ -66,14 +66,27 @@ func (a *app) list(args []string) error {
 		}
 	}
 
-	if *asJSON {
+	return a.printList(rows, *questions, *asJSON)
+}
+
+// printList prints entries or questions. Stored text is cleaned before it is
+// printed, and before it is cut.
+func (a *app) printList(rows []map[string]any, questions, asJSON bool) error {
+	for _, r := range rows {
+		text, tag := fmt.Sprint(r["text"]), fmt.Sprint(r["tag"])
+		deliverRow(r)
+		if questions { // its own tag stays
+			r["text"] = questionText(text, tag)
+		}
+	}
+	if asJSON {
 		return a.printJSON(rows)
 	}
 	for _, r := range rows {
-		if *questions {
-			fmt.Fprintf(a.stdout, "%s %s %s\n", r["id"], r["tag"], oneLine(r["text"]))
+		if questions {
+			fmt.Fprintf(a.stdout, "%s %s %s\n", r["id"], r["tag"], r["text"])
 		} else {
-			fmt.Fprintf(a.stdout, "- %s [%s] %s\n", r["id"], r["kind"], cut(oneLine(r["text"]), 100))
+			fmt.Fprintf(a.stdout, "- %s [%s] %s\n", r["id"], r["kind"], cut(fmt.Sprint(r["text"]), 100))
 		}
 	}
 	return nil
@@ -81,6 +94,21 @@ func (a *app) list(args []string) error {
 
 func oneLine(v any) string {
 	return strings.NewReplacer("\r", " ", "\n", " ").Replace(fmt.Sprint(v))
+}
+
+// deliverRow cleans each stored string of a row for print (I18): SQLite can hold
+// text in a time or a number column too. A NULL or a number stays as it is.
+func deliverRow(row map[string]any) {
+	for c, v := range row {
+		switch v := v.(type) {
+		case string:
+			row[c] = owner.Deliver(v)
+		case []map[string]any:
+			for _, r := range v {
+				deliverRow(r)
+			}
+		}
+	}
 }
 
 // echo is an argument as an unknown_id error shows it: cleaned, then cut.
