@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
@@ -196,6 +197,7 @@ func TestS5W2ScanFence(t *testing.T) {
 			}
 		})
 	}
+	t.Run("one transaction", scanInOneTransaction)
 }
 
 func TestS5W2GuardLineFence(t *testing.T) {
@@ -265,5 +267,105 @@ func TestS5W2GuardLineFence(t *testing.T) {
 				t.Errorf("change: log %q, entries %s, want %s", log, entries(), made)
 			}
 		})
+	}
+	t.Run("one transaction", guardLineInOneTransaction)
+}
+
+// The check and the write are in one transaction, also for the fill of an
+// older row: no other process can take the job between them.
+func scanInOneTransaction(t *testing.T) {
+	e := s5Setup(t, "")
+	main := e.read(e.transcript)
+	e.scanPairs(1, 0, false)
+	good := strings.ReplaceAll(strings.TrimPrefix(e.read(e.transcript), main), "toolu_0000", "toolu_good")
+	e.write(e.transcript, main, 0o600)
+	e.scanPairs(1, 0, true)
+	if err := e.scanApp(nil).scanner().Scan(s5Sid); err != nil { // the row to fill
+		t.Fatal(err)
+	}
+	e.write(e.transcript, e.read(e.transcript)+good, 0o600)
+	s := e.scanApp(nil).scanner()
+	s.Whole = true
+	var checked *sql.Tx
+	s.Fence = func(tx *sql.Tx) error { checked = tx; return nil }
+	wrote := map[string]bool{}
+	same := func(name string, put func(*sql.Tx) (func(), error)) func(*sql.Tx) (func(), error) {
+		return func(tx *sql.Tx) (func(), error) {
+			if wrote[name] = true; tx != checked {
+				t.Errorf("%s: the check was not in the transaction of the write", name)
+			}
+			return put(tx)
+		}
+	}
+	calls, fill := s.Calls, s.Fill
+	s.Calls = func(sid, agent string, list []owner.ToolCall) func(*sql.Tx) (func(), error) {
+		return same("calls", calls(sid, agent, list))
+	}
+	s.Fill = func(sid string, commands map[string]string) func(*sql.Tx) (func(), error) {
+		return same("fill", fill(sid, commands))
+	}
+	if err := s.Scan(s5Sid); err != nil || !wrote["calls"] || !wrote["fill"] {
+		t.Errorf("error %v, writes %v", err, wrote)
+	}
+}
+
+// The job row stays locked from the check to the write of the project file.
+func guardLineInOneTransaction(t *testing.T) {
+	e := s5Setup(t, "")
+	e.exec(`INSERT INTO guard_blocks (tool_use_id, project_id, tool, guard, reason, shape, sid, ts)
+		VALUES ('toolu_1', ?, 'Bash', 'dcg', 'r', 'deploy', ?, ?)`, e.project, s5Sid, s5Now)
+	e.exec(`INSERT INTO jobs (id, type, project_id, trigger, status, pid, attempts, created_at, lease_until)
+		VALUES ('j', 'guard_line', ?, '["guard_block"]', 'running', ?, 1, ?, ?)`, e.project, os.Getpid(), s5Now, s5Now)
+	key := e.rows("SELECT project_key FROM projects WHERE id = " + fmt.Sprint(e.project))[0]["project_key"].(string)
+	p := store.Project{ID: e.project.(int64), Key: key}
+	file, err := store.OpenProject(e.home, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	held, err := file.Begin() // the job waits at its write of the project file
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback()
+	a := e.scanApp(nil)
+	db, err := store.OpenWrite(store.Path(e.home, "common"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	done := make(chan error, 1)
+	go func() {
+		done <- a.work(db, &job{id: "j", typ: "guard_line", pid: os.Getpid(), attempts: 1})
+	}()
+	other, err := sql.Open("sqlite", "file:"+store.Path(e.home, "common")+"?_txlock=immediate&_pragma=busy_timeout(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	locked := func() bool {
+		tx, err := other.Begin()
+		if err == nil {
+			_ = tx.Rollback()
+		}
+		return err != nil
+	}
+	for start := time.Now(); !locked(); time.Sleep(time.Millisecond) {
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("the job does not lock its row before it writes")
+		}
+	}
+	for range 20 {
+		time.Sleep(20 * time.Millisecond)
+		if !locked() {
+			t.Fatal("another process can take the job before the write")
+		}
+	}
+	_ = held.Rollback()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f28Rows(t, store.Path(e.home, key), "SELECT id FROM entries WHERE origin = 'guard'")); n != 1 {
+		t.Errorf("%d entries", n)
 	}
 }

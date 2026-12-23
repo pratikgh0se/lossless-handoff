@@ -63,15 +63,9 @@ func (a *app) guardLine(db *sql.DB, j *job) error {
 		return err
 	}
 	defer ftx.Rollback()
-	var skips []map[string]any
-	for _, guard := range slices.Sorted(maps.Keys(texts)) {
-		skipped, err := a.putGuardLine(ftx, p.ID, guard, texts[guard])
-		if err != nil {
-			return err
-		}
-		if skipped != "" {
-			skips = append(skips, map[string]any{"project": p.Prefix, "guard": guard, "entry_id": skipped})
-		}
+	skips, err := a.putGuardLines(ftx, p, texts)
+	if err != nil {
+		return err
 	}
 	if err := ftx.Commit(); err != nil {
 		return err
@@ -80,6 +74,28 @@ func (a *app) guardLine(db *sql.DB, j *job) error {
 		a.logEvent("guard_line_skip", skip)
 	}
 	return nil
+}
+
+// putGuardLines writes the line of each guard of texts. It gives the
+// guard_line_skip fields of each guard whose entry is archived.
+func (a *app) putGuardLines(ftx *sql.Tx, p store.Project, texts map[string]string) (skips []map[string]any, err error) {
+	entries, err := guardEntries(ftx)
+	if err != nil {
+		return nil, err
+	}
+	for _, guard := range slices.Sorted(maps.Keys(texts)) {
+		var entry *guardEntry
+		if e, ok := entries[guard]; ok {
+			entry = &e
+			if e.status == "archived" {
+				skips = append(skips, map[string]any{"project": p.Prefix, "guard": guard, "entry_id": e.id})
+			}
+		}
+		if err := a.putGuardLine(ftx, p.ID, entry, texts[guard]); err != nil {
+			return nil, err
+		}
+	}
+	return skips, nil
 }
 
 // guardTexts gives the text of the line of each guard that has a block.
@@ -93,7 +109,7 @@ func guardTexts(tx *sql.Tx, project int64) (map[string]string, error) {
 	seen := map[[2]string]*reasonBlocks{}
 	for _, row := range rows { // the oldest first
 		field := func(name string) string { s, _ := row[name].(string); return s }
-		guard := owner.Clean(field("guard"))
+		guard := guardWord(field("guard"))
 		key := [2]string{guard, field("reason")}
 		g := seen[key]
 		if g == nil {
@@ -127,7 +143,7 @@ func guardText(guard string, groups []*reasonBlocks) string {
 		}
 		parts = append(parts, part+")")
 	}
-	head := "Guard " + guard + " blocks here: "
+	head := guardHead(guard)
 	room := guardLineMax - len(head) - len("; ")*(len(parts)-1)
 	// limit is the largest length of a part with which all parts fit.
 	limit := room
@@ -148,41 +164,65 @@ func guardText(guard string, groups []*reasonBlocks) string {
 	return head + strings.Join(parts, "; ")
 }
 
-// putGuardLine writes the line of one guard into its project file. An entry
-// changes only when its text does. skipped is the id of an archived entry, which
-// is not changed and not replaced.
-func (a *app) putGuardLine(tx *sql.Tx, project int64, guard, text string) (skipped string, err error) {
-	var id, old, kind, why, priority, status string
-	var hold, rev int
-	head := "Guard " + guard + " blocks here: "
-	err = tx.QueryRow(`SELECT id, text, kind, why, priority, status, hold, rev FROM entries
-		WHERE origin = 'guard' AND instr(text, ?) = 1`, head).Scan(&id, &old, &kind, &why, &priority, &status, &hold, &rev)
-	found := err == nil
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", err
+// guardHead starts the text of an entry. A guard is one word with no space
+// (guardWord), so the text of each entry names one guard.
+func guardHead(guard string) string { return "Guard " + guard + " blocks here: " }
+
+// guardWord is a stored guard as the text shows it. The cleaning can make a space
+// of a control character; a space could make a guard pass for another one.
+func guardWord(stored string) string { return strings.ReplaceAll(owner.Clean(stored), " ", "_") }
+
+// guardEntry is the entry of a guard, in any status.
+type guardEntry struct {
+	id, text, kind, why, priority, status string
+	hold, rev                             int
+}
+
+// guardEntries gives the entries of origin guard of a project file by guard.
+func guardEntries(tx *sql.Tx) (map[string]guardEntry, error) {
+	rows, err := tx.Query(`SELECT id, text, kind, why, priority, status, hold, rev FROM entries
+		WHERE origin = 'guard' ORDER BY num DESC`)
+	if err != nil {
+		return nil, err
 	}
-	if found && status == "archived" {
-		return id, nil
+	defer rows.Close()
+	out := map[string]guardEntry{}
+	for rows.Next() {
+		var e guardEntry
+		if err := rows.Scan(&e.id, &e.text, &e.kind, &e.why, &e.priority, &e.status, &e.hold, &e.rev); err != nil {
+			return nil, err
+		}
+		guard, _, ok := strings.Cut(strings.TrimPrefix(e.text, "Guard "), " blocks here: ")
+		if ok && strings.HasPrefix(e.text, guardHead(guard)) {
+			out[guard] = e
+		}
 	}
-	if found && old == text {
-		return "", nil
+	return out, rows.Err()
+}
+
+// putGuardLine writes the line of one guard into its project file. e is its
+// entry, nil for none. An entry changes only when its text does, and an archived
+// one never.
+func (a *app) putGuardLine(tx *sql.Tx, project int64, e *guardEntry, text string) error {
+	if e != nil && (e.status == "archived" || e.text == text) {
+		return nil
 	}
 	now := a.clock().Format(logx.TimeFormat)
 	tokens, neg := strings.Join(textrules.Tokens(text), " "), textrules.Negative(text)
-	if found {
-		_, err = tx.Exec(`UPDATE entries SET text = ?, tokens = ?, neg = ?, rev = ?, changed_at = ?, changed_chain = 'code',
-			content_hash = ? WHERE id = ?`, text, tokens, neg, rev+1, now,
-			store.ContentHash(kind, text, why, priority, status, hold, rev+1), id)
-		return "", err
+	if e != nil {
+		_, err := tx.Exec(`UPDATE entries SET text = ?, tokens = ?, neg = ?, rev = ?, changed_at = ?, changed_chain = 'code',
+			content_hash = ? WHERE id = ?`, text, tokens, neg, e.rev+1, now,
+			store.ContentHash(e.kind, text, e.why, e.priority, e.status, e.hold, e.rev+1), e.id)
+		return err
 	}
 	id, num, err := store.NextEntryID(tx)
 	if err != nil {
-		return "", err
+		return err
 	}
 	_, err = tx.Exec(`INSERT INTO entries (id, project_id, num, kind, text, why, tokens, neg, priority, status, hold,
 		trust, origin, created_at, changed_at, changed_chain, status_source, content_hash)
 		VALUES (?, ?, ?, 'dead_end', ?, ?, ?, ?, 'normal', 'active', 0, 'code', 'guard', ?, ?, 'code', 'code', ?)`,
 		id, project, num, text, guardLineWhy, tokens, neg, now, now,
 		store.ContentHash("dead_end", text, guardLineWhy, "normal", "active", 0, 1))
-	return "", err
+	return err
 }

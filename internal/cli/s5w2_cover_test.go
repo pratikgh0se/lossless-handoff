@@ -401,3 +401,40 @@ func TestS5W2RepeatedBlockedUse(t *testing.T) {
 		t.Errorf("rows %v, want 1 with no alternative", rows)
 	}
 }
+
+// A guard word that reads as the start of the line of another guard does not
+// take the entry of that guard.
+func TestS5W2GuardWordOfAnotherLine(t *testing.T) {
+	e := s5Setup(t, "")
+	for i, guard := range []string{"a\vblocks\vhere:\vx", "a", "ab"} {
+		e.exec(`INSERT INTO guard_blocks (tool_use_id, project_id, tool, guard, reason, shape, sid, ts)
+			VALUES (?, ?, 'Bash', ?, ?, 'deploy', ?, ?)`, "toolu_"+string(rune('1'+i)), e.project, guard, "reason", s5Sid, s5Now)
+	}
+	key := e.rows("SELECT p.project_key FROM projects p JOIN chat_projects c ON c.project_id = p.id")
+	lines := func() (out []string) {
+		for _, r := range f28Rows(t, store.Path(e.home, key[0]["project_key"].(string)),
+			"SELECT text, rev FROM entries WHERE origin = 'guard' ORDER BY text") {
+			if r["rev"] != int64(1) {
+				t.Errorf("rev %v of %v", r["rev"], r["text"])
+			}
+			out = append(out, r["text"].(string))
+		}
+		return out
+	}
+	want := []string{"Guard a blocks here: reason (e.g. deploy)", "Guard a_blocks_here:_x blocks here: reason (e.g. deploy)",
+		"Guard ab blocks here: reason (e.g. deploy)"}
+	for range 2 {
+		e.exec("DELETE FROM jobs")
+		e.exec(`INSERT INTO jobs (id, type, project_id, trigger, status, pid, attempts, created_at, lease_until)
+			VALUES ('j', 'guard_line', ?, '["guard_block"]', 'running', ?, 1, ?, ?)`, e.project, os.Getpid(), s5Now, s5Now)
+		db, err := store.OpenWrite(store.Path(e.home, "common"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = e.scanApp(nil).work(db, &job{id: "j", typ: "guard_line", pid: os.Getpid(), attempts: 1})
+		db.Close()
+		if got := lines(); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("error %v, lines %q", err, got)
+		}
+	}
+}
