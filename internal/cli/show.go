@@ -67,10 +67,21 @@ func (a *app) show(args []string) error {
 		}
 		id = fmt.Sprint(entry["id"])
 	}
-	path := store.Path(a.home, key)
-
-	deliverColumns(entry, "text", "why", "labels", "tokens", "status_source")
 	entry["file"] = prefix
+	if err := a.fillEntry(entry, store.Path(a.home, key), id); err != nil {
+		return err
+	}
+	if *asJSON {
+		return a.printJSON(entry)
+	}
+	a.printEntry(entry)
+	return nil
+}
+
+// fillEntry cleans the stored text of an entry for print and adds its sources,
+// links, conflicts and successor.
+func (a *app) fillEntry(entry map[string]any, path, id string) (err error) {
+	deliverColumns(entry, "text", "why", "labels", "tokens", "status_source")
 	if entry["sources"], err = query(path, "SELECT quote, source_id, source_kind, verified FROM sources WHERE entry_id = ? ORDER BY id", id); err != nil {
 		return err
 	}
@@ -85,13 +96,12 @@ func (a *app) show(args []string) error {
 	if entry["conflicts"], err = a.queryAll("SELECT id, new_id, old_id, type, status FROM conflicts WHERE new_id = ?1 OR old_id = ?1", id); err != nil {
 		return err
 	}
-	if entry["resolved_to"], err = a.resolve(id); err != nil {
-		return err
-	}
+	entry["resolved_to"], err = a.resolve(id)
+	return err
+}
 
-	if *asJSON {
-		return a.printJSON(entry)
-	}
+// printEntry prints one line for each field, in the order of the names.
+func (a *app) printEntry(entry map[string]any) {
 	for _, k := range slices.Sorted(maps.Keys(entry)) {
 		value := entry[k]
 		switch v := value.(type) {
@@ -106,7 +116,6 @@ func (a *app) show(args []string) error {
 		}
 		fmt.Fprintf(a.stdout, "%s: %s\n", k, oneLine(value))
 	}
-	return nil
 }
 
 // entry reads one entry of a store file, or nil. A project without a file yet

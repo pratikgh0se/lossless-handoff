@@ -66,19 +66,24 @@ func (a *app) list(args []string) error {
 		}
 	}
 
-	// Stored text is cleaned before it is printed, and before it is cut.
+	return a.printList(rows, *questions, *asJSON)
+}
+
+// printList prints entries or questions. Stored text is cleaned before it is
+// printed, and before it is cut.
+func (a *app) printList(rows []map[string]any, questions, asJSON bool) error {
 	for _, r := range rows {
-		if *questions {
+		if questions {
 			r["text"] = questionText(fmt.Sprint(r["text"]), fmt.Sprint(r["tag"]))
 		} else {
 			deliverColumns(r, "text", "why")
 		}
 	}
-	if *asJSON {
+	if asJSON {
 		return a.printJSON(rows)
 	}
 	for _, r := range rows {
-		if *questions {
+		if questions {
 			fmt.Fprintf(a.stdout, "%s %s %s\n", r["id"], r["tag"], r["text"])
 		} else {
 			fmt.Fprintf(a.stdout, "- %s [%s] %s\n", r["id"], r["kind"], cut(fmt.Sprint(r["text"]), 100))

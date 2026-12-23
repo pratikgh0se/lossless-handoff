@@ -174,6 +174,14 @@ func popupText(text string) string {
 	return owner.Deliver(strings.TrimSuffix(text, suffix)) + suffix
 }
 
+// forPopup cleans a stored question, so that it reads as pa ask prints it.
+func (q *question) forPopup() {
+	q.Text = popupText(q.Text)
+	for i, l := range q.Options {
+		q.Options[i] = owner.Deliver(l)
+	}
+}
+
 type askOption struct {
 	Label       string `json:"label"`
 	Description string `json:"description"`

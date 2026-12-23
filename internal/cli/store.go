@@ -462,11 +462,7 @@ func (a *app) duplicated(in *stored, res *saveResult, dup candidate, target stri
 			return err
 		}
 		if q != nil {
-			// A stored question goes to the pop-up as pa ask prints it.
-			q.Text = popupText(q.Text)
-			for i, l := range q.Options {
-				q.Options[i] = owner.Deliver(l)
-			}
+			q.forPopup()
 			res.Ask = q
 		}
 	}
