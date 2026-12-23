@@ -110,7 +110,7 @@ func alternatives(path string, from, to int64, ids map[string]bool) (map[string]
 					after[id] = append(list, b)
 				}
 			}
-			if ids[b.ID] {
+			if _, again := after[b.ID]; ids[b.ID] && !again {
 				after[b.ID] = []block{}
 			}
 		}
@@ -142,19 +142,19 @@ func setAlternatives(path string, got found, calls []ToolCall) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	here := 0 // the blocked tool uses that are in this read
+	here := map[string]bool{} // the blocked tool uses that are in this read
 	for _, r := range got.records {
 		if r.Type != "assistant" || r.Message == nil {
 			continue
 		}
 		for _, b := range blocks(r.Message.Content) {
 			if b.Type == "tool_use" && ids[b.ID] {
-				here++
+				here[b.ID] = true
 			}
 		}
 	}
 	from := got.from
-	if here < len(ids) {
+	if len(here) < len(ids) {
 		from = 0 // a tool use before the cursor (ruling W6)
 	}
 	commands, err := alternatives(path, from, got.off, ids)
@@ -171,25 +171,8 @@ func (s Scanner) fill(db *sql.DB, r *reading) error {
 	if !s.Whole || s.Fill == nil || r.path == "" || r.distiller {
 		return nil
 	}
-	var agent any // NULL for a main transcript
-	if r.agent != "" {
-		agent = r.agent
-	}
-	rows, err := db.Query(`SELECT tool_use_id FROM guard_blocks
-		WHERE sid = ? AND agent_id IS ? AND COALESCE(alternative, '') = ''`, r.sid, agent)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	ids := map[string]bool{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return err
-		}
-		ids[id] = true
-	}
-	if err := rows.Err(); err != nil || len(ids) == 0 {
+	ids, err := noAlternative(db, r)
+	if err != nil || len(ids) == 0 {
 		return err
 	}
 	commands, err := alternatives(r.path, 0, math.MaxInt64, ids)
@@ -219,4 +202,27 @@ func (s Scanner) fill(db *sql.DB, r *reading) error {
 	}
 	logFill()
 	return nil
+}
+
+// noAlternative gives the tool use ids of the rows of a file with no alternative.
+func noAlternative(db *sql.DB, r *reading) (ids map[string]bool, err error) {
+	var agent any // NULL for a main transcript
+	if r.agent != "" {
+		agent = r.agent
+	}
+	rows, err := db.Query(`SELECT tool_use_id FROM guard_blocks
+		WHERE sid = ? AND agent_id IS ? AND COALESCE(alternative, '') = ''`, r.sid, agent)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids = map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids[id] = true
+	}
+	return ids, rows.Err()
 }

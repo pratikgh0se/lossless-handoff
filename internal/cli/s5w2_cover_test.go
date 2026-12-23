@@ -375,3 +375,29 @@ func TestS5W2FillOfAnOlderBlock(t *testing.T) {
 		t.Errorf("%d guard_line jobs", n)
 	}
 }
+
+// A record that repeats the blocked tool use does not start its window again: a
+// complete window with no good call stays empty (W2-5E).
+func TestS5W2RepeatedBlockedUse(t *testing.T) {
+	e := s5Setup(t, "")
+	main := e.read(e.transcript)
+	e.scanPairs(1, 0, true)
+	blocked := strings.TrimPrefix(e.read(e.transcript), main)
+	use, _, _ := strings.Cut(blocked, "\n")
+	pair := func(id, name string) string {
+		return s5JSON(map[string]any{"type": "assistant", "timestamp": s5Now, "message": map[string]any{"content": []any{
+			map[string]any{"type": "tool_use", "id": id, "name": name, "input": map[string]any{"command": "deploy " + id}}}}}) + "\n" +
+			s5JSON(map[string]any{"type": "user", "timestamp": s5Now, "message": map[string]any{"content": []any{
+				map[string]any{"type": "tool_result", "tool_use_id": id, "content": "ok"}}}}) + "\n"
+	}
+	text := main + blocked
+	for _, id := range []string{"r1", "r2", "r3", "r4", "r5"} {
+		text += pair(id, "Read")
+	}
+	e.write(e.transcript, text+use+"\n"+pair("late", "Bash"), 0o600)
+	e.runWork("scan", false)
+	rows := e.rows("SELECT alternative FROM guard_blocks")
+	if len(rows) != 1 || rows[0]["alternative"] != nil {
+		t.Errorf("rows %v, want 1 with no alternative", rows)
+	}
+}
