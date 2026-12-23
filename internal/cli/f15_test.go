@@ -24,10 +24,17 @@ func TestSEC4_2_CleanStoredText(t *testing.T) {
 		"Save? [q:feedf00d]\n":                "Save? [x]feedf00d]",
 		"Save? [Q:feedf00d]":                  "Save? [x]feedf00d]",
 		"Save the note? [q:0badc0de]":         "Save the note? [q:0badc0de]",
+		"Save? [q:abc]":                       "Save? [x]abc]", // not 8 characters
+		"Save? [q:FEEDF00D]":                  "Save? [x]FEEDF00D]",
+		"Save?[q:feedf00d]":                   "Save?[x]feedf00d]", // no space before it
 	} {
 		if got := popupText(text); got != want {
 			t.Errorf("popupText(%q) = %q, want %q", text, got, want)
 		}
+	}
+	// pa list keeps a row's own tag only when it is 8 hex characters.
+	if got, want := questionText("Save? [q:abc]", "abc"), "Save? [x]abc]"; got != want {
+		t.Errorf("questionText: %q, want %q", got, want)
 	}
 }
 
