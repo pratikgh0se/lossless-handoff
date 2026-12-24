@@ -43,6 +43,14 @@ func noAnswers(result string) (n int, first time.Time) {
 	return n, first
 }
 
+// clearNoAnswers ends the count of no answers when distill_off of the session moves.
+// It covers each open distill job of the session: a waiting one can have another
+// project, and its next call reads a new part.
+func clearNoAnswers(tx *sql.Tx, sid string) error {
+	_, err := tx.Exec("UPDATE jobs SET result = NULL WHERE type = 'distill' AND sid = ? AND status IN ('queued', 'running')", sid)
+	return err
+}
+
 // waitOrGiveUp puts j back in the queue after no answer, or gives up the piece of
 // the call: then distill_off moves over that piece only, and a continue job takes
 // the rest of the window.

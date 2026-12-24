@@ -263,8 +263,8 @@ func (a *app) finishCall(db *sql.DB, j *job, project sql.NullInt64, c call) erro
 	case noAnswer:
 		end, err = a.waitOrGiveUp(tx, j, project, c, at)
 	}
-	if err == nil && end.moved { // the count of no answers ends
-		_, err = tx.Exec("UPDATE jobs SET result = NULL WHERE id = ?", j.id)
+	if err == nil && end.moved {
+		err = clearNoAnswers(tx, j.sid)
 	}
 	if err != nil {
 		return err

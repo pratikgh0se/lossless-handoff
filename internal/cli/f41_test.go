@@ -78,3 +78,27 @@ func TestSEC7_7_GiveUpNeedsDaysAndTries(t *testing.T) {
 		})
 	}
 }
+
+// F35: when a job moves the bookmark of a session, a waiting job of that session with
+// another project starts its count again. It must not give up a new part at once.
+func TestF41CountEndsForEachJobOfTheSession(t *testing.T) {
+	for _, name := range []string{"after a call", "with no call"} {
+		t.Run(name, func(t *testing.T) {
+			e := s5Setup(t, "")
+			if name == "with no call" { // complete lines that give no segment
+				e.write(e.transcript, "{}\n{}\n", 0o600)
+			}
+			e.answer()
+			e.job("queued", 0, nil)
+			e.exec(`INSERT INTO jobs (id, type, project_id, sid, trigger, status, created_at, attempts, not_before, result)
+				VALUES ('01000000000000000000000002', 'distill', NULL, ?, '["session_end"]', 'queued', ?, 0,
+				'2026-12-03T00:00:00.000Z', 'no_answer:4:2026-11-24T10:00:00.000Z')`, s5Sid, s5Now)
+			e.drain()
+			got := fmt.Sprint(e.rows(`SELECT j.status, j.result, s.distill_off > 0 AS moved FROM jobs j
+				JOIN sessions s ON s.sid = j.sid WHERE j.project_id IS NULL`))
+			if got != "[map[moved:1 result:<nil> status:queued]]" {
+				t.Fatalf("the waiting job: %s", got)
+			}
+		})
+	}
+}
