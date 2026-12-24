@@ -106,19 +106,28 @@ func modelProgram() string {
 	return "claude"
 }
 
-// callModel runs one call in a new empty folder under PA_HOME/tmp, removed after.
-// It returns the envelope, zero when there is none; ok is false when the call
-// failed (R13), and over is true when it wrote more than maxCallOut.
-func (a *app) callModel(j *job, p piece) (env envelope, ok, over bool, err error) {
+// call is one finished model call: the piece that it read and what came back.
+type call struct {
+	piece   piece
+	rest    bool     // the window has bytes after the piece
+	env     envelope // zero when the stdout held none
+	class   callClass
+	results []string // the lines of a good call
+}
+
+// callModel runs one call in a new empty folder under PA_HOME/tmp, removed after,
+// and sorts what came back (LLD 7.7).
+func (a *app) callModel(j *job, p piece) (c call, err error) {
+	c = call{piece: p, class: noAnswer}
 	dir := filepath.Join(a.home, "tmp", "distill-"+j.id)
 	if err = os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
-		return env, false, false, err
+		return c, err
 	}
 	if err = os.RemoveAll(dir); err == nil {
 		err = os.Mkdir(dir, 0o700)
 	}
 	if err != nil {
-		return env, false, false, err
+		return c, err
 	}
 	defer os.RemoveAll(dir)
 
@@ -143,15 +152,24 @@ func (a *app) callModel(j *job, p piece) (env envelope, ok, over bool, err error
 	cmd.WaitDelay = time.Second
 	runErr := cmd.Run() // exit not 0, timeout or no program
 	if out.over {
-		return env, false, true, nil
+		c.class = badAnswer
+		return c, nil
 	}
 	// The stdout decides the class, also after a failed end.
 	body := bytes.TrimSpace(out.Bytes())
 	if len(body) == 0 || body[0] != '{' || !json.Valid(body) {
-		return env, false, false, nil
+		return c, nil
 	}
-	decodeErr := json.Unmarshal(body, &env)
-	return env, runErr == nil && decodeErr == nil && !env.IsError, false, nil
+	decodeErr := json.Unmarshal(body, &c.env)
+	if c.env.Usage.Out > 0 {
+		c.class = badAnswer
+	}
+	if runErr == nil && decodeErr == nil && !c.env.IsError {
+		if lines, ok := resultLines(c.env.Result); ok { // a non-JSON result is a failed call
+			c.class, c.results = callOK, lines
+		}
+	}
+	return c, nil
 }
 
 // distillPieces makes the calls of j, one per piece, and moves distill_off over
@@ -165,37 +183,26 @@ func (a *app) distillPieces(db *sql.DB, j *job, project sql.NullInt64) error {
 			return err
 		}
 		full = until
-		env, ok, over, err := a.callModel(j, p)
+		c, err := a.callModel(j, p)
 		if err != nil {
 			return err
 		}
+		c.rest = j.more || i < len(j.pieces)-1
 		// The tokens are spent, also when the job has lost its row.
 		if _, err := db.Exec("UPDATE cap_days SET tokens = tokens + ? + ? WHERE day = ?",
-			env.tokensIn(), env.Usage.Out, day); err != nil {
+			c.env.tokensIn(), c.env.Usage.Out, day); err != nil {
 			return err
 		}
-		var results []string
-		if ok {
-			results, ok = resultLines(env.Result) // a non-JSON result is a failed call
-		}
-		class := callOK
-		if !ok {
-			class = noAnswer
-			if over || env.Usage.Out > 0 {
-				class = badAnswer
-			}
-		}
-		if ok {
+		if c.class == callOK {
 			// Before distill_off moves: a job that stops here reads the piece again.
-			if err := a.distillLines(db, j, p, results); err != nil {
+			if err := a.distillLines(db, j, p, c.results); err != nil {
 				return err
 			}
 		}
-		rest := j.more || i < len(j.pieces)-1
-		if err := a.finishCall(db, j, project, p, env, class, rest); err != nil {
+		if err := a.finishCall(db, j, project, c); err != nil {
 			return err
 		}
-		if class != callOK {
+		if c.class != callOK {
 			return errCallFailed
 		}
 	}
@@ -219,11 +226,18 @@ func (a *app) distillPieces(db *sql.DB, j *job, project sql.NullInt64) error {
 	return nil
 }
 
+// callEnd is what a call changed: moved says that distill_off moved, waits that
+// the job is back in the queue. ev and fields are the line to log, if any.
+type callEnd struct {
+	moved, waits bool
+	ev           string
+	fields       map[string]any
+	drops        []map[string]any
+}
+
 // finishCall counts a call in the row of j and, in the same fenced transaction,
-// moves distill_off over a good call's piece, records a bad answer (R13), or for
-// no answer puts the job back or gives the piece up. rest is true when the window
-// has bytes after the piece. A job that went back gives errNoAnswer.
-func (a *app) finishCall(db *sql.DB, j *job, project sql.NullInt64, p piece, env envelope, class callClass, rest bool) error {
+// records its class. A job that went back to the queue gives errNoAnswer.
+func (a *app) finishCall(db *sql.DB, j *job, project sql.NullInt64, c call) error {
 	at := j.clock().UTC() // the end of the call
 	tx, err := db.Begin()
 	if err != nil {
@@ -233,59 +247,22 @@ func (a *app) finishCall(db *sql.DB, j *job, project sql.NullInt64, p piece, env
 	if err := j.fence(tx); err != nil {
 		return err
 	}
-	u := env.Usage
 	if _, err := tx.Exec(`UPDATE jobs SET calls = calls + 1, tokens_in = COALESCE(tokens_in, 0) + ?1,
 		tokens_out = COALESCE(tokens_out, 0) + ?2, cost_usd = COALESCE(cost_usd, 0) + ?3 WHERE id = ?4`,
-		env.tokensIn(), u.Out, env.TotalCost, j.id); err != nil {
+		c.env.tokensIn(), c.env.Usage.Out, c.env.TotalCost, j.id); err != nil {
 		return err
 	}
-	var off int64
-	var failOff sql.NullInt64
-	var fails int64
-	if err := tx.QueryRow("SELECT distill_off, distill_fail_off, distill_fails FROM sessions WHERE sid = ?", j.sid).Scan(&off, &failOff, &fails); err != nil {
-		return err
-	}
-	var skip, retry map[string]any // the lines to log after the commit
-	var drops []map[string]any
-	moved := false // distill_off moved: the count of no answers ends
-	switch class {
+	var end callEnd
+	switch c.class {
 	case callOK:
-		moved = true
-		_, err = tx.Exec("UPDATE sessions SET distill_off = ?, distill_fails = 0 WHERE sid = ?", p.end, j.sid)
+		end.moved = true
+		_, err = tx.Exec("UPDATE sessions SET distill_off = ?, distill_fails = 0 WHERE sid = ?", c.piece.end, j.sid)
 	case badAnswer:
-		if failOff.Valid && failOff.Int64 == off {
-			fails++
-		} else {
-			fails = 1
-		}
-		if moved = fails >= 2; moved {
-			skip = map[string]any{"sid": j.sid, "window": fmt.Sprintf("%d-%d", j.windowFrom, j.windowTo), "why": "bad_answer"}
-			_, err = tx.Exec("UPDATE sessions SET distill_off = ?, distill_fail_off = ?, distill_fails = 0 WHERE sid = ?", j.windowTo, off, j.sid)
-		} else {
-			_, err = tx.Exec("UPDATE sessions SET distill_fail_off = ?, distill_fails = ? WHERE sid = ?", off, fails, j.sid)
-		}
+		end, err = failOrSkip(tx, j)
 	case noAnswer:
-		var result sql.NullString
-		if err := tx.QueryRow("SELECT result FROM jobs WHERE id = ?", j.id).Scan(&result); err != nil {
-			return err
-		}
-		n, first := noAnswers(result.String)
-		if n == 0 {
-			first = at
-		}
-		if moved = n+1 >= giveUpTries && at.Sub(first) >= giveUpAfter; !moved {
-			var notBefore string
-			notBefore, err = a.requeueNoAnswer(tx, j, n+1, first, at)
-			retry = map[string]any{"job_id": j.id, "sid": j.sid, "n": n + 1, "not_before": notBefore}
-			break
-		}
-		skip = map[string]any{"sid": j.sid, "window": fmt.Sprintf("%d-%d", off, p.end), "why": "no_answer"}
-		_, err = tx.Exec("UPDATE sessions SET distill_off = ?, distill_fails = 0 WHERE sid = ?", p.end, j.sid)
-		if err == nil && rest {
-			_, drops, err = queueDistill(tx, project, j.sid, "continue", a.now)
-		}
+		end, err = a.waitOrGiveUp(tx, j, project, c, at)
 	}
-	if err == nil && moved {
+	if err == nil && end.moved { // the count of no answers ends
 		_, err = tx.Exec("UPDATE jobs SET result = NULL WHERE id = ?", j.id)
 	}
 	if err != nil {
@@ -294,14 +271,33 @@ func (a *app) finishCall(db *sql.DB, j *job, project sql.NullInt64, p piece, env
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	j.noAnswer = class == noAnswer
-	a.logDrops(j.sid, drops)
-	if skip != nil {
-		a.logEvent("distill_skip", skip)
+	j.noAnswer = c.class == noAnswer
+	a.logDrops(j.sid, end.drops)
+	if end.ev != "" {
+		a.logEvent(end.ev, end.fields)
 	}
-	if retry != nil {
-		a.logEvent("distill_retry", retry)
+	if end.waits {
 		return errNoAnswer
 	}
 	return nil
+}
+
+// failOrSkip counts a bad answer at this distill_off. The second one skips the
+// whole window (R13).
+func failOrSkip(tx *sql.Tx, j *job) (end callEnd, err error) {
+	var off, fails int64
+	var failOff sql.NullInt64
+	if err := tx.QueryRow("SELECT distill_off, distill_fail_off, distill_fails FROM sessions WHERE sid = ?", j.sid).Scan(&off, &failOff, &fails); err != nil {
+		return end, err
+	}
+	if !failOff.Valid || failOff.Int64 != off {
+		fails = 0
+	}
+	if fails++; fails < 2 {
+		_, err = tx.Exec("UPDATE sessions SET distill_fail_off = ?, distill_fails = ? WHERE sid = ?", off, fails, j.sid)
+		return end, err
+	}
+	_, err = tx.Exec("UPDATE sessions SET distill_off = ?, distill_fail_off = ?, distill_fails = 0 WHERE sid = ?", j.windowTo, off, j.sid)
+	return callEnd{moved: true, ev: "distill_skip", fields: map[string]any{"sid": j.sid,
+		"window": fmt.Sprintf("%d-%d", j.windowFrom, j.windowTo), "why": "bad_answer"}}, err
 }

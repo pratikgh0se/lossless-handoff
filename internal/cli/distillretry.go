@@ -5,6 +5,7 @@ package cli
 
 import (
 	"database/sql"
+	"fmt"
 	"regexp"
 	"strconv"
 	"time"
@@ -40,6 +41,39 @@ func noAnswers(result string) (n int, first time.Time) {
 		return 0, time.Time{}
 	}
 	return n, first
+}
+
+// waitOrGiveUp puts j back in the queue after no answer, or gives up the piece of
+// the call: then distill_off moves over that piece only, and a continue job takes
+// the rest of the window.
+func (a *app) waitOrGiveUp(tx *sql.Tx, j *job, project sql.NullInt64, c call, at time.Time) (end callEnd, err error) {
+	var result sql.NullString
+	if err := tx.QueryRow("SELECT result FROM jobs WHERE id = ?", j.id).Scan(&result); err != nil {
+		return end, err
+	}
+	n, first := noAnswers(result.String)
+	if n == 0 {
+		first = at
+	}
+	n++
+	if n < giveUpTries || at.Sub(first) < giveUpAfter {
+		notBefore, err := a.requeueNoAnswer(tx, j, n, first, at)
+		return callEnd{waits: true, ev: "distill_retry", fields: map[string]any{"job_id": j.id, "sid": j.sid,
+			"n": n, "not_before": notBefore}}, err
+	}
+	var off int64
+	if err := tx.QueryRow("SELECT distill_off FROM sessions WHERE sid = ?", j.sid).Scan(&off); err != nil {
+		return end, err
+	}
+	end = callEnd{moved: true, ev: "distill_skip", fields: map[string]any{"sid": j.sid,
+		"window": fmt.Sprintf("%d-%d", off, c.piece.end), "why": "no_answer"}}
+	if _, err := tx.Exec("UPDATE sessions SET distill_off = ?, distill_fails = 0 WHERE sid = ?", c.piece.end, j.sid); err != nil {
+		return end, err
+	}
+	if c.rest {
+		_, end.drops, err = queueDistill(tx, project, j.sid, "continue", a.now)
+	}
+	return end, err
 }
 
 // requeueNoAnswer puts the row of j back after its n-th no answer, at the time at,
