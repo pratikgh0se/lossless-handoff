@@ -46,6 +46,7 @@ type job struct {
 	linesValid, linesInvalid int
 	clock                    func() time.Time // the drain clock
 	capped                   bool             // the claim found the day at the cap
+	noAnswer                 bool             // the last call gave no answer
 }
 
 // fence reports errLeaseLost when the row of j is no longer its own. The work
@@ -148,6 +149,12 @@ func (a *app) drain(db *sql.DB, work func(*sql.DB, *job) error) error {
 			slots, why = 0, "capped" // the other types go on
 			continue
 		}
+		if j.noAnswer { // also a given-up piece: no other distill job in this drain
+			slots, why = 0, "no_answer"
+		}
+		if errors.Is(err, errNoAnswer) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -172,7 +179,7 @@ func (a *app) claim(db *sql.DB, at time.Time, slots int) (*job, error) {
 	j := &job{pid: os.Getpid()}
 	err = tx.QueryRow(`UPDATE jobs SET status = 'running', pid = ?3, attempts = attempts + 1, started_at = ?1, lease_until = ?4
 		WHERE id = (SELECT id FROM jobs q WHERE `+claimable+`
-			ORDER BY not_before IS NULL, unixepoch(not_before, 'subsec'), unixepoch(created_at, 'subsec'), id LIMIT 1)
+			ORDER BY IFNULL(q.type = 'distill' AND q.result GLOB 'no_answer:*', 0), not_before IS NULL, unixepoch(not_before, 'subsec'), unixepoch(created_at, 'subsec'), id LIMIT 1)
 		RETURNING id, type, COALESCE(sid, ''), trigger, attempts`,
 		now, slots, j.pid, at.Add(leaseFor).Format(logx.TimeFormat)).Scan(&j.id, &j.typ, &j.sid, &j.trigger, &j.attempts)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -224,9 +231,10 @@ func fixWindow(tx *sql.Tx, j *job) error {
 
 // returnExpired puts each running job with an expired lease back in the queue,
 // merges it into a queued job of its type, project and session, or fails it. A
-// job with no lease (chain_repair) stays.
+// job with a no-answer count stays and takes in the queued one. A job with no
+// lease (chain_repair) stays.
 func returnExpired(tx *sql.Tx, now string) error {
-	expired, err := store.Rows(tx, `SELECT id, type, project_id, sid, trigger, attempts FROM jobs
+	expired, err := store.Rows(tx, `SELECT id, type, project_id, sid, trigger, attempts, result FROM jobs
 		WHERE status = 'running' AND unixepoch(lease_until, 'subsec') < unixepoch(?, 'subsec') ORDER BY unixepoch(created_at, 'subsec'), id`, now)
 	if err != nil {
 		return err
@@ -234,6 +242,17 @@ func returnExpired(tx *sql.Tx, now string) error {
 	for _, row := range expired {
 		if attempts, _ := row["attempts"].(int64); attempts >= jobAttempts {
 			if _, err := tx.Exec("UPDATE jobs SET status = 'failed', ended_at = ? WHERE id = ?", now, row["id"]); err != nil {
+				return err
+			}
+			continue
+		}
+		result, _ := row["result"].(string)
+		if n, _ := noAnswers(result); n > 0 {
+			id, _ := row["id"].(string)
+			if _, err := tx.Exec("UPDATE jobs SET status = 'queued' WHERE id = ?", id); err != nil {
+				return err
+			}
+			if err := mergeQueued(tx, id, now); err != nil {
 				return err
 			}
 			continue
@@ -312,7 +331,7 @@ func (a *app) runJob(db *sql.DB, j *job, work func(*sql.DB, *job) error, l lease
 	err := work(db, j)
 	close(stop)
 	<-stopped
-	if errors.Is(err, errCapped) {
+	if errors.Is(err, errCapped) || errors.Is(err, errNoAnswer) {
 		return err // the row is queued again: it has not ended
 	}
 
@@ -344,7 +363,9 @@ func (a *app) endJob(db *sql.DB, j *job, status string, at time.Time, took time.
 		return err
 	}
 	var calls, tokensIn, tokensOut, cost any
-	if err := tx.QueryRow("UPDATE jobs SET status = ?, ended_at = ? WHERE id = ? RETURNING calls, tokens_in, tokens_out, cost_usd",
+	// A job that is done has no count of no answers, also when it made no call.
+	if err := tx.QueryRow(`UPDATE jobs SET status = ?1, ended_at = ?2, result = CASE ?1 WHEN 'done' THEN NULL ELSE result END
+		WHERE id = ?3 RETURNING calls, tokens_in, tokens_out, cost_usd`,
 		status, at.Format(logx.TimeFormat), j.id).Scan(&calls, &tokensIn, &tokensOut, &cost); err != nil {
 		return err
 	}

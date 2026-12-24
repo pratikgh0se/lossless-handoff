@@ -69,6 +69,19 @@ var modelArgs = []string{"-p", "--model", "haiku", "--output-format", "json", "-
 // errCallFailed ends the job failed (R13); the failure is already recorded.
 var errCallFailed = errors.New("distill call failed")
 
+// errNoAnswer says that the job went back to the queue for no answer; its row is
+// already written.
+var errNoAnswer = errors.New("distill_retry")
+
+// callClass is what a call gave (LLD 7.7).
+type callClass int
+
+const (
+	callOK    callClass = iota
+	badAnswer           // the model answered, but the call failed
+	noAnswer            // the model was not reached
+)
+
 // envelope is the J.3 answer of the model program.
 type envelope struct {
 	IsError   bool    `json:"is_error"`
@@ -94,17 +107,18 @@ func modelProgram() string {
 }
 
 // callModel runs one call in a new empty folder under PA_HOME/tmp, removed after.
-// It returns the envelope; ok is false when the call failed (R13).
-func (a *app) callModel(j *job, p piece) (env envelope, ok bool, err error) {
+// It returns the envelope, zero when there is none; ok is false when the call
+// failed (R13), and over is true when it wrote more than maxCallOut.
+func (a *app) callModel(j *job, p piece) (env envelope, ok, over bool, err error) {
 	dir := filepath.Join(a.home, "tmp", "distill-"+j.id)
 	if err = os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
-		return env, false, err
+		return env, false, false, err
 	}
 	if err = os.RemoveAll(dir); err == nil {
 		err = os.Mkdir(dir, 0o700)
 	}
 	if err != nil {
-		return env, false, err
+		return env, false, false, err
 	}
 	defer os.RemoveAll(dir)
 
@@ -127,19 +141,22 @@ func (a *app) callModel(j *job, p piece) (env envelope, ok bool, err error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) } // the whole group
 	cmd.WaitDelay = time.Second
-	if err := cmd.Run(); err != nil || out.over {
-		return env, false, nil // exit not 0, timeout, no program, or too much output: a failed call
+	runErr := cmd.Run() // exit not 0, timeout or no program
+	if out.over {
+		return env, false, true, nil
 	}
+	// The stdout decides the class, also after a failed end.
 	body := bytes.TrimSpace(out.Bytes())
-	if len(body) == 0 || body[0] != '{' || json.Unmarshal(body, &env) != nil || env.IsError {
-		return env, false, nil
+	if len(body) == 0 || body[0] != '{' || !json.Valid(body) {
+		return env, false, false, nil
 	}
-	return env, true, nil
+	decodeErr := json.Unmarshal(body, &env)
+	return env, runErr == nil && decodeErr == nil && !env.IsError, false, nil
 }
 
 // distillPieces makes the calls of j, one per piece, and moves distill_off over
-// each finished piece (LLD 7.3). A failed call ends the job failed, and the
-// daily cap puts it back in the queue (7.6).
+// each finished piece (LLD 7.3). A bad answer ends the job failed; no answer
+// (7.7) and the daily cap (7.6) put it back in the queue.
 func (a *app) distillPieces(db *sql.DB, j *job, project sql.NullInt64) error {
 	full := "" // the end of the cap day, once a call reached the cap
 	for i, p := range j.pieces {
@@ -148,7 +165,7 @@ func (a *app) distillPieces(db *sql.DB, j *job, project sql.NullInt64) error {
 			return err
 		}
 		full = until
-		env, ok, err := a.callModel(j, p)
+		env, ok, over, err := a.callModel(j, p)
 		if err != nil {
 			return err
 		}
@@ -161,16 +178,24 @@ func (a *app) distillPieces(db *sql.DB, j *job, project sql.NullInt64) error {
 		if ok {
 			results, ok = resultLines(env.Result) // a non-JSON result is a failed call
 		}
+		class := callOK
+		if !ok {
+			class = noAnswer
+			if over || env.Usage.Out > 0 {
+				class = badAnswer
+			}
+		}
 		if ok {
 			// Before distill_off moves: a job that stops here reads the piece again.
 			if err := a.distillLines(db, j, p, results); err != nil {
 				return err
 			}
 		}
-		if err := a.finishCall(db, j, p, env, ok); err != nil {
+		rest := j.more || i < len(j.pieces)-1
+		if err := a.finishCall(db, j, project, p, env, class, rest); err != nil {
 			return err
 		}
-		if !ok {
+		if class != callOK {
 			return errCallFailed
 		}
 	}
@@ -195,8 +220,11 @@ func (a *app) distillPieces(db *sql.DB, j *job, project sql.NullInt64) error {
 }
 
 // finishCall counts a call in the row of j and, in the same fenced transaction,
-// moves distill_off over a good call's piece or records the failure (R13).
-func (a *app) finishCall(db *sql.DB, j *job, p piece, env envelope, ok bool) error {
+// moves distill_off over a good call's piece, records a bad answer (R13), or for
+// no answer puts the job back or gives the piece up. rest is true when the window
+// has bytes after the piece. A job that went back gives errNoAnswer.
+func (a *app) finishCall(db *sql.DB, j *job, project sql.NullInt64, p piece, env envelope, class callClass, rest bool) error {
+	at := j.clock().UTC() // the end of the call
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -211,32 +239,69 @@ func (a *app) finishCall(db *sql.DB, j *job, p piece, env envelope, ok bool) err
 		env.tokensIn(), u.Out, env.TotalCost, j.id); err != nil {
 		return err
 	}
-	skipped := false
-	if ok {
+	var off int64
+	var failOff sql.NullInt64
+	var fails int64
+	if err := tx.QueryRow("SELECT distill_off, distill_fail_off, distill_fails FROM sessions WHERE sid = ?", j.sid).Scan(&off, &failOff, &fails); err != nil {
+		return err
+	}
+	var skip, retry map[string]any // the lines to log after the commit
+	var drops []map[string]any
+	moved := false // distill_off moved: the count of no answers ends
+	switch class {
+	case callOK:
+		moved = true
 		_, err = tx.Exec("UPDATE sessions SET distill_off = ?, distill_fails = 0 WHERE sid = ?", p.end, j.sid)
-	} else {
-		var off int64
-		var failOff sql.NullInt64
-		var fails int64
-		if err = tx.QueryRow("SELECT distill_off, distill_fail_off, distill_fails FROM sessions WHERE sid = ?", j.sid).Scan(&off, &failOff, &fails); err != nil {
-			return err
-		}
+	case badAnswer:
 		if failOff.Valid && failOff.Int64 == off {
 			fails++
 		} else {
 			fails = 1
 		}
-		if skipped = fails >= 2; skipped {
+		if moved = fails >= 2; moved {
+			skip = map[string]any{"sid": j.sid, "window": fmt.Sprintf("%d-%d", j.windowFrom, j.windowTo), "why": "bad_answer"}
 			_, err = tx.Exec("UPDATE sessions SET distill_off = ?, distill_fail_off = ?, distill_fails = 0 WHERE sid = ?", j.windowTo, off, j.sid)
 		} else {
 			_, err = tx.Exec("UPDATE sessions SET distill_fail_off = ?, distill_fails = ? WHERE sid = ?", off, fails, j.sid)
 		}
+	case noAnswer:
+		var result sql.NullString
+		if err := tx.QueryRow("SELECT result FROM jobs WHERE id = ?", j.id).Scan(&result); err != nil {
+			return err
+		}
+		n, first := noAnswers(result.String)
+		if n == 0 {
+			first = at
+		}
+		if moved = n+1 >= giveUpTries && at.Sub(first) >= giveUpAfter; !moved {
+			var notBefore string
+			notBefore, err = a.requeueNoAnswer(tx, j, n+1, first, at)
+			retry = map[string]any{"job_id": j.id, "sid": j.sid, "n": n + 1, "not_before": notBefore}
+			break
+		}
+		skip = map[string]any{"sid": j.sid, "window": fmt.Sprintf("%d-%d", off, p.end), "why": "no_answer"}
+		_, err = tx.Exec("UPDATE sessions SET distill_off = ?, distill_fails = 0 WHERE sid = ?", p.end, j.sid)
+		if err == nil && rest {
+			_, drops, err = queueDistill(tx, project, j.sid, "continue", a.now)
+		}
 	}
-	if err = errors.Join(err, tx.Commit()); err != nil {
+	if err == nil && moved {
+		_, err = tx.Exec("UPDATE jobs SET result = NULL WHERE id = ?", j.id)
+	}
+	if err != nil {
 		return err
 	}
-	if skipped {
-		a.logEvent("distill_skip", map[string]any{"sid": j.sid, "window": fmt.Sprintf("%d-%d", j.windowFrom, j.windowTo)})
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	j.noAnswer = class == noAnswer
+	a.logDrops(j.sid, drops)
+	if skip != nil {
+		a.logEvent("distill_skip", skip)
+	}
+	if retry != nil {
+		a.logEvent("distill_retry", retry)
+		return errNoAnswer
 	}
 	return nil
 }
