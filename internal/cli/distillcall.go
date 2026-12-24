@@ -188,6 +188,7 @@ func (a *app) distillPieces(db *sql.DB, j *job, project sql.NullInt64) error {
 			return err
 		}
 		c.rest = j.more || i < len(j.pieces)-1
+		j.noAnswer = c.class == noAnswer // also when the job has lost its row
 		// The tokens are spent, also when the job has lost its row.
 		if _, err := db.Exec("UPDATE cap_days SET tokens = tokens + ? + ? WHERE day = ?",
 			c.env.tokensIn(), c.env.Usage.Out, day); err != nil {
@@ -271,7 +272,6 @@ func (a *app) finishCall(db *sql.DB, j *job, project sql.NullInt64, c call) erro
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	j.noAnswer = c.class == noAnswer
 	a.logDrops(j.sid, end.drops)
 	if end.ev != "" {
 		a.logEvent(end.ev, end.fields)

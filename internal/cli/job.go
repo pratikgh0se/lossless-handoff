@@ -177,6 +177,8 @@ func (a *app) claim(db *sql.DB, at time.Time, slots int) (*job, error) {
 		return nil, err
 	}
 	j := &job{pid: os.Getpid()}
+	// A distill job with a no-answer count goes last, so a part that never gets an
+	// answer does not take the call of another chat.
 	err = tx.QueryRow(`UPDATE jobs SET status = 'running', pid = ?3, attempts = attempts + 1, started_at = ?1, lease_until = ?4
 		WHERE id = (SELECT id FROM jobs q WHERE `+claimable+`
 			ORDER BY IFNULL(q.type = 'distill' AND q.result GLOB 'no_answer:*', 0), not_before IS NULL, unixepoch(not_before, 'subsec'), unixepoch(created_at, 'subsec'), id LIMIT 1)
