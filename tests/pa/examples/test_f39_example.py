@@ -255,7 +255,7 @@ class F39Example(F39Case):
         self.assertRegex(q["tag"], r"^[0-9a-f]{8}$")
         self.assertEqual(q["text"], 'Save %s as critical? It goes into the Plot Armor section of CLAUDE.md for every '
                                     'chat of lossless-handoff. "Write the alpha runbook" (why: The owner asked for it; '
-                                    'your words: "none") [q:%s]' % (held, q["tag"]))
+                                    'quote: "none") [q:%s]' % (held, q["tag"]))
         self.assertTrue(within(q["asked_at"], NIGHT))
         self.assertEqual(self.entry(root, held), before)          # the entry row does not change
         lines = [e for e in self.events("question") if e.get("question_id") == q["id"]]
