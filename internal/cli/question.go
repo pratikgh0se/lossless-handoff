@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -40,6 +41,17 @@ type questionParts struct {
 	flags, also                    []string
 }
 
+// quotePart is the {quote_part} of 4.10: only a verified quote is the owner's words.
+func (p questionParts) quotePart() string {
+	switch {
+	case p.quote == "":
+		return `quote: "none"`
+	case p.verified:
+		return `your words: "` + p.quote + `"`
+	}
+	return `UNCONFIRMED quote, maybe not yours: "` + p.quote + `"`
+}
+
 // build gives the text, options and strict mark of the question for the open
 // reasons of a proposed entry. The first reason picks the template.
 func (p questionParts) build(reasons []string, tag string) (text string, options []string, strict bool) {
@@ -50,15 +62,7 @@ func (p questionParts) build(reasons []string, tag string) (text string, options
 	}
 	flags := strings.Join(p.flags, ", ")
 	render := func() string {
-		// Only a verified quote is the owner's words (4.10 {quote_part}).
-		quote := `quote: "none"`
-		if p.quote != "" {
-			label := "UNCONFIRMED quote, maybe not yours"
-			if p.verified {
-				label = "your words"
-			}
-			quote = label + `: "` + p.quote + `"`
-		}
+		quote := p.quotePart()
 		var body string
 		switch {
 		case reasons[0] == "conflict":
@@ -90,9 +94,7 @@ func (p questionParts) build(reasons []string, tag string) (text string, options
 		}
 		return body + " [q:" + tag + "]"
 	}
-	if p.md == "" {
-		p.md = "CLAUDE.md"
-	}
+	p.md = cmp.Or(p.md, "CLAUDE.md")
 
 	// A strict question shows text, why and quote in full.
 	if strict {
