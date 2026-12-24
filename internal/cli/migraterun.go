@@ -820,18 +820,24 @@ func (a *app) finishRun(sha, from string, backup map[string]any, results []ledge
 	return nil
 }
 
-// migrateCmd is the entry of `pa migrate`. It refuses the commands of a later
-// stage (P4) before every other check, runs `pa migrate status`, and passes
-// every other form to migrate.
+// migrateCmd is the entry of `pa migrate`. It refuses `run` in a chat (11.5
+// layer 4) and then the commands of a later stage (P4) before every other check,
+// runs `pa migrate status`, and passes every other form to migrate.
 func (a *app) migrateCmd(args []string) error {
-	if ok, err := a.notBuilt(args, "review", "fable-pass", "rollback"); ok {
-		return err
-	}
 	flags := flag.NewFlagSet("migrate", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.String("from", "", "")
 	flags.String("plan", "", "")
-	if rest, err := parse(flags, args); err == nil && len(rest) == 1 && rest[0] == "status" {
+	rest, err := parse(flags, args)
+	// Arguments that do not parse are refused too, if one of them is run.
+	if os.Getenv("CLAUDECODE") == "1" && slices.Contains(args, "run") && (err != nil || slices.Contains(rest, "run")) {
+		a.logEvent("guard_deny", map[string]any{"rule": "migrate_in_chat"})
+		return a.refuse("in_chat", nil)
+	}
+	if ok, err := a.notBuilt(args, "review", "fable-pass", "rollback"); ok {
+		return err
+	}
+	if err == nil && len(rest) == 1 && rest[0] == "status" {
 		return a.migrateStatus()
 	}
 	return a.migrate(args)
