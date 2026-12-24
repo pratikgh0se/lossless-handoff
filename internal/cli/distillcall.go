@@ -25,9 +25,11 @@ const distillTimeout = 120 * time.Second
 const maxCallOut = 1 << 20
 
 // capBuffer keeps at most max bytes and marks the overflow. It drops the rest and
-// never fails the write, so the program is not killed by a broken pipe.
+// never fails the write, so the program is not killed by a broken pipe. The buffer
+// is a named field: an embedded one gives its ReadFrom to capBuffer, and io.Copy
+// then uses that and goes around the limit of Write.
 type capBuffer struct {
-	bytes.Buffer
+	buf  bytes.Buffer
 	max  int
 	over bool
 }
@@ -36,12 +38,15 @@ func (c *capBuffer) Write(p []byte) (int, error) {
 	if room := c.max - c.Len(); len(p) > room {
 		c.over = true
 		if room > 0 {
-			c.Buffer.Write(p[:room])
+			c.buf.Write(p[:room])
 		}
 		return len(p), nil
 	}
-	return c.Buffer.Write(p)
+	return c.buf.Write(p)
 }
+
+func (c *capBuffer) Len() int      { return c.buf.Len() }
+func (c *capBuffer) Bytes() []byte { return c.buf.Bytes() }
 
 // distillPrompt is Appendix I, byte for byte.
 const distillPrompt = `PA-DISTILLER v1
