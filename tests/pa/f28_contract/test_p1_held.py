@@ -86,9 +86,9 @@ class Step1(Case):
         self.assertIn(" · 0 critical · 1 active · 3 proposed · ", lines[0])
         self.assertTrue(re.search(r"PA-R[0-9a-f]{8}", lines[0]))
         p = self.prefix
-        self.assertIn("- %s-D1 [rule] No Claude traces in git (proposed)" % p, lines)
-        self.assertIn("- %s-D3 [decision] use port 9090 (proposed)" % p, lines)
-        self.assertIn("- %s-D6 [decision] keep the changelog short (proposed)" % p, lines)
+        self.assertIn("- %s-D1 [rule] No Claude traces in git (proposed) [imported, not reviewed]" % p, lines)
+        self.assertIn("- %s-D3 [decision] use port 9090 (proposed) [imported, not reviewed]" % p, lines)
+        self.assertIn("- %s-D6 [decision] keep the changelog short (proposed) [imported, not reviewed]" % p, lines)
         task = [l for l in lines if l.startswith("- %s-D5 " % p)]
         self.assertEqual(len(task), 1)
         self.assertNotIn("(proposed)", task[0])

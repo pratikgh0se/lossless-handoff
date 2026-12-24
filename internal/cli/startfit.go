@@ -79,7 +79,7 @@ func criticalLine(e startEntry) string {
 }
 
 func commonLine(e startEntry) string {
-	return fmt.Sprintf("- %s [%s] %s", e.id, e.kind, owner.Deliver(e.text)) + trustMark(e.trust)
+	return fmt.Sprintf("- %s [%s] %s", e.id, e.kind, owner.Deliver(e.text)) + marks(e)
 }
 
 func indexLine(e startEntry) string {
@@ -87,7 +87,7 @@ func indexLine(e startEntry) string {
 	if e.status == "proposed" {
 		line += " (proposed)"
 	}
-	return line + trustMark(e.trust)
+	return line + marks(e)
 }
 
 // criticalSection applies the section 4 cut rule: linked projects, last linked

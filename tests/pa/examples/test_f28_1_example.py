@@ -192,8 +192,8 @@ class F28Step1Example(F28Case):
         block = json.loads(out)["hookSpecificOutput"]["additionalContext"]
         lines = block.split("\n")
         self.assertIn(" · 0 critical · 1 active · 3 proposed · PA-R", lines[0])
-        self.assertIn("- %s-D1 [rule] No Claude traces in git (proposed)" % self.prefix, lines)
-        self.assertIn("- %s-D3 [decision] use port 9090 (proposed)" % self.prefix, lines)
+        self.assertIn("- %s-D1 [rule] No Claude traces in git (proposed) [imported, not reviewed]" % self.prefix, lines)
+        self.assertIn("- %s-D3 [decision] use port 9090 (proposed) [imported, not reviewed]" % self.prefix, lines)
         self.assertEqual([l for l in lines if l.startswith("- %s-D5 " % self.prefix) and "(proposed)" in l], [])
 
 

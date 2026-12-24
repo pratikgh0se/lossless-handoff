@@ -79,7 +79,7 @@ class S2Step3Example(PaCase):
         self.assertEqual(sections[0], "[Plot Armor] lossless-handoff (LH) · 0 critical · 5 active "
                                       "· 2 proposed · " + r["marker"])
         self.assertTrue(sections[1].startswith("How to use Plot Armor:\n1. Save at once"))
-        self.assertEqual(len(sections[1].encode("utf-8")), 1701)
+        self.assertEqual(len(sections[1].encode("utf-8")), 1831)
         self.assertEqual(sections[2], "\n".join([
             "Index (open one: pa show <id>):",
             "- LH-D2 [decision] Use port 9090 for the dev server",
