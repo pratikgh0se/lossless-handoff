@@ -87,8 +87,16 @@ func (a *app) moveOff(db *sql.DB, j *job, off int64) error {
 	if err := j.fence(tx); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("UPDATE sessions SET distill_off = ?1, distill_fails = 0 WHERE sid = ?2 AND distill_off <> ?1", off, j.sid); err != nil {
+	res, err := tx.Exec("UPDATE sessions SET distill_off = ?1, distill_fails = 0 WHERE sid = ?2 AND distill_off <> ?1", off, j.sid)
+	if err != nil {
 		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n > 0 {
+		if err := clearNoAnswers(tx, j.sid); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
