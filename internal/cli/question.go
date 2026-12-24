@@ -56,10 +56,7 @@ func (p questionParts) quotePart() string {
 // reasons of a proposed entry. The first reason picks the template.
 func (p questionParts) build(reasons []string, tag string) (text string, options []string, strict bool) {
 	strict = reasons[0] == "critical" || reasons[0] == "all"
-	var old conflict
-	if p.conflict != nil {
-		old = *p.conflict
-	}
+	old := *cmp.Or(p.conflict, &conflict{})
 	flags := strings.Join(p.flags, ", ")
 	render := func() string {
 		quote := p.quotePart()
