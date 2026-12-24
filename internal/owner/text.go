@@ -131,6 +131,22 @@ type span struct {
 	kind     string
 }
 
+// refuses reports a match at s[start:end] with a refused byte beside it.
+func (p secret) refuses(s string, start, end int) bool {
+	return (start > 0 && strings.IndexByte(p.before, s[start-1]) >= 0) ||
+		(end < len(s) && strings.IndexByte(p.after, s[end]) >= 0)
+}
+
+// nextStart is the next start after a refused match that the before rule
+// permits: each start that is left out has a refused byte in front of it.
+func (p secret) nextStart(s string, start int) int {
+	pos := start + 1
+	for pos < len(s) && strings.IndexByte(p.before, s[pos-1]) >= 0 {
+		pos++
+	}
+	return pos
+}
+
 // findSecrets gives the B.1 secrets of s by start, longest first.
 func findSecrets(s string) []span {
 	var spans []span
@@ -141,13 +157,8 @@ func findSecrets(s string) []span {
 				break
 			}
 			start, end := pos+m[0], pos+m[1]
-			if (start > 0 && strings.IndexByte(p.before, s[start-1]) >= 0) ||
-				(end < len(s) && strings.IndexByte(p.after, s[end]) >= 0) {
-				// The next start that the before rule permits: each start that is
-				// left out has a refused byte in front of it.
-				for pos = start + 1; pos < len(s) && strings.IndexByte(p.before, s[pos-1]) >= 0; {
-					pos++
-				}
+			if p.refuses(s, start, end) {
+				pos = p.nextStart(s, start)
 				continue
 			}
 			from, to := pos+m[2*p.group], pos+m[2*p.group+1]
