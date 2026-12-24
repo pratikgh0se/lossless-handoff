@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
@@ -66,8 +68,21 @@ func commandText(pa string) string {
 	return "---\ndescription: Run a Plot Armor command\n---\nRun `" + pa + " $ARGUMENTS` with the Bash tool and show its output as it is.\n"
 }
 
+// jobPath is the PATH of the launchd job: launchd gives a job only the system
+// folders, so the folder of the model program is added. A program that is found
+// through a relative folder of PATH gives an error, and no folder is added.
+func jobPath() string {
+	path := "/usr/bin:/bin:/usr/sbin:/sbin"
+	if bin, err := exec.LookPath("claude"); err == nil {
+		path += ":" + filepath.Dir(bin)
+	}
+	return path
+}
+
 // plistText is the launchd job (P23).
 func plistText(pa string) string {
+	var path strings.Builder
+	_ = xml.EscapeText(&path, []byte(jobPath())) // a Builder gives no error
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -79,6 +94,11 @@ func plistText(pa string) string {
 		<string>` + pa + `</string>
 		<string>nightly</string>
 	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>` + path.String() + `</string>
+	</dict>
 	<key>StartCalendarInterval</key>
 	<dict>
 		<key>Hour</key>
