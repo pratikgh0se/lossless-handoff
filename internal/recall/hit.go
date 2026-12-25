@@ -52,7 +52,19 @@ func Hits(db *sql.DB, refs []Ref, chats Chats) ([]Row, error) {
 	}
 	var out []Row
 	for _, ref := range refs {
-		rows, err := open(tx, ref, files, sids, agents, chats)
+		sid, agent, problem := ref.file(sids, agents)
+		if problem != "" {
+			out = append(out, Row{ID: ref.ID, Text: problem})
+			continue
+		}
+		var paths []string
+		for path, f := range files {
+			if f.sid == sid && f.agent == agent && !chats.Declined[f.chain] {
+				paths = append(paths, path)
+			}
+		}
+		slices.Sort(paths)
+		rows, err := lineRows(tx, ref, paths)
 		if err != nil {
 			return nil, err
 		}
@@ -61,34 +73,33 @@ func Hits(db *sql.DB, refs []Ref, chats Chats) ([]Row, error) {
 	return out, nil
 }
 
-func open(tx *sql.Tx, ref Ref, files map[string]indexed, sids []string, agents map[string][]string,
-	chats Chats) ([]Row, error) {
-	note := func(text string) []Row { return []Row{{ID: ref.ID, Text: text}} }
+const notFound = "not found"
+
+// file gives the whole sid and agent that the ref names, or the problem.
+func (ref Ref) file(sids []string, agents map[string][]string) (sid, agent, problem string) {
 	found := fits(ref.sid, sids)
 	if len(found) > 1 {
-		return note("ambiguous: " + strings.Join(found, " ")), nil
+		return "", "", "ambiguous: " + strings.Join(found, " ")
 	}
 	if len(found) == 0 {
-		return note("not found"), nil
+		return "", "", notFound
 	}
-	sid, agent := found[0], ""
-	if ref.agent != "" {
-		of := fits(ref.agent, agents[sid])
-		if len(of) > 1 {
-			return note("ambiguous: " + sid + "/" + strings.Join(of, " "+sid+"/")), nil
-		}
-		if len(of) == 0 {
-			return note("not found"), nil
-		}
-		agent = of[0]
+	sid = found[0]
+	if ref.agent == "" {
+		return sid, "", ""
 	}
-	var paths []string
-	for path, f := range files {
-		if f.sid == sid && f.agent == agent && !chats.Declined[f.chain] {
-			paths = append(paths, path)
-		}
+	of := fits(ref.agent, agents[sid])
+	if len(of) > 1 {
+		return "", "", "ambiguous: " + sid + "/" + strings.Join(of, " "+sid+"/")
 	}
-	slices.Sort(paths)
+	if len(of) == 0 {
+		return "", "", notFound
+	}
+	return sid, of[0], ""
+}
+
+// lineRows reads the rows of the line of ref in the files at paths.
+func lineRows(tx *sql.Tx, ref Ref, paths []string) ([]Row, error) {
 	var out []Row
 	for _, path := range paths {
 		rows, err := tx.Query(`SELECT COALESCE(ts, ''), role, text FROM msgs WHERE path = ? AND line = ?
@@ -109,7 +120,7 @@ func open(tx *sql.Tx, ref Ref, files map[string]indexed, sids []string, agents m
 		}
 	}
 	if len(out) == 0 {
-		return note("not found"), nil
+		return []Row{{ID: ref.ID, Text: notFound}}, nil
 	}
 	return out, nil
 }

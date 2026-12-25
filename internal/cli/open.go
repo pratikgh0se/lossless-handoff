@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
@@ -26,21 +27,29 @@ const (
 // so that no stored text can pose as a heading.
 var heading = regexp.MustCompile(`(?m)^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)?:[0-9]+ [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} (user|assistant|tool)$`)
 
-func (a *app) open(args []string) error {
+func parseOpen(args []string) (refs []recall.Ref, project string, err error) {
 	flags := flag.NewFlagSet("open", flag.ContinueOnError)
-	projectFlag := flags.String("project", "", "")
+	flags.StringVar(&project, "project", "", "")
 	ids, err := parse(flags, args)
 	if err != nil || len(ids) == 0 || len(ids) > openMax {
-		return openUsage
+		return nil, "", openUsage
 	}
-	refs := make([]recall.Ref, len(ids))
-	for i, id := range ids {
-		var ok bool
-		if refs[i], ok = recall.ParseRef(id); !ok {
-			return openUsage
+	for _, id := range ids {
+		ref, ok := recall.ParseRef(id)
+		if !ok {
+			return nil, "", openUsage
 		}
+		refs = append(refs, ref)
 	}
-	common, project, db, err := a.searched(*projectFlag)
+	return refs, project, nil
+}
+
+func (a *app) open(args []string) error {
+	refs, flagged, err := parseOpen(args)
+	if err != nil {
+		return err
+	}
+	common, project, db, err := a.searched(flagged)
 	if err != nil {
 		return err
 	}
@@ -60,17 +69,7 @@ func (a *app) open(args []string) error {
 	}
 	var out strings.Builder
 	for _, r := range rows {
-		if r.Role == "" {
-			fmt.Fprintf(&out, "%s %s\n", r.ID, r.Text)
-			continue
-		}
-		text, mark := r.Text, ""
-		if len(text) > openTextCap {
-			text = charStart(text, openTextCap)
-			mark = fmt.Sprintf("\n[bytes 0-%d of %d]", len(text), len(r.Text))
-		}
-		text = heading.ReplaceAllString(owner.Printable(text, true), "| $0")
-		fmt.Fprintf(&out, "%s %s %s\n%s%s\n\n", r.ID, stamp(r.TS, loc), r.Role, text, mark)
+		out.WriteString(openedText(r, loc))
 	}
 	all := out.String()
 	if len(all) > openCap {
@@ -78,6 +77,21 @@ func (a *app) open(args []string) error {
 	}
 	_, err = fmt.Fprint(a.stdout, all)
 	return err
+}
+
+// openedText is the output of one row: a heading line and the text, or one line
+// with the problem of the hit id.
+func openedText(r recall.Row, loc *time.Location) string {
+	if r.Role == "" {
+		return fmt.Sprintf("%s %s\n", r.ID, r.Text)
+	}
+	text, mark := r.Text, ""
+	if len(text) > openTextCap {
+		text = charStart(text, openTextCap)
+		mark = fmt.Sprintf("\n[bytes 0-%d of %d]", len(text), len(r.Text))
+	}
+	text = heading.ReplaceAllString(owner.Printable(text, true), "| $0")
+	return fmt.Sprintf("%s %s %s\n%s%s\n\n", r.ID, stamp(r.TS, loc), r.Role, text, mark)
 }
 
 // charStart gives the longest start of s of at most max bytes that ends at a
