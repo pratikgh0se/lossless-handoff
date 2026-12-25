@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"database/sql"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -56,83 +57,131 @@ type Hit struct {
 	ID, TS, Role, Snippet string
 }
 
+// Chats is what the common file knows about the chats of the index.
+type Chats struct {
+	Declined map[string]bool   // chains that the project declined: their rows are no hits
+	Started  map[string]string // started_at of each session, by sid
+}
+
+// indexed is one row of the files table.
+type indexed struct{ sid, chain, agent string }
+
+// message names one hit: the copies of a message in the main files of a chain
+// share it (LLD 9.7 rule 8), each other row has its own.
+type message struct {
+	chain, uuid, role string
+	rowid             int64
+}
+
+// found is one hit with the row that stands for it.
 type found struct {
 	Hit
 	rowid int64
+	file  indexed
+	line  int
 	at    time.Time // zero for a row with no time
-	text  string
 	score float64
 }
 
 // Search gives the best limit messages for the queries. Each query gives one
 // list in bm25 order; the lists are merged by reciprocal rank fusion. A newer
 // message comes first among equal ones.
-func Search(db *sql.DB, queries []Query, limit int) ([]Hit, error) {
+func Search(db *sql.DB, queries []Query, limit int, chats Chats) ([]Hit, error) {
 	// One snapshot for all reads: an index job may write meanwhile.
 	tx, err := db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	byRow := map[int64]*found{}
+	files, sids, agents, err := names(tx)
+	if err != nil {
+		return nil, err
+	}
+	byMessage := map[message]*found{}
 	for _, q := range queries {
-		if err := list(tx, q, byRow); err != nil {
+		if err := list(tx, q, files, chats, byMessage); err != nil {
 			return nil, err
 		}
 	}
-	hits := make([]*found, 0, len(byRow))
-	for _, f := range byRow {
+	hits := make([]*found, 0, len(byMessage))
+	for _, f := range byMessage {
 		hits = append(hits, f)
 	}
 	slices.SortFunc(hits, func(a, b *found) int {
 		return cmp.Or(cmp.Compare(b.score, a.score), b.at.Compare(a.at), cmp.Compare(b.rowid, a.rowid))
 	})
 	hits = hits[:min(len(hits), limit)]
-	sids, agents, err := names(tx)
-	if err != nil {
-		return nil, err
-	}
 	out := make([]Hit, len(hits))
 	for i, f := range hits {
 		if f.Snippet, err = snippet(tx, f, queries); err != nil {
 			return nil, err
 		}
-		// ID holds "sid/agent:line" in full until here.
-		who, line, _ := strings.Cut(f.ID, ":")
-		sid, agent, sub := strings.Cut(who, "/")
-		f.ID = prefix(sid, sids)
-		if sub {
-			f.ID += "/" + prefix(agent, agents[sid])
+		f.ID = prefix(f.file.sid, sids)
+		if f.file.agent != "" {
+			f.ID += "/" + prefix(f.file.agent, agents[f.file.sid])
 		}
-		f.ID += ":" + line
+		f.ID += ":" + strconv.Itoa(f.line)
 		out[i] = f.Hit
 	}
 	return out, nil
 }
 
-// list adds the rows of one query to byRow with their score in its list.
-func list(tx *sql.Tx, q Query, byRow map[int64]*found) error {
-	rows, err := tx.Query(`SELECT m.id, f.sid || COALESCE('/' || f.agent, '') || ':' || m.line, COALESCE(m.ts, ''), m.role, m.text
-		FROM msgs_fts JOIN msgs m ON m.id = msgs_fts.rowid JOIN files f ON f.path = m.path
-		WHERE msgs_fts MATCH ? ORDER BY bm25(msgs_fts), unixepoch(m.ts, 'subsec') DESC, m.id DESC LIMIT ?`, q.match, listTop)
+// ListSQL gives the rows of one query, the best first. It has no LIMIT: the
+// list is cut after the copies of a message are joined.
+const ListSQL = `SELECT m.id, m.path, m.line, COALESCE(m.uuid, ''), m.role, COALESCE(m.ts, '')
+	FROM msgs_fts JOIN msgs m ON m.id = msgs_fts.rowid
+	WHERE msgs_fts MATCH ? ORDER BY bm25(msgs_fts), unixepoch(m.ts, 'subsec') DESC, m.id DESC`
+
+// list adds the messages of one query to byMessage with their score in its
+// list. The row of a message is the one of its first file.
+func list(tx *sql.Tx, q Query, files map[string]indexed, chats Chats, byMessage map[message]*found) error {
+	rows, err := tx.Query(ListSQL, q.match)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	for rank := 1; rows.Next(); rank++ {
-		f := &found{}
-		if err := rows.Scan(&f.rowid, &f.ID, &f.TS, &f.Role, &f.text); err != nil {
+	ranked := map[message]bool{}
+	for rows.Next() {
+		var rowid int64
+		var line int
+		var path, uuid, role, ts string
+		if err := rows.Scan(&rowid, &path, &line, &uuid, &role, &ts); err != nil {
 			return err
 		}
-		if seen := byRow[f.rowid]; seen != nil {
-			f = seen
-		} else {
-			f.at, _ = time.Parse(time.RFC3339Nano, f.TS)
-			byRow[f.rowid] = f
+		file, ok := files[path]
+		if !ok || chats.Declined[file.chain] {
+			continue
 		}
-		f.score += 1 / float64(rrfK+rank)
+		key := message{rowid: rowid}
+		if uuid != "" && file.agent == "" {
+			key = message{chain: file.chain, uuid: uuid, role: role}
+		}
+		f := byMessage[key]
+		rank := !ranked[key] && len(ranked) < listTop
+		if f == nil {
+			if !rank {
+				continue
+			}
+			f = &found{}
+			byMessage[key] = f
+		}
+		if f.rowid == 0 || chats.before(file.sid, f.file.sid) {
+			at, _ := time.Parse(time.RFC3339Nano, ts)
+			f.rowid, f.file, f.line, f.at, f.TS, f.Role = rowid, file, line, at, ts, role
+		}
+		if rank {
+			ranked[key] = true
+			f.score += 1 / float64(rrfK+len(ranked))
+		}
 	}
 	return rows.Err()
+}
+
+// before reports that session a started before session b. A session with no
+// sessions row comes last.
+func (c Chats) before(a, b string) bool {
+	x, y := c.Started[a], c.Started[b]
+	return x != "" && (y == "" || x < y)
 }
 
 // snippet gives the printable text of a hit, or for a long one the part of at
@@ -140,7 +189,11 @@ func list(tx *sql.Tx, q Query, byRow map[int64]*found) error {
 // is of the first query that the row matches, also when the row is not in the
 // list of that query.
 func snippet(tx *sql.Tx, f *found, queries []Query) (string, error) {
-	flat := owner.Printable(f.text, false)
+	var text string
+	if err := tx.QueryRow("SELECT text FROM msgs WHERE id = ?", f.rowid).Scan(&text); err != nil {
+		return "", err
+	}
+	flat := owner.Printable(text, false)
 	if len(flat) <= snippetAt {
 		return flat, nil
 	}
@@ -163,10 +216,10 @@ func snippet(tx *sql.Tx, f *found, queries []Query) (string, error) {
 		return "", err
 	}
 	match := 0
-	for match < len(f.text) && match < len(marked) && f.text[match] == marked[match] {
+	for match < len(text) && match < len(marked) && text[match] == marked[match] {
 		match++
 	}
-	at := len(owner.Printable(f.text[:match], false))
+	at := len(owner.Printable(text[:match], false))
 	from := max(0, min(at-lead, len(flat)-snippetAt))
 	for from < len(flat) && !utf8.RuneStart(flat[from]) {
 		from++
@@ -178,25 +231,27 @@ func snippet(tx *sql.Tx, f *found, queries []Query) (string, error) {
 	return flat[from:to], nil
 }
 
-// names gives the sessions of the index and the agents of each one.
-func names(tx *sql.Tx) (sids []string, agents map[string][]string, err error) {
-	rows, err := tx.Query("SELECT sid, COALESCE(agent, '') FROM files")
+// names gives the files of the index, the sessions and the agents of each one.
+func names(tx *sql.Tx) (files map[string]indexed, sids []string, agents map[string][]string, err error) {
+	rows, err := tx.Query("SELECT path, sid, chain, COALESCE(agent, '') FROM files")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer rows.Close()
-	agents = map[string][]string{}
+	files, agents = map[string]indexed{}, map[string][]string{}
 	for rows.Next() {
-		var sid, agent string
-		if err := rows.Scan(&sid, &agent); err != nil {
-			return nil, nil, err
+		var path string
+		var f indexed
+		if err := rows.Scan(&path, &f.sid, &f.chain, &f.agent); err != nil {
+			return nil, nil, nil, err
 		}
-		sids = append(sids, sid)
-		if agent != "" {
-			agents[sid] = append(agents[sid], agent)
+		files[path] = f
+		sids = append(sids, f.sid)
+		if f.agent != "" {
+			agents[f.sid] = append(agents[f.sid], f.agent)
 		}
 	}
-	return sids, agents, rows.Err()
+	return files, sids, agents, rows.Err()
 }
 
 // prefix is the start of name that a hit id shows: idChars characters, or more

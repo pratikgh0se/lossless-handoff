@@ -3,14 +3,20 @@ package cli
 // pa recall: the word search of the chats of one project (LLD 9.2, G.1).
 
 import (
+	"database/sql"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 	"github.com/pratikgh0se/lossless-handoff/internal/recall"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
@@ -22,6 +28,19 @@ const (
 
 	recallUsage = usageError(`usage: pa recall "<words>" ["<words>" …] [--limit 1..50] [--mode hybrid|word|meaning] [--project P]`)
 )
+
+// errNotBuilt means the index of the project was not built in time (G.1).
+var errNotBuilt error = notBuilt{}
+
+type notBuilt struct{}
+
+func (notBuilt) Error() string { return "index_not_built" }
+
+// Is makes Run end with exit 3, the exit code of store.ErrNewer.
+func (notBuilt) Is(target error) bool { return target == store.ErrNewer }
+
+// recallNotes is where the notes beside the hits go.
+var recallNotes io.Writer = os.Stderr
 
 // recallArgs is a parsed pa recall command.
 type recallArgs struct {
@@ -59,16 +78,146 @@ func (a *app) recall(args []string) error {
 	if err != nil {
 		return err
 	}
-	db, err := store.OpenRead(filepath.Join(a.home, "recall", key+".db"))
+	common, err := store.OpenRead(store.Path(a.home, "common"))
+	if err != nil {
+		return err
+	}
+	defer common.Close()
+	var project int64
+	if err := common.QueryRow("SELECT id FROM projects WHERE project_key = ?", key).Scan(&project); err != nil {
+		return err
+	}
+	if project == 1 { // the common file: it has no chat
+		return usageError("no_project: " + r.project)
+	}
+	db, err := a.openIndex(common, project, key)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	hits, err := recall.Search(db, r.queries, r.limit)
+	// Read before the search: a job that ends during it may add rows too late.
+	var building bool
+	if err := common.QueryRow(`SELECT EXISTS (SELECT 1 FROM jobs j, json_each(j.trigger) t WHERE `+indexWaits+`
+		AND t.value = 'continue')`, project).Scan(&building); err != nil {
+		return err
+	}
+	chats, err := projectChats(common, project)
 	if err != nil {
 		return err
 	}
+	hits, err := recall.Search(db, r.queries, r.limit, chats)
+	if err != nil {
+		return err
+	}
+	if building {
+		fmt.Fprintln(recallNotes, "note: the index of this project is still being built")
+	}
 	return a.printHits(hits, r.mode)
+}
+
+// indexWaits is true of a jobs row j that is an index job of project ?1 that has
+// not ended.
+const indexWaits = `j.type = 'index_words' AND j.status IN ('queued', 'running') AND j.project_id IS ?1 AND j.sid IS NULL`
+
+// openIndex opens the index file of a project. When there is none, it queues the
+// job that builds it, starts a drain and waits.
+func (a *app) openIndex(common *sql.DB, project int64, key string) (*sql.DB, error) {
+	path := filepath.Join(a.home, "recall", key+".db")
+	db, err := openMade(path)
+	if db != nil || err != nil {
+		return db, err
+	}
+	if err := a.queueRecall(project); err != nil {
+		return nil, err
+	}
+	for end := time.Now().Add(a.recallWait()); ; time.Sleep(100 * time.Millisecond) {
+		var waits bool
+		if err := common.QueryRow("SELECT EXISTS (SELECT 1 FROM jobs j WHERE "+indexWaits+")", project).Scan(&waits); err != nil {
+			return nil, err
+		}
+		if !waits {
+			if db, err := openMade(path); db != nil || err != nil {
+				return db, err
+			}
+		}
+		if !time.Now().Before(end) {
+			return nil, errNotBuilt
+		}
+	}
+}
+
+// openMade opens the index file at path, or gives nil when it is missing or its
+// job has not made the tables yet.
+func openMade(path string) (*sql.DB, error) {
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	db, err := store.OpenRead(path)
+	if err != nil {
+		return nil, err
+	}
+	var made bool
+	err = db.QueryRow("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'meta')").Scan(&made)
+	if err != nil || !made {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// queueRecall queues the index job of the project and starts a drain.
+func (a *app) queueRecall(project int64) error {
+	db, err := store.OpenWrite(store.Path(a.home, "common"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, drops, err := queueIndex(tx, project, "recall", a.now)
+	if err := errors.Join(err, tx.Commit()); err != nil {
+		return err
+	}
+	a.logDrops("", drops)
+	a.spawnDrain(db)
+	return nil
+}
+
+// recallWait is how long a search waits for a missing index. PA_RECALL_WAIT_S
+// sets the seconds in a test, so it counts only under a scratch root.
+func (a *app) recallWait() time.Duration {
+	if s, err := strconv.Atoi(os.Getenv("PA_RECALL_WAIT_S")); err == nil && s >= 1 && paths.Scratch(a.home) {
+		return time.Duration(s) * time.Second
+	}
+	return 30 * time.Second
+}
+
+// projectChats reads what the search of a project needs to know about its chats.
+func projectChats(common *sql.DB, project int64) (chats recall.Chats, err error) {
+	chats = recall.Chats{Declined: map[string]bool{}, Started: map[string]string{}}
+	rows, err := common.Query(`SELECT chain, '' FROM chat_projects WHERE project_id = ? AND role = 'declined'
+		UNION ALL SELECT sid, started_at FROM sessions`, project)
+	if err != nil {
+		return chats, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, started string
+		if err := rows.Scan(&name, &started); err != nil {
+			return chats, err
+		}
+		if started == "" {
+			chats.Declined[name] = true
+		} else {
+			chats.Started[name] = started
+		}
+	}
+	return chats, rows.Err()
 }
 
 func (a *app) printHits(hits []recall.Hit, mode string) error {
