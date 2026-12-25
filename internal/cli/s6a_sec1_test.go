@@ -19,6 +19,7 @@ import (
 // R15 (join, insert, drop in a full queue, one job for each project) and the
 // held lock of S6A1-D.
 func TestSEC7_7_IndexJobKeyAndLock(t *testing.T) {
+	t.Setenv("PA_CLAUDE_HOME", t.TempDir()) // never the chats of the user
 	home := t.TempDir()
 	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	for _, step := range []error{paths.Ensure(home), store.EnsureCommon(home, now)} {
@@ -173,6 +174,7 @@ func TestSEC2_4_IndexFileShape(t *testing.T) {
 // with modes that are too wide, and gives the recall folder.
 func indexedHome(t *testing.T) string {
 	t.Helper()
+	t.Setenv("PA_CLAUDE_HOME", t.TempDir()) // never the chats of the user
 	home := t.TempDir()
 	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	if err := errors.Join(paths.Ensure(home), store.EnsureCommon(home, now)); err != nil {

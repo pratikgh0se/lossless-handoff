@@ -174,11 +174,55 @@ func (r *indexRun) unlistedChat(c chatFile, root string) error {
 		if !ok || !filepath.IsAbs(cwd) {
 			return nil
 		}
+		if !mayBelong(cwd, root) {
+			return nil
+		}
 		if d := r.detect(cwd); !d.ok || d.root != root || r.scratch(cwd) {
 			return nil
 		}
 	}
 	return r.chat(c)
+}
+
+// mayBelong is false when cwd is surely in no project at root, so that a job
+// starts no git for each folder that has a chat. A folder outside root can only
+// belong to it as a linked worktree: then a folder above it, or cwd itself, has
+// a .git that is no folder and names one in root/.git.
+func mayBelong(cwd, root string) bool {
+	if real, err := filepath.EvalSymlinks(cwd); err == nil {
+		cwd = real
+	}
+	cwd = filepath.Clean(cwd)
+	if cwd == root || strings.HasPrefix(cwd, strings.TrimSuffix(root, "/")+"/") {
+		return true
+	}
+	for dir := cwd; ; dir = filepath.Dir(dir) {
+		git := filepath.Join(dir, ".git")
+		if info, err := os.Lstat(git); err == nil && !info.IsDir() && linksTo(git, root) {
+			return true
+		}
+		if dir == filepath.Dir(dir) {
+			return false
+		}
+	}
+}
+
+// linksTo reports that the .git file may name a folder in root/.git. What it
+// cannot read it leaves to git.
+func linksTo(git, root string) bool {
+	if info, err := os.Stat(git); err != nil || !info.Mode().IsRegular() || info.Size() > 8192 {
+		return true
+	}
+	data, err := os.ReadFile(git)
+	target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir: ")
+	if err != nil || !ok {
+		return true
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(git), target)
+	}
+	real, err := filepath.EvalSymlinks(target)
+	return err != nil || strings.HasPrefix(real, filepath.Join(root, ".git")+"/")
 }
 
 func sessionIDs(db *sql.DB) (map[string]bool, error) {

@@ -118,8 +118,8 @@ func TestSEC10_1_WorktreeChat(t *testing.T) {
 	if got := s6aFiles(t, index); got != want {
 		t.Fatalf("files:\n%s\nwant:\n%s", got, want)
 	}
-	if count != 2 { // one for the worktree, one for base
-		t.Fatalf("detections %d, want 2", count)
+	if count != 1 { // one for the 2 chats of the worktree, none for base
+		t.Fatalf("detections %d, want 1", count)
 	}
 
 	// An indexed file is read on, also after its folder is gone.
