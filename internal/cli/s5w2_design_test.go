@@ -49,8 +49,9 @@ func TestSEC1_2_ScanTriggers(t *testing.T) {
 	e.exec("DELETE FROM jobs")
 	e.hook("pre-compact", "PreCompact")
 	e.hook("session-end", "SessionEnd")
-	e.want(e.rows("SELECT type, sid, trigger FROM jobs"),
-		map[string]any{"type": "scan", "sid": s5Sid, "trigger": `["pre_compact","session_end"]`})
+	e.want(e.rows("SELECT type, sid, trigger FROM jobs ORDER BY id"),
+		map[string]any{"type": "scan", "sid": s5Sid, "trigger": `["pre_compact","session_end"]`},
+		map[string]any{"type": "index_words", "sid": nil, "trigger": `["pre_compact","session_end"]`})
 }
 
 // SEC4_3: a scan job writes a typed message that no hook saw as a confirmed

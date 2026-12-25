@@ -1,7 +1,8 @@
 package cli
 
-// Scan and distill triggers and the drain spawn (LLD 1.2, 7.2, 7.6 queue limit,
-// 7.7 queue rule and drain; contract S5-2A to S5-2H and W2-2A to W2-2K).
+// Scan, distill and index triggers and the drain spawn (LLD 1.2, 7.2, 7.6 queue
+// limit, 7.7 queue rule and drain, 9.6; contract S5-2A to S5-2H, W2-2A to W2-2K
+// and S6A8).
 
 import (
 	"database/sql"
@@ -58,12 +59,13 @@ func (a *app) live() (bool, error) {
 	return mode == "live", err
 }
 
-// hookJobs queues the scan job and the distill job that a main-chat event makes
+// hookJobs queues the scan, distill and index jobs that a main-chat event makes
 // due, then starts a drain. It never fails the hook.
 func (a *app) hookJobs(event string, in hookInput) {
 	moment, block := classify(event, in, "")
 	keyMoment := moment != nil || block != nil
-	if event != "prompt" && event != "pre-compact" && event != "session-end" && !keyMoment {
+	compact := event == "session-start" && in.Source == "compact"
+	if event != "prompt" && event != "pre-compact" && event != "session-end" && !compact && !keyMoment {
 		return
 	}
 	if err := a.queueFromHook(event, in, keyMoment); err != nil {
@@ -97,11 +99,15 @@ func scanTrigger(db *sql.DB, event, sid, transcript string) (string, bool, error
 	return "", false, nil
 }
 
-// queueFromHook queues the scan job first and the distill job second (7.6).
+// indexTriggers names the index trigger of the events that always make one (9.6).
+// Of session-start only source compact comes this far.
+var indexTriggers = map[string]string{"pre-compact": "pre_compact", "session-end": "session_end", "session-start": "compact"}
+
+// queueFromHook queues the scan job, then the distill job, then the index job (7.6).
 func (a *app) queueFromHook(event string, in hookInput, keyMoment bool) error {
 	distill := false
 	var modeErr error // it stops the distill job only
-	if event != "prompt" {
+	if event != "prompt" && event != "session-start" {
 		distill, modeErr = a.live()
 	}
 	db, err := store.OpenWriteWait(store.Path(a.home, "common"), a.lockWait)
@@ -111,13 +117,14 @@ func (a *app) queueFromHook(event string, in hookInput, keyMoment bool) error {
 	defer db.Close()
 	// Read before the write lock: most prompts make no job due.
 	scanName, scan, err := scanTrigger(db, event, in.SessionID, in.Transcript)
-	if err != nil || !scan && !distill {
+	indexName := indexTriggers[event]
+	if err != nil || !scan && !distill && indexName == "" {
 		return errors.Join(modeErr, err)
 	}
 	if !scan {
 		scanName = ""
 	}
-	queued, drops, err := a.queueDue(db, event, in.SessionID, scanName, distill)
+	queued, drops, err := a.queueDue(db, event, in.SessionID, scanName, indexName, distill)
 	if err != nil {
 		return errors.Join(modeErr, err)
 	}
@@ -129,9 +136,11 @@ func (a *app) queueFromHook(event string, in hookInput, keyMoment bool) error {
 }
 
 // queueDue queues in one transaction the scan job (scanName is its trigger, ""
-// for none) and, with distill, the distill job that the event makes due. queued
-// is true when it inserted a job.
-func (a *app) queueDue(db *sql.DB, event, sid, scanName string, distill bool) (queued bool, drops []map[string]any, err error) {
+// for none), with distill the distill job that the event makes due, and last the
+// index job of the primary project (indexName is its trigger; a key moment has
+// one only when its distill job waits). queued is true when a job was inserted
+// or joined.
+func (a *app) queueDue(db *sql.DB, event, sid, scanName, indexName string, distill bool) (queued bool, drops []map[string]any, err error) {
 	tx, err := db.Begin()
 	if err != nil {
 		return false, nil, err
@@ -148,6 +157,16 @@ func (a *app) queueDue(db *sql.DB, event, sid, scanName string, distill bool) (q
 	}
 	if distill && s.interactive.Int64 == 1 {
 		added, more, err := a.queueDueDistill(tx, event, sid, s)
+		if err != nil {
+			return false, nil, err
+		}
+		queued, drops = queued || added, append(drops, more...)
+		if added && indexName == "" {
+			indexName = "key_moment"
+		}
+	}
+	if indexName != "" && s.project.Valid {
+		added, more, err := queueIndex(tx, s.project.Int64, indexName, a.now)
 		if err != nil {
 			return false, nil, err
 		}
