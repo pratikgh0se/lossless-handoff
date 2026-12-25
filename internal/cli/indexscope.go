@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
@@ -35,6 +36,15 @@ type indexRun struct {
 	index *sql.DB
 	fence func() error
 	roots map[string]detected // one detection for each cwd
+	clock func() time.Time
+	until time.Time // the end of the limit of this run
+	over  bool      // the limit was passed after a committed part
+}
+
+// more reads the clock after a committed part and reports time for another one.
+func (r *indexRun) more() bool {
+	r.over = !r.clock().Before(r.until)
+	return !r.over
 }
 
 func (r *indexRun) detect(cwd string) detected {
@@ -59,7 +69,7 @@ func (r *indexRun) scratch(cwd string) bool {
 
 // indexChats reads the chat files of the project of j into the index file at
 // path: first those of the sessions of its chains, then those of its folder that
-// have no session.
+// have no session. At the limit it stops and queues a job for the rest.
 func (a *app) indexChats(db *sql.DB, j *job, path string) error {
 	chats, err := sessionChats(db, j)
 	if err != nil {
@@ -70,7 +80,21 @@ func (a *app) indexChats(db *sql.DB, j *job, path string) error {
 		return err
 	}
 	defer index.Close()
-	r := &indexRun{a: a, index: index, fence: func() error { return j.fence(db) }, roots: map[string]detected{}}
+	clock := j.clock
+	if clock == nil { // a job that no drain runs, as in a test
+		clock = time.Now
+	}
+	r := &indexRun{a: a, index: index, fence: func() error { return j.fence(db) }, roots: map[string]detected{},
+		clock: clock, until: clock().Add(indexLimit)}
+	err = r.all(db, j, chats)
+	if errors.Is(err, errAtLimit) {
+		return a.queueContinue(db, j, clock())
+	}
+	return err
+}
+
+// all reads the files of the chats, then those with no session.
+func (r *indexRun) all(db *sql.DB, j *job, chats []chatFile) error {
 	for _, c := range chats {
 		if r.scratch(c.cwd) {
 			continue
@@ -233,12 +257,22 @@ func (r *indexRun) head(path string) (cwd string, distiller, ok bool) {
 }
 
 // file indexes one file of the chat c. An error of the file itself does not end
-// the job.
-func (r *indexRun) file(path string, c chatFile, agent string) error {
-	err := recall.Index(r.index, recall.File{Path: path, SID: c.sid, Chain: c.chain, Agent: agent}, r.fence)
+// the job. Past the limit it reads no part: errAtLimit reports a line that is
+// left, in this file or in a later one.
+func (r *indexRun) file(path string, c chatFile, agent string) (err error) {
+	if !r.over {
+		err = recall.Index(r.index, recall.File{Path: path, SID: c.sid, Chain: c.chain, Agent: agent}, r.fence, r.more)
+	}
+	var left bool
+	if err == nil && r.over {
+		left, err = recall.Pending(r.index, path)
+	}
 	if errors.As(err, new(*fs.PathError)) {
 		r.fail(err)
 		return nil
+	}
+	if left {
+		return errAtLimit
 	}
 	return err
 }

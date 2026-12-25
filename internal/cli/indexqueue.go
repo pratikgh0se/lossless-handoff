@@ -11,6 +11,32 @@ import (
 
 const indexQueueLimit = 200 // queued jobs of any type (7.6)
 
+// queueContinue queues the job for the rest of the work of j. A job that lost
+// its row queues none.
+func (a *app) queueContinue(db *sql.DB, j *job, now time.Time) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := j.fence(tx); err != nil {
+		return err
+	}
+	var project int64
+	if err := tx.QueryRow("SELECT project_id FROM jobs WHERE id = ?", j.id).Scan(&project); err != nil {
+		return err
+	}
+	_, drops, err := queueIndex(tx, project, "continue", now)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	a.logDrops("", drops)
+	return nil
+}
+
 // queueIndex is the one place that queues an index job (contract R15). The
 // trigger name joins the queued index_words job of the project, also in a full
 // queue; else a job is inserted. In a full queue the new job is dropped and

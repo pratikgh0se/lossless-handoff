@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"syscall"
 
@@ -20,44 +21,107 @@ func Open(path string) (*os.File, error) {
 // File is a chat file of the index. Agent is "" for a main file.
 type File struct{ Path, SID, Chain, Agent string }
 
+const partLines = 2000 // of one part
+
 // Index stores the messages of the whole lines of a chat file that are past its
-// cursor, and moves the cursor, in one transaction. A file that is shorter than
-// its cursor is read again from byte 0. fence is called before the commit. An
-// error of the chat file itself is a *fs.PathError.
-func Index(db *sql.DB, c File, fence func() error) error {
-	f, err := Open(c.Path)
-	if err != nil {
+// cursor, in parts of at most partLines lines. Each part is one transaction: its
+// rows and the new cursor. A file that is shorter than its cursor is read again
+// from byte 0, and its old rows go in the commit of the first part. fence is
+// called before each commit. more is asked after each committed part that read a
+// line; when it says no, no other part is read. An error of the chat file itself
+// is a *fs.PathError.
+func Index(db *sql.DB, c File, fence func() error, more func() bool) error {
+	f, info, err := openRegular(c.Path)
+	if f == nil {
 		return err
 	}
 	defer f.Close()
+	// One reader for all parts: the lines before the cursor are read once.
+	r := &reading{c: c, info: info, lines: bufio.NewReader(f)}
+	for {
+		read, last, err := r.part(db, fence)
+		if err != nil {
+			return err
+		}
+		if read > 0 && !more() || last {
+			return nil
+		}
+	}
+}
+
+// Pending reports that the chat file has a whole line that is not indexed.
+func Pending(db *sql.DB, path string) (bool, error) {
+	f, info, err := openRegular(path)
+	if f == nil {
+		return false, err
+	}
+	defer f.Close()
+	var off int64
+	err = db.QueryRow("SELECT off FROM files WHERE path = ?", path).Scan(&off)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if info.Size() < off {
+		off = 0
+	}
+	if _, err := f.Seek(off, io.SeekStart); err != nil {
+		return false, err
+	}
+	if _, err := bufio.NewReader(f).ReadBytes('\n'); err != io.EOF {
+		return err == nil, err
+	}
+	return false, nil
+}
+
+// openRegular gives no file for one that is not a regular file.
+func openRegular(path string) (*os.File, fs.FileInfo, error) {
+	f, err := Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return err
+		f.Close()
+		return nil, nil, err
 	}
+	return f, info, nil
+}
+
+// reading is the place of one run in a chat file.
+type reading struct {
+	c        File
+	info     fs.FileInfo
+	lines    *bufio.Reader
+	n        int   // lines read
+	off, end int64 // the cursor at the start, and the byte after line n
+}
+
+// part reads and commits the next part. read counts its lines past the cursor;
+// last is true when the file has no other whole line.
+func (r *reading) part(db *sql.DB, fence func() error) (read int, last bool, err error) {
 	tx, err := db.Begin()
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	defer tx.Rollback()
-
-	off, err := cursor(tx, c.Path, info.Size())
-	if err != nil {
-		return err
+	if r.n == 0 {
+		if r.off, err = cursor(tx, r.c.Path, r.info.Size()); err != nil {
+			return 0, false, err
+		}
 	}
-	end, err := addLines(tx, f, c.Path, off)
-	if err != nil {
-		return err
+	if read, last, err = r.add(tx); err != nil {
+		return 0, false, err
 	}
 	if _, err := tx.Exec(`INSERT INTO files (path, sid, chain, agent, off, size, mtime) VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?)
 		ON CONFLICT (path) DO UPDATE SET sid = excluded.sid, chain = excluded.chain, off = excluded.off,
 		size = excluded.size, mtime = excluded.mtime`,
-		c.Path, c.SID, c.Chain, c.Agent, end, max(info.Size(), end), info.ModTime().Unix()); err != nil {
-		return err
+		r.c.Path, r.c.SID, r.c.Chain, r.c.Agent, r.end, max(r.info.Size(), r.end), r.info.ModTime().Unix()); err != nil {
+		return 0, false, err
 	}
 	if err := fence(); err != nil {
-		return err
+		return 0, false, err
 	}
-	return tx.Commit()
+	return read, last, tx.Commit()
 }
 
 // cursor gives the byte that the next read of the chat file starts from. For a
@@ -83,28 +147,29 @@ func cursor(tx *sql.Tx, path string, size int64) (off int64, err error) {
 	return 0, nil
 }
 
-// addLines stores the messages of the whole lines past off and gives the byte
-// after the last whole line. The lines before off are read too: they give the
-// line number.
-func addLines(tx *sql.Tx, f io.Reader, path string, off int64) (end int64, err error) {
-	lines := bufio.NewReader(f)
-	for n := 1; ; n++ {
-		line, err := lines.ReadBytes('\n')
+// add stores the messages of at most partLines whole lines past the cursor. The
+// lines before the cursor are read too: they give the line number.
+func (r *reading) add(tx *sql.Tx) (read int, last bool, err error) {
+	for read < partLines {
+		line, err := r.lines.ReadBytes('\n')
 		if err == io.EOF {
-			return end, nil // a line with no end is still being written
+			return read, true, nil // a line with no end is still being written
 		}
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
-		if end += int64(len(line)); end <= off {
+		r.n++
+		if r.end += int64(len(line)); r.end <= r.off {
 			continue
 		}
+		read++
 		for _, m := range owner.Messages(line) {
-			if err := addMessage(tx, path, n, m); err != nil {
-				return 0, err
+			if err := addMessage(tx, r.c.Path, r.n, m); err != nil {
+				return 0, false, err
 			}
 		}
 	}
+	return read, false, nil
 }
 
 // addMessage stores one row and its words. A file that was rewritten and grew

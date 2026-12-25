@@ -2,7 +2,8 @@ package cli
 
 // The index_words job (LLD 2.4, 7.7 index locks; contract S6A1). It takes the
 // lock file of its project, makes the index file and reads the chat files of the
-// project into it (indexscope.go).
+// project into it (indexscope.go). After indexLimit it queues a continue job, so
+// the first index of a big project does not hold the queue and the lock for long.
 
 import (
 	"database/sql"
@@ -16,10 +17,16 @@ import (
 	"github.com/pratikgh0se/lossless-handoff/internal/recall"
 )
 
-const lockedWait = 30 * time.Second // before a job that found the lock held runs again
+const (
+	lockedWait = 30 * time.Second // before a job that found the lock held runs again
+	indexLimit = 30 * time.Second // of the work of one job; tested after a committed part
+)
 
 // errLocked means the job went back to the queue: another process holds the lock.
 var errLocked = errors.New("index_locked")
+
+// errAtLimit means the limit passed and a chat file has a line that is left.
+var errAtLimit = errors.New("index_limit")
 
 // indexWords does the work of an index_words job. The lock stays held until
 // runJob has ended the row.
