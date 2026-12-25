@@ -17,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/config"
 )
@@ -32,14 +33,11 @@ var (
 	errEmbedAnswer = errors.New("embed: bad answer")
 )
 
-// A redirect would send the text to another server, so none is followed. The
-// transport has no proxy, and the address rule (9.4) is in its dial.
+// The transport has no proxy, and the address rule (9.4) is in its dial. A call
+// uses the transport only: a redirect would send the text to another server, and
+// a transport follows none.
 var (
-	embedTransport = &http.Transport{DialContext: dialLoopback}
-	embedClient    = &http.Client{
-		Transport:     embedTransport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	embedClient = &http.Client{Transport: &http.Transport{DialContext: dialLoopback}}
 	// The connect itself checks the IP address, so no lookup comes between.
 	embedConnect = (&net.Dialer{Control: loopbackIP}).DialContext
 )
@@ -51,6 +49,12 @@ func loopbackHost(host string) bool {
 	}
 	ip, err := netip.ParseAddr(host)
 	return err == nil && (ip == netip.IPv6Loopback() || ip.Is4() && ip.IsLoopback())
+}
+
+// asciiHost is false for an empty host and for one with other letters: net/http
+// would change those before the dial, for example a full-width l to l.
+func asciiHost(host string) bool {
+	return host != "" && !strings.ContainsFunc(host, func(r rune) bool { return r > unicode.MaxASCII })
 }
 
 func dialLoopback(ctx context.Context, network, address string) (net.Conn, error) {
@@ -112,11 +116,11 @@ func (a *app) requestVec(text string) ([]float32, error) {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url+"/api/embed", bytes.NewReader(body))
 	// These fail before the dial, and none names a loopback address.
-	if err != nil || req.URL.Hostname() == "" || req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+	if err != nil || !asciiHost(req.URL.Hostname()) || req.URL.Scheme != "http" && req.URL.Scheme != "https" {
 		return nil, errEmbedRemote
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := embedClient.Do(req)
+	resp, err := embedClient.Transport.RoundTrip(req)
 	if err != nil {
 		return nil, err
 	}

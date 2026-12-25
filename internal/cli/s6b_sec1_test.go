@@ -80,7 +80,7 @@ func TestSEC9_4_AddressRule(t *testing.T) {
 	}
 	for _, url := range []string{"http://embed.example.test:11434", "http://127.0.0.1:" + port + "@embed.example.test/",
 		"http://0.0.0.0:" + port, "http://2130706433:" + port, "localhost:" + port, "http://", "http://[::1",
-		"ftp://embed.example.test"} {
+		"ftp://embed.example.test", "http://\uff4cocalhost:" + port, "http://127\u30020\u30020\u30021:" + port} {
 		if got := reason(url); got != "embed_remote_refused" {
 			t.Errorf("%s: %q", url, got)
 		}
@@ -102,6 +102,25 @@ func TestSEC9_4_AddressRule(t *testing.T) {
 	}
 	if len(*bodies) != 0 {
 		t.Errorf("requests: %v", *bodies)
+	}
+}
+
+// A redirect answer is a bad answer, also with a target that is no URL.
+func TestSEC9_4_NoRedirect(t *testing.T) {
+	a, _, _ := embedStub(t)
+	for _, target := range []string{"/other", "http://embed.example.test/", "http://[::1"} {
+		requests := 0
+		stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests++
+			w.Header().Set("Location", target)
+			w.WriteHeader(http.StatusFound)
+		}))
+		t.Setenv("PA_EMBED_URL", stub.URL)
+		_, err := a.requestVec("text")
+		stub.Close()
+		if err == nil || embedReason(err) != "embed_bad_answer" || requests != 1 {
+			t.Errorf("%s: %v, %d requests", target, err, requests)
+		}
 	}
 }
 
