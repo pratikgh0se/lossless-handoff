@@ -33,7 +33,7 @@ func (a *app) list(args []string) error {
 		return err
 	}
 
-	query := "SELECT id, kind, text, why, priority, status, hold, trust, created_at FROM entries WHERE status = ?"
+	query := "SELECT id, kind, text, why, priority, status, hold, trust, created_at, " + unreviewedCol + " FROM entries WHERE status = ?"
 	params := []any{*status}
 	if *kind != "" {
 		query, params = query+" AND kind = ?", append(params, *kind)
@@ -72,7 +72,10 @@ func (a *app) list(args []string) error {
 // printList prints entries or questions. Stored text is cleaned before it is
 // printed, and before it is cut.
 func (a *app) printList(rows []map[string]any, questions, asJSON bool) error {
+	var marked []bool // only the text form shows the mark
 	for _, r := range rows {
+		marked = append(marked, r["unreviewed"] == int64(1))
+		delete(r, "unreviewed")
 		text, tag := fmt.Sprint(r["text"]), fmt.Sprint(r["tag"])
 		deliverRow(r)
 		if questions { // its own tag stays
@@ -82,11 +85,15 @@ func (a *app) printList(rows []map[string]any, questions, asJSON bool) error {
 	if asJSON {
 		return a.printJSON(rows)
 	}
-	for _, r := range rows {
+	for i, r := range rows {
 		if questions {
 			fmt.Fprintf(a.stdout, "%s %s %s\n", r["id"], r["tag"], r["text"])
 		} else {
-			fmt.Fprintf(a.stdout, "- %s [%s] %s\n", r["id"], r["kind"], cut(fmt.Sprint(r["text"]), 100))
+			line := fmt.Sprintf("- %s [%s] %s", r["id"], r["kind"], cut(fmt.Sprint(r["text"]), 100))
+			if marked[i] {
+				line += importMark
+			}
+			fmt.Fprintln(a.stdout, line)
 		}
 	}
 	return nil

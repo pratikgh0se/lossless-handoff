@@ -301,13 +301,13 @@ func (a *app) reask(q *asked, reasons []string, chain string) (*question, error)
 // storedParts reads what a question shows of a stored entry. With flagged it
 // runs the checks of 4.5 and 4.7 again and gives their flags.
 func (a *app) storedParts(q *asked, flagged bool) (p questionParts, err error) {
-	quote := ""
-	rows, err := query(q.path, "SELECT quote FROM sources WHERE entry_id = ? ORDER BY verified DESC, id DESC LIMIT 1", q.entryID)
+	quote, verified := "", false
+	rows, err := query(q.path, "SELECT quote, verified FROM sources WHERE entry_id = ? ORDER BY verified DESC, id DESC LIMIT 1", q.entryID)
 	if err != nil {
 		return p, err
 	}
 	if len(rows) > 0 {
-		quote = fmt.Sprint(rows[0]["quote"])
+		quote, verified = fmt.Sprint(rows[0]["quote"]), rows[0]["verified"] == int64(1)
 	}
 	in := &stored{args: saveArgs{kind: q.kind, text: q.body, why: q.why}, tokens: textrules.Tokens(q.body)}
 
@@ -319,7 +319,7 @@ func (a *app) storedParts(q *asked, flagged bool) (p questionParts, err error) {
 	if err != nil {
 		return p, err
 	}
-	p = questionParts{id: q.entryID, name: info.name, md: info.md, text: q.body, why: q.why, quote: "none", also: also}
+	p = questionParts{id: q.entryID, name: info.name, md: info.md, text: q.body, why: q.why, verified: verified, also: also}
 	if quote != "" {
 		p.quote = owner.Clean(quote)
 	}

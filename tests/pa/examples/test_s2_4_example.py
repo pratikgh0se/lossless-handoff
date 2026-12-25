@@ -85,7 +85,7 @@ class S2Step4Example(PaCase):
         self.assertEqual(len(sections), 4)
         self.assertEqual(sections[0], "[Plot Armor] lossless-handoff (LH) · 2 critical · 0 active "
                                       "· 1 proposed · " + r["marker"])
-        self.assertEqual(len(sections[1].encode("utf-8")), 1701)
+        self.assertEqual(len(sections[1].encode("utf-8")), 1831)
         self.assertEqual(sections[2],
                          'Waiting for the owner (1). Ask now, as one question: "' + QTEXT + '" '
                          'Options: Save / Do not save. Then run: pa answer ' + QID +

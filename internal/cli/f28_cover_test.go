@@ -45,7 +45,7 @@ func f28Setup(t *testing.T) f28Env {
 	}
 	for k, v := range map[string]string{"PA_HOME": e.home, "PA_CLAUDE_HOME": e.claude, "HOME": filepath.Join(dir, "home"),
 		"PA_NOW": "2026-12-02T10:00:00Z", "PA_NO_SPAWN": "1", "PA_NO_LAUNCHD": "1", "PA_EMBED_URL": "http://127.0.0.1:9",
-		"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"} {
+		"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "CLAUDECODE": ""} {
 		t.Setenv(k, v)
 	}
 	return e

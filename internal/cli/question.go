@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -34,21 +35,31 @@ type question struct {
 
 // questionParts is what the templates of 4.10 show of a new entry.
 type questionParts struct {
-	id, name, md, text, why, quote string
+	id, name, md, text, why, quote string // no quote: no source
+	verified                       bool   // of the source of the quote
 	conflict                       *conflict
 	flags, also                    []string
+}
+
+// quotePart is the {quote_part} of 4.10: only a verified quote is the owner's words.
+func (p questionParts) quotePart() string {
+	switch {
+	case p.quote == "":
+		return `quote: "none"`
+	case p.verified:
+		return `your words: "` + p.quote + `"`
+	}
+	return `UNCONFIRMED quote, maybe not yours: "` + p.quote + `"`
 }
 
 // build gives the text, options and strict mark of the question for the open
 // reasons of a proposed entry. The first reason picks the template.
 func (p questionParts) build(reasons []string, tag string) (text string, options []string, strict bool) {
 	strict = reasons[0] == "critical" || reasons[0] == "all"
-	var old conflict
-	if p.conflict != nil {
-		old = *p.conflict
-	}
+	old := *cmp.Or(p.conflict, &conflict{})
 	flags := strings.Join(p.flags, ", ")
 	render := func() string {
+		quote := p.quotePart()
 		var body string
 		switch {
 		case reasons[0] == "conflict":
@@ -56,33 +67,31 @@ func (p questionParts) build(reasons []string, tag string) (text string, options
 			if old.Type == "replace" {
 				options = options[:2]
 			}
-			body = fmt.Sprintf(`%s conflicts with %s. Old: "%s" (why: %s). New: "%s" (why: %s; your words: "%s"). Which stays?`,
-				p.id, old.With, old.OldText, old.OldWhy, p.text, p.why, p.quote)
+			body = fmt.Sprintf(`%s conflicts with %s. Old: "%s" (why: %s). New: "%s" (why: %s; %s). Which stays?`,
+				p.id, old.With, old.OldText, old.OldWhy, p.text, p.why, quote)
 		case reasons[0] == "critical" && slices.Contains(reasons, "all"):
 			options = []string{"All projects, critical", "All projects, important", "Only this project, critical", "Do not save"}
-			body = fmt.Sprintf(`Save %s as a critical rule for all your projects? It goes into ~/.claude/CLAUDE.md and reaches every Claude Code run, also subagents and headless runs. "%s" (why: %s; your words: "%s")`,
-				p.id, p.text, p.why, p.quote)
+			body = fmt.Sprintf(`Save %s as a critical rule for all your projects? It goes into ~/.claude/CLAUDE.md and reaches every Claude Code run, also subagents and headless runs. "%s" (why: %s; %s)`,
+				p.id, p.text, p.why, quote)
 		case reasons[0] == "critical":
 			options = []string{"Save as critical", "Save as important", "Do not save"}
-			body = fmt.Sprintf(`Save %s as critical? It goes into the Plot Armor section of %s for every chat of %s. "%s" (why: %s; your words: "%s")`,
-				p.id, p.md, p.name, p.text, p.why, p.quote)
+			body = fmt.Sprintf(`Save %s as critical? It goes into the Plot Armor section of %s for every chat of %s. "%s" (why: %s; %s)`,
+				p.id, p.md, p.name, p.text, p.why, quote)
 		case reasons[0] == "all":
 			options = []string{"Save for all projects", "Only this project", "Do not save"}
-			body = fmt.Sprintf(`Save %s for all your projects? It goes into the start block of every chat. "%s" (why: %s; your words: "%s")`,
-				p.id, p.text, p.why, p.quote)
+			body = fmt.Sprintf(`Save %s for all your projects? It goes into the start block of every chat. "%s" (why: %s; %s)`,
+				p.id, p.text, p.why, quote)
 		default:
 			options = []string{"Save", "Do not save"}
-			body = fmt.Sprintf(`Save %s? Check: %s. Your words: "%s". Text: "%s". Why: %s`,
-				p.id, flags, p.quote, p.text, p.why)
+			body = fmt.Sprintf(`Save %s? Check: %s. %s. Text: "%s". Why: %s`,
+				p.id, flags, strings.ToUpper(quote[:1])+quote[1:], p.text, p.why)
 		}
 		if len(p.also) > 0 {
 			body += " Also replaces: " + cut(strings.Join(p.also, ", "), partCut)
 		}
 		return body + " [q:" + tag + "]"
 	}
-	if p.md == "" {
-		p.md = "CLAUDE.md"
-	}
+	p.md = cmp.Or(p.md, "CLAUDE.md")
 
 	// A strict question shows text, why and quote in full.
 	if strict {

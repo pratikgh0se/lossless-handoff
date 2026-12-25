@@ -87,7 +87,7 @@ class Start(F7):
                         section(CRIT_HEAD, [crit_line(c)]), section(ALL_HEAD, [common_line(a)]),
                         section(NOTES_HEAD, [note_line(n, T0)]), section(INDEX_HEAD, [index_line(g)]))
         self.assertEqual(block.encode("utf-8"), expected.encode("utf-8"))
-        self.assertEqual(size(APPENDIX_E), 1701)
+        self.assertEqual(size(APPENDIX_E), 1831)
         self.scan(block, expected, tags=1)
 
     def test_e1_o_md_line_missing(self):

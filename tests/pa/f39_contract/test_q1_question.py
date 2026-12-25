@@ -158,7 +158,8 @@ class Text(Base):
     def test_F39H_row6_critical_with_no_source(self):
         self.start()
         entry = self.waiting(priority="critical")
-        self.check(entry, CRITICAL % (entry, "Write the alpha runbook", TASK_WHY, "none"), CRITICAL_OPTIONS, 1)
+        text = CRITICAL.replace('your words: "%s"', 'quote: "none"') % (entry, "Write the alpha runbook", TASK_WHY)
+        self.check(entry, text, CRITICAL_OPTIONS, 1)
 
     def test_F39H_row7_all(self):
         self.start()

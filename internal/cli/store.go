@@ -288,7 +288,7 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 			return "", err
 		}
 		asked.add(own)
-		p := questionParts{id: id, name: info.name, md: info.md, text: s.text, why: s.why, quote: cmp.Or(s.quote, "none"),
+		p := questionParts{id: id, name: info.name, md: info.md, text: s.text, why: s.why, quote: s.quote, verified: in.verified,
 			conflict: con, also: also}
 		for _, f := range flags {
 			p.flags = append(p.flags, cmp.Or(details[f], f))

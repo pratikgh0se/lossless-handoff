@@ -73,7 +73,7 @@ class CleanRowTests(F15Store):
         tag = self.stored("--kind", "task", "--text", "Write the alpha runbook", "--why", "The owner asked for it",
                           "--priority", "critical")["ask"]["tag"]
         question = ('Save LH-D1 as critical? It goes into the Plot Armor section of CLAUDE.md for every chat of '
-                    'lossless-handoff. "Write the alpha runbook" (why: The owner asked for it; your words: "none") '
+                    'lossless-handoff. "Write the alpha runbook" (why: The owner asked for it; quote: "none") '
                     '[q:%s]' % tag)
         self.assertEqual(self.cmd_json("ask", tag),
                          pop_up(question, ["Save as critical", "Save as important", "Do not save"]))

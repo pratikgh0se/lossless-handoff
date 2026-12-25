@@ -330,7 +330,7 @@ func (g *changeGroups) lines() []changeLine {
 
 // entryChanges adds the lines of the entries of p that other chats changed.
 func (a *app) entryChanges(g *changeGroups, p scoped, chain, since string) error {
-	rows, err := a.fileRows(p, `SELECT id, kind, text, why, priority, status, trust, hold, content_hash, changed_at
+	rows, err := a.fileRows(p, `SELECT id, kind, text, why, priority, status, trust, hold, content_hash, changed_at, `+unreviewedCol+`
 		FROM entries WHERE changed_chain <> ? AND changed_at > ?`, chain, since)
 	if err != nil {
 		return err
@@ -339,7 +339,7 @@ func (a *app) entryChanges(g *changeGroups, p scoped, chain, since string) error
 		text := rowText(r)
 		e := startEntry{id: text("id"), kind: text("kind"), text: text("text"), why: text("why"),
 			priority: text("priority"), status: text("status"), trust: text("trust"),
-			hash: text("content_hash"), form: "full", project: p.id}
+			hash: text("content_hash"), form: "full", project: p.id, unreviewed: r["unreviewed"] == int64(1)}
 		if g.shown[e.id+" "+e.hash] {
 			continue
 		}
@@ -395,7 +395,7 @@ func fullLine(e startEntry) string {
 	if e.status == "proposed" {
 		line += " (proposed)"
 	}
-	return line + trustMark(e.trust)
+	return line + marks(e)
 }
 
 // noteChanges adds the lines of the open handoff notes of p from other chats.

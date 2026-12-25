@@ -85,7 +85,7 @@ class S2Step5Example(PaCase):
         self.assertEqual(len(sections), 3)
         self.assertEqual(sections[0], "[Plot Armor] lossless-handoff (LH) · 0 critical · 153 active "
                                       "· 0 proposed · " + r["marker"])
-        self.assertEqual(len(sections[1].encode("utf-8")), 1701)
+        self.assertEqual(len(sections[1].encode("utf-8")), 1831)
         # Equal scores: the higher num comes first. The count line stands in the place of group 2.
         self.assertEqual(sections[2], "\n".join([
             "Index (open one: pa show <id>):",

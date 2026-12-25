@@ -22,6 +22,10 @@ var (
 	// Only blanks before the command: a line end is a position of its own.
 	paCommand = regexp.MustCompile("^[ \t]*((?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*\"|'[^'\n]*'|[^\\s;&|(`\"'])*[ \t]+)*)" +
 		"(?:[^\\s;&|(`\"'<>]*/)?(?:pa\\s+(?:act|hook)|plotarmor\\s+act)(?:\\s|$)")
+	// `pa migrate` with the argument run in any position (rule pa_command). No
+	// PA_HOME value makes an exception, and a line end ends the command.
+	paMigrateRun = regexp.MustCompile("(?:^|[;&|(`\n\r])[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*\"|'[^'\n]*'|\\$\\([^()\n]*\\)|`[^`\n]*`|[^\\s;&|(`\"'])*[ \t]+)*" +
+		"(?:[^\\s;&|(`\"'<>]*/)?pa[ \t]+migrate(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|[^\\s;&|()`\"'])+)*?[ \t]+run(?:[\\s;&|()`<>]|$)")
 	paHomeWord    = regexp.MustCompile(`(?:^|\s)PA_HOME=("[^"]*"|'[^']*'|\S*)`)
 	pathToken     = regexp.MustCompile(`[^\s'";|&<>()]+`)
 	writeTarget   = regexp.MustCompile(`(?:>>?\s*|\btee\s+(?:-\S+\s+)*)["']?([^\s'";|&<>()]+)`)
@@ -96,6 +100,9 @@ func (a *app) guardRule(tool string, input map[string]any) (string, error) {
 	}
 	if g.stored(file) { // the whole path: it may hold a space
 		return "store_path", nil
+	}
+	if paMigrateRun.MatchString(command) { // a Bash command only, no written text
+		return "pa_command", nil
 	}
 	for _, text := range []string{command, content} {
 		if rule := g.textRule(text); rule != "" {
