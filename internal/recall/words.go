@@ -11,13 +11,18 @@ import (
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 )
 
+// Open opens a chat file for reading. A link or a FIFO that took the place of
+// the file is not followed or waited for.
+func Open(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+}
+
 // Index stores the messages of the whole lines of a chat file that are past its
 // cursor, and moves the cursor, in one transaction. A file that is shorter than
 // its cursor is read again from byte 0. fence is called before the commit. An
 // error of the chat file itself is a *fs.PathError.
-func Index(db *sql.DB, path, sid, chain string, fence func() error) error {
-	// A link or a FIFO that took the place of the file is not followed or waited for.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+func Index(db *sql.DB, path, sid, chain, agent string, fence func() error) error {
+	f, err := Open(path)
 	if err != nil {
 		return err
 	}
@@ -40,10 +45,10 @@ func Index(db *sql.DB, path, sid, chain string, fence func() error) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO files (path, sid, chain, off, size, mtime) VALUES (?, ?, ?, ?, ?, ?)
+	if _, err := tx.Exec(`INSERT INTO files (path, sid, chain, agent, off, size, mtime) VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?)
 		ON CONFLICT (path) DO UPDATE SET sid = excluded.sid, chain = excluded.chain, off = excluded.off,
 		size = excluded.size, mtime = excluded.mtime`,
-		path, sid, chain, end, max(info.Size(), end), info.ModTime().Unix()); err != nil {
+		path, sid, chain, agent, end, max(info.Size(), end), info.ModTime().Unix()); err != nil {
 		return err
 	}
 	if err := fence(); err != nil {
