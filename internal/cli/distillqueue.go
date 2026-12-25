@@ -117,14 +117,13 @@ func (a *app) queueFromHook(event string, in hookInput, keyMoment bool) error {
 	defer db.Close()
 	// Read before the write lock: most prompts make no job due.
 	scanName, scan, err := scanTrigger(db, event, in.SessionID, in.Transcript)
-	indexName := indexTriggers[event]
-	if err != nil || !scan && !distill && indexName == "" {
+	if err != nil || !scan && !distill && indexTriggers[event] == "" {
 		return errors.Join(modeErr, err)
 	}
 	if !scan {
 		scanName = ""
 	}
-	queued, drops, err := a.queueDue(db, event, in.SessionID, scanName, indexName, distill)
+	queued, drops, err := a.queueDue(db, event, in.SessionID, scanName, distill)
 	if err != nil {
 		return errors.Join(modeErr, err)
 	}
@@ -137,10 +136,9 @@ func (a *app) queueFromHook(event string, in hookInput, keyMoment bool) error {
 
 // queueDue queues in one transaction the scan job (scanName is its trigger, ""
 // for none), with distill the distill job that the event makes due, and last the
-// index job of the primary project (indexName is its trigger; a key moment has
-// one only when its distill job waits). queued is true when a job was inserted
-// or joined.
-func (a *app) queueDue(db *sql.DB, event, sid, scanName, indexName string, distill bool) (queued bool, drops []map[string]any, err error) {
+// index job of the primary project (a key moment has one only when its distill
+// job waits). queued is true when a job was inserted or joined.
+func (a *app) queueDue(db *sql.DB, event, sid, scanName string, distill bool) (queued bool, drops []map[string]any, err error) {
 	tx, err := db.Begin()
 	if err != nil {
 		return false, nil, err
@@ -155,6 +153,7 @@ func (a *app) queueDue(db *sql.DB, event, sid, scanName, indexName string, disti
 			return false, nil, err
 		}
 	}
+	indexName := indexTriggers[event]
 	if distill && s.interactive.Int64 == 1 {
 		added, more, err := a.queueDueDistill(tx, event, sid, s)
 		if err != nil {
