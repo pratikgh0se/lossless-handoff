@@ -62,3 +62,24 @@ func TestDetect(t *testing.T) {
 	run("init", "-q", b)
 	check(top, top, false) // a parent folder of repos
 }
+
+// A git hook sets GIT_DIR for the programs that it starts. The folder decides, not GIT_DIR.
+func TestDetectIgnoresGitDirOfTheCaller(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, two := filepath.Join(base, "one"), filepath.Join(base, "two")
+	for _, dir := range []string{one, two} {
+		if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v: %s", err, out)
+		}
+	}
+	t.Setenv("GIT_DIR", filepath.Join(one, ".git"))
+	t.Setenv("GIT_WORK_TREE", one)
+	t.Setenv("GIT_COMMON_DIR", filepath.Join(one, ".git"))
+	t.Setenv("GIT_CEILING_DIRECTORIES", base)
+	if root, ok := Detect(two); !ok || root != two {
+		t.Fatalf("Detect(two) = %s, %v", root, ok)
+	}
+}

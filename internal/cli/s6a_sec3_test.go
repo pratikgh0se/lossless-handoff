@@ -66,7 +66,7 @@ func TestSEC9_1_ScopeOfProject(t *testing.T) {
 	}
 	t.Setenv("PA_SCRATCH_ROOTS", scratch)
 	s6aSession(t, e, "linked", "linked", s6aWrite(t, e, "-q/linked.jsonl", s6aUser("x")), "/q")
-	s6aSession(t, e, "declined", "declined", s6aWrite(t, e, "-q/declined.jsonl", s6aUser("x")), "/q")
+	s6aSession(t, e, "declined", "declined", s6aWrite(t, e, "-q/declined.jsonl", strings.Replace(s6aUser("x"), "{", `{"cwd":"/r",`, 1)), "/q")
 	s6aSession(t, e, "tmp", "primary", s6aWrite(t, e, "-r/tmp.jsonl", s6aUser("x")), filepath.Join(scratch, "w"))
 	s6aSession(t, e, "canary", "primary", s6aWrite(t, e, "-r/canary.jsonl", s6aUser("x")), "/r/handoff-canary-1")
 	for _, prompt := range []string{"PA-DISTILLER", "PA-PRIORITY"} {
@@ -157,6 +157,8 @@ func TestSEC1_3_OnlyClaudeProjects(t *testing.T) {
 	s6aSession(t, e, "away", "primary", filepath.Join(filepath.Dir(inside), "away.jsonl"), "/r")
 	s6aSession(t, e, "twin", "primary", filepath.Join(filepath.Dir(inside), "twin.jsonl"), "/r")
 	link(inside, "in/subagents/agent-linked.jsonl")
+	s6aWrite(t, e, "-q/s9/subagents/agent-far.jsonl", s6aUser("far"))
+	link(filepath.Join(filepath.Dir(filepath.Dir(inside)), "-q", "s9", "subagents"), "s1/subagents")
 	s6aWrite(t, e, "-r/in/subagents/agent-a.b.jsonl", s6aUser("x"))
 	s6aWrite(t, e, "-r/s.id.jsonl", strings.Replace(s6aUser("x"), "{", `{"cwd":"/r",`, 1))
 	index := e.run(t, s6aUser("own"))

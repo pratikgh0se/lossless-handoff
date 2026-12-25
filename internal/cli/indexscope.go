@@ -191,6 +191,9 @@ func (r *indexRun) chat(c chatFile) error {
 		return nil
 	}
 	dir := filepath.Join(folder, "subagents")
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() { // a link can lead to another project
+		return nil
+	}
 	for _, e := range r.entries(dir) {
 		name, jsonl := strings.CutSuffix(e.Name(), ".jsonl")
 		agent, prefixed := strings.CutPrefix(name, "agent-")
@@ -232,7 +235,7 @@ func (r *indexRun) head(path string) (cwd string, distiller, ok bool) {
 // file indexes one file of the chat c. An error of the file itself does not end
 // the job.
 func (r *indexRun) file(path string, c chatFile, agent string) error {
-	err := recall.Index(r.index, path, c.sid, c.chain, agent, r.fence)
+	err := recall.Index(r.index, recall.File{Path: path, SID: c.sid, Chain: c.chain, Agent: agent}, r.fence)
 	if errors.As(err, new(*fs.PathError)) {
 		r.fail(err)
 		return nil

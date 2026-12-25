@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -36,10 +37,19 @@ func Detect(cwd string) (root string, ok bool) {
 	return cwd, !parentOfRepos(cwd)
 }
 
+// repoVars name a repo or limit the search for one, so git would not look at the
+// folder that it gets. A git hook sets GIT_DIR for each program that it starts.
+var repoVars = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES"}
+
 func git(dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-C", dir, "rev-parse"}, args...)...).Output()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-C", dir, "rev-parse"}, args...)...)
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool {
+		name, _, _ := strings.Cut(v, "=")
+		return slices.Contains(repoVars, name)
+	})
+	out, err := cmd.Output()
 	return strings.TrimSuffix(string(out), "\n"), err
 }
 
