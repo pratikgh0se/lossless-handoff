@@ -213,7 +213,10 @@ func (a *app) putGuardLine(tx *sql.Tx, project int64, e *guardEntry, text string
 		_, err := tx.Exec(`UPDATE entries SET text = ?, tokens = ?, neg = ?, rev = ?, changed_at = ?, changed_chain = 'code',
 			content_hash = ? WHERE id = ?`, text, tokens, neg, e.rev+1, now,
 			store.ContentHash(e.kind, text, e.why, e.priority, e.status, e.hold, e.rev+1), e.id)
-		return err
+		if err != nil {
+			return err
+		}
+		return rebuildFTS(tx) // the index drops the words of the old text only by a rebuild
 	}
 	id, num, err := store.NextEntryID(tx)
 	if err != nil {
@@ -224,5 +227,8 @@ func (a *app) putGuardLine(tx *sql.Tx, project int64, e *guardEntry, text string
 		VALUES (?, ?, ?, 'dead_end', ?, ?, ?, ?, 'normal', 'active', 0, 'code', 'guard', ?, ?, 'code', 'code', ?)`,
 		id, project, num, text, guardLineWhy, tokens, neg, now, now,
 		store.ContentHash("dead_end", text, guardLineWhy, "normal", "active", 0, 1))
-	return err
+	if err != nil {
+		return err
+	}
+	return rebuildFTS(tx)
 }

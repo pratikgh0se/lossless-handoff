@@ -242,6 +242,9 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		store.ContentHash(s.kind, s.text, s.why, res.Priority, "proposed", hold, 1)); err != nil {
 		return "", err
 	}
+	if err := indexEntry(exec, id); err != nil {
+		return "", err
+	}
 	if s.quote != "" {
 		if err := addSource(exec, id, s.quote, in.sourceID, in.sourceKind, in.verified, now); err != nil {
 			return "", err
@@ -416,6 +419,29 @@ func textFlags(in *stored, flags []string, cands []candidate, vec []float32, mdD
 		}
 	}
 	return flags, details, true
+}
+
+// indexEntry writes the entries_fts row of the new entry id in the transaction
+// that inserted it (LLD 4.4). A file with no table gets it, built for all entries.
+func indexEntry(exec execer, id string) error {
+	var tables int
+	if err := exec.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE name = 'entries_fts'").Scan(&tables); err != nil {
+		return err
+	}
+	if tables == 0 {
+		return rebuildFTS(exec) // the build has the new row
+	}
+	_, err := exec.Exec("INSERT INTO entries_fts (rowid, text, why, labels) SELECT rowid, text, why, labels FROM entries WHERE id = ?", id)
+	return err
+}
+
+// rebuildFTS makes a missing entries_fts and builds it again from entries.
+func rebuildFTS(exec execer) error {
+	if _, err := exec.Exec(store.FTSIfMissing); err != nil {
+		return err
+	}
+	_, err := exec.Exec("INSERT INTO entries_fts(entries_fts) VALUES('rebuild')")
+	return err
 }
 
 func insertQuestion(exec execer, q *question, entryID string, conflictID any, chain any, now string) error {
