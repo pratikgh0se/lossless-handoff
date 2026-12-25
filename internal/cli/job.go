@@ -1,8 +1,8 @@
 package cli
 
 // The job runner (LLD 7.7; contract S5-1A to S5-1L and W2-1A to W2-1I). It
-// claims distill, scan and guard_line jobs: the other job types keep their
-// queued rows.
+// claims distill, scan, guard_line and index_words jobs: the other job types
+// keep their queued rows.
 
 import (
 	"database/sql"
@@ -47,6 +47,7 @@ type job struct {
 	clock                    func() time.Time // the drain clock
 	capped                   bool             // the claim found the day at the cap
 	noAnswer                 bool             // the last call gave no answer
+	unlock                   func()           // frees the index lock after the row has ended
 }
 
 // fence reports errLeaseLost when the row of j is no longer its own. The work
@@ -94,6 +95,8 @@ func (a *app) work(db *sql.DB, j *job) error {
 		return s.Scan(chain)
 	case "guard_line":
 		return a.guardLine(db, j)
+	case "index_words":
+		return a.indexWords(db, j)
 	}
 	return nil
 }
@@ -152,7 +155,7 @@ func (a *app) drain(db *sql.DB, work func(*sql.DB, *job) error) error {
 		if j.noAnswer { // also a given-up piece: no other distill job in this drain
 			slots, why = 0, "no_answer"
 		}
-		if errors.Is(err, errNoAnswer) {
+		if errors.Is(err, errNoAnswer) || errors.Is(err, errLocked) {
 			continue
 		}
 		if err != nil {
@@ -330,10 +333,15 @@ func (a *app) runJob(db *sql.DB, j *job, work func(*sql.DB, *job) error, l lease
 			}
 		}
 	}()
+	defer func() {
+		if j.unlock != nil {
+			j.unlock()
+		}
+	}()
 	err := work(db, j)
 	close(stop)
 	<-stopped
-	if errors.Is(err, errCapped) || errors.Is(err, errNoAnswer) {
+	if errors.Is(err, errCapped) || errors.Is(err, errNoAnswer) || errors.Is(err, errLocked) {
 		return err // the row is queued again: it has not ended
 	}
 

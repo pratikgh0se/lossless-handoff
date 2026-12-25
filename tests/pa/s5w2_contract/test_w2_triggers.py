@@ -235,7 +235,7 @@ class Step2(Case):
         self.both_due()
         self.assertEqual(self.pre_compact(spawn=True)[0], 0)
         self.wait_drain()
-        self.assertEqual([e.get("claimed") for e in self.events("job_drain")], [2])
+        self.assertEqual([e.get("claimed") for e in self.events("job_drain")], [3])
         self.assertEqual([j["status"] for j in self.scans()], ["done"])
         self.assertEqual([j["status"] for j in self.jobs("distill")], ["done"])
 
@@ -244,6 +244,7 @@ class Step2(Case):
         self.seed_running(1, "scan")
         self.seed_running(2, "distill")
         self.seed_running(3, "distill", "other-3")
+        self.seed_running(4, "index_words", None)
         self.assertEqual(self.pre_compact(spawn=True)[0], 0)
         self.assert_no_drain()
         for kind, running in (("scan", 1), ("distill", 1)):
@@ -308,7 +309,7 @@ class Step2(Case):
         self.seed_job(500, "scan")
         self.fire("session_end")
         self.assertEqual(json.loads(self.job(500)["trigger"]), ["pre_compact", "session_end"])
-        self.assertEqual(self.dropped_ids(), [])
+        self.assertEqual(self.dropped_ids(), [None])
         self.assertEqual(self.queued_count(), 200)
 
     def two_due(self, total, key_moments):
@@ -325,24 +326,24 @@ class Step2(Case):
         self.two_due(200, 2)
         self.assertEqual([self.state(1)[0], self.state(2)[0]], ["dropped", "dropped"])
         self.assertEqual(self.counts(), (1, 1, 200))
-        self.assertEqual(self.dropped_ids(), [job_id(1), job_id(2)])
+        self.assertEqual(self.dropped_ids(), [job_id(1), job_id(2), None])
 
     def test_W2_2I_200_without_key_moment_job_inserts_neither(self):
         self.two_due(200, 0)
         self.assertEqual(self.counts(), (0, 0, 200))
-        self.assertEqual(self.dropped_ids(), [None, None])
+        self.assertEqual(self.dropped_ids(), [None, None, None])
 
     def test_W2_2I_199_inserts_scan_then_drops_for_distill(self):
         self.two_due(199, 1)
         self.assertEqual(self.state(1)[0], "dropped")
         self.assertEqual(self.counts(), (1, 1, 200))
-        self.assertEqual(self.dropped_ids(), [job_id(1)])
+        self.assertEqual(self.dropped_ids(), [job_id(1), None])
 
     def test_W2_2I_198_inserts_both_and_drops_nothing(self):
         self.two_due(198, 1)
         self.assertEqual(self.state(1)[0], "queued")
         self.assertEqual(self.counts(), (1, 1, 200))
-        self.assertEqual(self.dropped_ids(), [])
+        self.assertEqual(self.dropped_ids(), [None])
 
     # ---- W2-2J ----
     def test_W2_2J_project_id_is_the_primary_project(self):

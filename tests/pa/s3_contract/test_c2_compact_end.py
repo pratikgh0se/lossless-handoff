@@ -174,8 +174,11 @@ class CompactEnd(Case):
             for event in KINDS:
                 e.hook(event, stdin(e, event, sid))
         self.assertEqual(e.count("compact_marks"), 3)
-        self.assertEqual(e.count(
-            "jobs", "type IN ('distill','index_words','index_meaning','export')"), 0)
+        self.assertEqual(e.count("jobs", "type IN ('distill','export')"), 0)
+        primary = e.q("SELECT project_id FROM chat_projects WHERE chain = 'n' AND role = 'primary'")
+        index = e.q("SELECT sid, project_id, status, trigger FROM jobs WHERE type = 'index_words'")
+        self.assertEqual([(r["sid"], r["project_id"], r["status"], json.loads(r["trigger"])) for r in index],
+                         [(None, primary[0]["project_id"], "queued", ["pre_compact", "session_end"])])
         scans = e.q("SELECT sid, status, trigger FROM jobs WHERE type = 'scan' ORDER BY sid")
         self.assertEqual([(r["sid"], r["status"], json.loads(r["trigger"])) for r in scans],
                          [(sid, "queued", ["pre_compact", "session_end"]) for sid in ("k", "n")])

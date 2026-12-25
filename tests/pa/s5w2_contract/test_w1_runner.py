@@ -186,28 +186,28 @@ class Step1(Case):
         self.drain()
         self.assertEqual(self.state(1), ("done", 2))
 
-    def queued_unbuilt(self, kind):
+    def queued_unbuilt(self, kind, **cols):
         self.session()
-        self.seed_job(1, kind, sid=None)
+        self.seed_job(1, kind, sid=None, **cols)
         before = self.job(1)
         self.drain()
         self.assertEqual(self.job(1), before)
 
     def test_W2_1E_queued_index_words_row_is_unchanged(self):
-        self.queued_unbuilt("index_words")
+        self.queued_unbuilt("index_words", project_id=None)
 
     def test_W2_1E_queued_export_row_is_unchanged(self):
         self.queued_unbuilt("export")
 
-    def expired_unbuilt(self, kind):
+    def expired_unbuilt(self, kind, **cols):
         self.session()
-        self.seed_running(1, kind, sid=None, lease=DEAD)
+        self.seed_running(1, kind, sid=None, lease=DEAD, **cols)
         self.drain()
         self.assertEqual(self.state(1), ("queued", 1))
         self.assertEqual(self.job_lines(1), [])
 
     def test_W2_1E_expired_index_words_row_goes_back_and_is_not_claimed(self):
-        self.expired_unbuilt("index_words")
+        self.expired_unbuilt("index_words", project_id=None)
 
     def test_W2_1E_expired_export_row_goes_back_and_is_not_claimed(self):
         self.expired_unbuilt("export")
