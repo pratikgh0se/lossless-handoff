@@ -635,7 +635,7 @@ Index groups, in order. Each line is `- {id} [{kind}] {text≤100}` + marks. Gro
 
 **One place per entry**, in this order: section 4, section 5, section 6, group 4, group 1, group 2, group 3.
 
-Marks, in this order: ` (proposed)` for proposed; ` [said by Claude]` for trust claude; ` [from tool output]` for trust tool or code; ` [imported, not reviewed]` for an imported entry that the owner has not acted on: `origin = 'migration'`, `imported_unverified = 1`, and `status_source` NULL or starting with `import:`. The mark ends with the first owner edge of the entry (3.1; each writes an owner source id into `status_source`) or with a verified owner quote (4.7, which sets `imported_unverified = 0`). No act of the model, of a job or of `pa nightly` ends the mark of a delivered entry. A moved copy (origin `move`, 10.3) has no mark, because a move is owner input only (3.1). The mark is not part of `content_hash`. Section 4 lines carry no mark. Proposed entries never show their why.
+Marks, in this order: ` (proposed)` for proposed; ` [said by Claude]` for trust claude; ` [from tool output]` for trust tool or code; ` [imported, not reviewed]` for an imported entry that the owner has not acted on: `origin = 'migration'`, `imported_unverified = 1`, and `status_source` NULL or starting with `import:`. The mark ends with the first owner edge of the entry (3.1; each writes an owner source id into `status_source`) or with a verified owner quote (4.7, which sets `imported_unverified = 0`). One gap is known: a save by the model or by the distiller with nearly the same text and any verified owner quote also counts as such a repeat, also when the quote is about another matter (ADR-0014). No other act of the model, of a job or of `pa nightly` ends the mark of a delivered entry. A moved copy (origin `move`, 10.3) has no mark, because a move is owner input only (3.1). The mark is not part of `content_hash`. Section 4 lines carry no mark. Proposed entries never show their why.
 Never in the block: archived, rejected, proposed hold 1, md-delivered entries (CLAUDE.md delivers them; probe P1), entries outside the scope set.
 
 Score (groups 1, 2 and 4): `3 × overlap + 2 × inbound + max(0, 30 − age_days) / 10`; overlap = distinct content tokens (Appendix A) of the entry text found in the last 5 owner inputs of the chain (0 for a new chain); inbound = active entries with a `depends_on` link to it; age_days = whole days since `changed_at`. Ties: higher `num` first.
@@ -1158,7 +1158,7 @@ The rules of Appendix B, ported to Go. Nothing else carries over.
 The steps run in this order; each refuses to start before the one above is done (`wrong_stage`; `pa migrate status` and `config.mode` show the stage).
 
 1. `pa migrate plan` (12.2; read-only, $0). The owner confirms the ledger list.
-2. `pa migrate run` (12.5): backup, import into the project files. 0.25 stays live. The owner runs this step in a terminal outside a chat; in a chat it is denied (11.5 layers 3 and 4).
+2. `pa migrate run` (12.5): backup, import into the project files. 0.25 stays live. The owner runs this step in a terminal outside a chat; in a chat the program refuses it (11.5 layer 4). The guard hook (11.5 layer 3) denies it too, but only after step 3 installs the hooks.
 3. `pa install --capture` (`config.mode = "capture"`):
    1. `pa doctor` preflight (G.1).
    2. Back up `settings.json` to `$PA_HOME/backups/settings-<ts>.json`.
