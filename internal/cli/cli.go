@@ -183,5 +183,5 @@ func (a *app) commands() map[string]func([]string) error {
 	return map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly, "hook": a.hook, "save": a.save, "ask": a.ask,
 		"answer": a.answer, "migrate": a.migrateCmd, "changes": a.changes,
 		"install": a.install, "uninstall": a.uninstall, "doctor": a.doctor,
-		"job": a.job}
+		"job": a.job, "recall": a.recall, "search": a.recall}
 }
