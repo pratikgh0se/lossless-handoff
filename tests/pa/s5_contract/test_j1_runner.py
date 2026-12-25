@@ -158,7 +158,7 @@ class Step1(S5Case):
     # ---- S5-1F ----------------------------------------------------------------
     def test_S5_1F_queued_index_words_row_is_unchanged(self):
         self.empty("s-x")
-        self.seed_job(1, sid=None, type="index_words", trigger='["nightly"]')
+        self.seed_job(1, sid=None, type="index_words", project_id=None, trigger='["nightly"]')
         before = self.rows("SELECT * FROM jobs WHERE type = 'index_words'")
         self.seed_job(4, sid="s-x")
         self.drain()
@@ -174,7 +174,7 @@ class Step1(S5Case):
 
     def test_S5_1F_expired_index_words_row_goes_back_and_is_not_claimed(self):
         self.empty("s-x")
-        self.seed_job(3, sid=None, type="index_words", status="running", attempts=1, pid=1,
+        self.seed_job(3, sid=None, type="index_words", project_id=None, status="running", attempts=1, pid=1,
                       trigger='["nightly"]', started_at=DEAD, lease_until=DEAD)
         self.seed_job(4, sid="s-x")
         self.drain()
