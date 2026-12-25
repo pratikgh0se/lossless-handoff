@@ -79,7 +79,7 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 		case isHook: // logged below
 		case errors.As(err, &usage):
 			return exitUsage
-		case errors.Is(err, store.ErrNewer), store.Busy(err):
+		case errors.Is(err, store.ErrNewer), errors.Is(err, errNotBuilt), store.Busy(err):
 			return exitStore
 		}
 		if logEvent != nil {
@@ -183,5 +183,5 @@ func (a *app) commands() map[string]func([]string) error {
 	return map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly, "hook": a.hook, "save": a.save, "ask": a.ask,
 		"answer": a.answer, "migrate": a.migrateCmd, "changes": a.changes,
 		"install": a.install, "uninstall": a.uninstall, "doctor": a.doctor,
-		"job": a.job, "recall": a.recall, "search": a.recall}
+		"job": a.job, "recall": a.recall, "search": a.recall, "open": a.open}
 }

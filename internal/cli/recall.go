@@ -30,14 +30,7 @@ const (
 )
 
 // errNotBuilt means the index of the project was not built in time (G.1).
-var errNotBuilt error = notBuilt{}
-
-type notBuilt struct{}
-
-func (notBuilt) Error() string { return "index_not_built" }
-
-// Is makes Run end with exit 3, the exit code of store.ErrNewer.
-func (notBuilt) Is(target error) bool { return target == store.ErrNewer }
+var errNotBuilt = errors.New("index_not_built")
 
 // recallNotes is where the notes beside the hits go.
 var recallNotes io.Writer = os.Stderr
@@ -74,26 +67,11 @@ func (a *app) recall(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, key, err := a.context(r.project)
-	if err != nil {
-		return err
-	}
-	common, err := store.OpenRead(store.Path(a.home, "common"))
+	common, project, db, err := a.searched(r.project)
 	if err != nil {
 		return err
 	}
 	defer common.Close()
-	var project int64
-	if err := common.QueryRow("SELECT id FROM projects WHERE project_key = ?", key).Scan(&project); err != nil {
-		return err
-	}
-	if project == 1 { // the common file: it has no chat
-		return usageError("no_project: " + r.project)
-	}
-	db, err := a.openIndex(common, project, key)
-	if err != nil {
-		return err
-	}
 	defer db.Close()
 	// Read before the search: a job that ends during it may add rows too late.
 	var building bool
@@ -113,6 +91,30 @@ func (a *app) recall(args []string) error {
 		fmt.Fprintln(recallNotes, "note: the index of this project is still being built")
 	}
 	return a.printHits(hits, r.mode)
+}
+
+// searched opens what a search reads: the common file, and the index file of the
+// project of the context. The caller closes both.
+func (a *app) searched(flagged string) (common *sql.DB, project int64, index *sql.DB, err error) {
+	_, key, err := a.context(flagged)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	if common, err = store.OpenRead(store.Path(a.home, "common")); err != nil {
+		return nil, 0, nil, err
+	}
+	err = common.QueryRow("SELECT id FROM projects WHERE project_key = ?", key).Scan(&project)
+	if err == nil && project == 1 { // the common file: it has no chat
+		err = usageError("no_project: " + flagged)
+	}
+	if err == nil {
+		index, err = a.openIndex(common, project, key)
+	}
+	if err != nil {
+		common.Close()
+		return nil, 0, nil, err
+	}
+	return common, project, index, nil
 }
 
 // indexWaits is true of a jobs row j that is an index job of project ?1 that has
@@ -237,14 +239,19 @@ func (a *app) printHits(hits []recall.Hit, mode string) error {
 	}
 	lines := []string{"mode: word only (meaning off: " + off + ")\n"}
 	for _, h := range hits {
-		at := "0000-00-00 00:00"
-		if ts, err := time.Parse(time.RFC3339Nano, h.TS); err == nil {
-			at = ts.In(loc).Format("2006-01-02 15:04")
-		}
-		lines = append(lines, fmt.Sprintf("%s %s %s [word]: %s\n", h.ID, at, h.Role, h.Snippet))
+		lines = append(lines, fmt.Sprintf("%s %s %s [word]: %s\n", h.ID, stamp(h.TS, loc), h.Role, h.Snippet))
 	}
 	_, err = fmt.Fprint(a.stdout, capLines(lines, recallCap, recallCut))
 	return err
+}
+
+// stamp is the time of a message in a hit or heading line.
+func stamp(ts string, loc *time.Location) string {
+	at, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return "0000-00-00 00:00"
+	}
+	return at.In(loc).Format("2006-01-02 15:04")
 }
 
 // zone is the time zone of PA_TZ (default: the system zone), as in capState.
