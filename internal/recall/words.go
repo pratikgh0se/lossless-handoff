@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"strings"
 	"syscall"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
@@ -177,6 +178,7 @@ func (r *reading) add(tx *sql.Tx) (read int, last bool, err error) {
 // addMessage stores one row and its words. A file that was rewritten and grew
 // can give a line that is stored: that row stays.
 func addMessage(tx *sql.Tx, path string, line int, m owner.Message) error {
+	m.Text = strings.ReplaceAll(m.Text, "\x00", " ") // the FTS functions stop at a NUL
 	res, err := tx.Exec(`INSERT OR IGNORE INTO msgs (path, line, uuid, ts, role, text)
 		VALUES (?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?)`, path, line, m.UUID, m.TS, m.Role, m.Text)
 	if err != nil {

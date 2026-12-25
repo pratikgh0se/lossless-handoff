@@ -34,7 +34,9 @@ func ParseQuery(pattern string) (q Query, ok bool) {
 	for _, t := range strings.FieldsFunc(owner.Norm(pattern), func(r rune) bool {
 		return !unicode.In(r, unicode.L, unicode.N, unicode.M, unicode.Co)
 	}) {
-		if first, size := utf8.DecodeRuneInString(t); (size < len(t) || unicode.IsNumber(first)) && !slices.Contains(tokens, t) {
+		first, size := utf8.DecodeRuneInString(t)
+		word := strings.ContainsFunc(t, func(r rune) bool { return !unicode.Is(unicode.M, r) }) // marks alone are no word
+		if word && (size < len(t) || unicode.IsNumber(first)) && !slices.Contains(tokens, t) {
 			tokens = append(tokens, t)
 		}
 	}
@@ -59,7 +61,6 @@ type found struct {
 	rowid int64
 	at    time.Time // zero for a row with no time
 	text  string
-	first string // the query of the first token of the first pattern that found the row
 	score float64
 }
 
@@ -93,7 +94,7 @@ func Search(db *sql.DB, queries []Query, limit int) ([]Hit, error) {
 	}
 	out := make([]Hit, len(hits))
 	for i, f := range hits {
-		if f.Snippet, err = snippet(tx, f); err != nil {
+		if f.Snippet, err = snippet(tx, f, queries); err != nil {
 			return nil, err
 		}
 		// ID holds "sid/agent:line" in full until here.
@@ -119,7 +120,7 @@ func list(tx *sql.Tx, q Query, byRow map[int64]*found) error {
 	}
 	defer rows.Close()
 	for rank := 1; rows.Next(); rank++ {
-		f := &found{first: q.first}
+		f := &found{}
 		if err := rows.Scan(&f.rowid, &f.ID, &f.TS, &f.Role, &f.text); err != nil {
 			return err
 		}
@@ -135,16 +136,30 @@ func list(tx *sql.Tx, q Query, byRow map[int64]*found) error {
 }
 
 // snippet gives the printable text of a hit, or for a long one the part of at
-// most snippetAt bytes that holds the first match of the first token.
-func snippet(tx *sql.Tx, f *found) (string, error) {
+// most snippetAt bytes that holds the first match of the first token. That token
+// is of the first query that the row matches, also when the row is not in the
+// list of that query.
+func snippet(tx *sql.Tx, f *found, queries []Query) (string, error) {
 	flat := owner.Printable(f.text, false)
 	if len(flat) <= snippetAt {
 		return flat, nil
 	}
+	var first string
+	for _, q := range queries {
+		var matches bool
+		if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM msgs_fts WHERE msgs_fts MATCH ? AND rowid = ?)",
+			q.match, f.rowid).Scan(&matches); err != nil {
+			return "", err
+		}
+		if matches {
+			first = q.first
+			break
+		}
+	}
 	// highlight puts a mark before each match: the texts first differ there.
 	var marked string
 	if err := tx.QueryRow(`SELECT highlight(msgs_fts, 0, char(1), '') FROM msgs_fts WHERE msgs_fts MATCH ? AND rowid = ?`,
-		f.first, f.rowid).Scan(&marked); err != nil {
+		first, f.rowid).Scan(&marked); err != nil {
 		return "", err
 	}
 	match := 0

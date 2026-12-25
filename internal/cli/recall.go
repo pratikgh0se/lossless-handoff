@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,28 +23,39 @@ const (
 	recallUsage = usageError(`usage: pa recall "<words>" ["<words>" …] [--limit 1..50] [--mode hybrid|word|meaning] [--project P]`)
 )
 
-func (a *app) recall(args []string) error {
+// recallArgs is a parsed pa recall command.
+type recallArgs struct {
+	queries       []recall.Query
+	project, mode string
+	limit         int
+}
+
+func parseRecall(args []string) (r recallArgs, err error) {
 	flags := flag.NewFlagSet("recall", flag.ContinueOnError)
-	project := flags.String("project", "", "")
-	mode := flags.String("mode", "hybrid", "")
-	limit := flags.Int("limit", 20, "")
+	flags.StringVar(&r.project, "project", "", "")
+	flags.StringVar(&r.mode, "mode", "hybrid", "")
+	flags.IntVar(&r.limit, "limit", 20, "")
 	patterns, err := parse(flags, args)
-	if err != nil || len(patterns) == 0 || *limit < 1 || *limit > recallMax ||
-		*mode != "hybrid" && *mode != "word" && *mode != "meaning" {
-		return recallUsage
+	if err != nil || len(patterns) == 0 || r.limit < 1 || r.limit > recallMax ||
+		!slices.Contains([]string{"hybrid", "word", "meaning"}, r.mode) {
+		return r, recallUsage
 	}
-	queries := make([]recall.Query, len(patterns))
-	for i, p := range patterns {
-		var ok bool
-		if queries[i], ok = recall.ParseQuery(p); !ok {
-			return recallUsage
+	for _, p := range patterns {
+		q, ok := recall.ParseQuery(p)
+		if !ok {
+			return r, recallUsage
 		}
+		r.queries = append(r.queries, q)
 	}
-	_, key, err := a.context(*project)
+	return r, nil
+}
+
+func (a *app) recall(args []string) error {
+	r, err := parseRecall(args)
 	if err != nil {
 		return err
 	}
-	loc, err := zone()
+	_, key, err := a.context(r.project)
 	if err != nil {
 		return err
 	}
@@ -52,17 +64,25 @@ func (a *app) recall(args []string) error {
 		return err
 	}
 	defer db.Close()
-	hits, err := recall.Search(db, queries, *limit)
+	hits, err := recall.Search(db, r.queries, r.limit)
 	if err != nil {
 		return err
 	}
+	return a.printHits(hits, r.mode)
+}
+
+func (a *app) printHits(hits []recall.Hit, mode string) error {
 	if len(hits) == 0 {
-		_, err = fmt.Fprintln(a.stdout, "0 hits")
+		_, err := fmt.Fprintln(a.stdout, "0 hits")
+		return err
+	}
+	loc, err := zone()
+	if err != nil {
 		return err
 	}
 	// No meaning search yet: the reason is the mode, or the missing vectors.
 	off := "no_vectors"
-	if *mode == "word" {
+	if mode == "word" {
 		off = "mode_word"
 	}
 	lines := []string{"mode: word only (meaning off: " + off + ")\n"}

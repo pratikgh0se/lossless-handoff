@@ -81,6 +81,19 @@ func TestSEC9_2_HitLineAndCut(t *testing.T) {
 	if got := s6aRecall(t, a, out, "absent"); got != "0 hits\n" {
 		t.Fatalf("no hit: %q", got)
 	}
+
+	// The snippet is of the first typed pattern, also when 50 other rows are better for it.
+	msgs = []s6aMsg{{"s1", "2026-12-02T09:00:00.000Z", "zebra " + strings.Repeat("filler ", 80) + "yak"}}
+	for range 60 {
+		msgs = append(msgs, s6aMsg{"s2", "2026-12-01T00:00:00.000Z", "zebra zebra zebra"})
+	}
+	a, _, out = s6aIndex(t, msgs...)
+	for _, line := range strings.Split(s6aRecall(t, a, out, "zebra", "yak", "--limit", "50"), "\n") {
+		if snippet, ok := strings.CutPrefix(line, "s1:1 2026-12-02 09:00 user [word]: "); ok && strings.HasPrefix(snippet, "zebra filler") {
+			return
+		}
+	}
+	t.Fatalf("no snippet of zebra: %q", out)
 }
 
 func TestSEC9_3_QueryTokens(t *testing.T) {
@@ -96,7 +109,7 @@ func TestSEC9_3_QueryTokens(t *testing.T) {
 			t.Errorf("%q: %q", pattern, got)
 		}
 	}
-	for _, pattern := range []string{"", "a ?", "c++"} {
+	for _, pattern := range []string{"", "a ?", "c++", "\u093e\u093e"} {
 		if _, ok := recall.ParseQuery(pattern); ok {
 			t.Errorf("%q has a token", pattern)
 		}

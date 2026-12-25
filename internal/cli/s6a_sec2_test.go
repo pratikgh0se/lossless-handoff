@@ -130,6 +130,10 @@ func TestSEC2_4_MsgsRowsAndCursor(t *testing.T) {
 	if off := s6aCount(t, index, "SELECT off FROM files WHERE path = ? AND sid = 's1' AND chain = 's1' AND agent IS NULL", e.chat); off != len(content) {
 		t.Fatalf("off %d, want %d", off, len(content))
 	}
+	e.run(t, content+s6aUser(`nul\u0000byte`))
+	if n := s6aCount(t, index, "SELECT COUNT(*) FROM msgs WHERE text = 'nul byte'"); n != 1 {
+		t.Fatalf("rows with a blank for the NUL: %d, want 1", n)
+	}
 	if n := s6aCount(t, index, "SELECT COUNT(*) FROM msgs_fts WHERE msgs_fts MATCH 'answer'"); n != 1 {
 		t.Fatalf("fts rows %d, want 1", n)
 	}
