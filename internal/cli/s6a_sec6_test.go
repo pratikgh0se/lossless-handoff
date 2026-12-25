@@ -6,9 +6,13 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/project"
 	"github.com/pratikgh0se/lossless-handoff/internal/recall"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
@@ -100,6 +104,51 @@ func TestSEC9_1_ProjectContext(t *testing.T) {
 	s6aExec(t, a, "UPDATE chat_projects SET role = 'declined' WHERE chain = 's1'")
 	if got := s6aRecall(t, a, out, "heron"); got != "0 hits\n" {
 		t.Fatalf("declined: %q", got)
+	}
+}
+
+// The quick folder test must never leave out a folder that git gives to the
+// project (S6A3-B).
+func TestSEC9_7_FolderTestAgreesWithGit(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "Proj")
+	apart, tree, other := filepath.Join(base, "apart"), filepath.Join(base, "tree"), filepath.Join(base, "Proj2")
+	for _, dir := range []string{filepath.Join(root, "sub"), other} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) {
+		t.Helper()
+		args = append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	git("init", "-q", root)
+	git("-C", root, "commit", "-q", "--allow-empty", "-m", "x")
+	git("-C", root, "worktree", "add", "-q", tree)
+	git("init", "-q", "--separate-git-dir", filepath.Join(root, ".git"), apart)
+	git("init", "-q", other)
+
+	for _, cwd := range []string{root, filepath.Join(root, "sub"), tree, apart, filepath.Join(base, "proj", "sub")} {
+		if _, err := os.Stat(cwd); err != nil {
+			continue // this disk does not ignore case
+		}
+		if got, ok := project.Detect(cwd); !ok || got != root {
+			t.Fatalf("git gives %s to %s", cwd, got)
+		}
+		if !mayBelong(cwd, root) {
+			t.Errorf("%s is left out", cwd)
+		}
+	}
+	for _, cwd := range []string{other, base} {
+		if mayBelong(cwd, root) {
+			t.Errorf("%s starts git", cwd)
+		}
 	}
 }
 

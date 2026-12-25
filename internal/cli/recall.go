@@ -200,6 +200,7 @@ func (a *app) recallWait() time.Duration {
 // projectChats reads what the search of a project needs to know about its chats.
 func projectChats(common *sql.DB, project int64) (chats recall.Chats, err error) {
 	chats = recall.Chats{Declined: map[string]bool{}, Started: map[string]string{}}
+	// A row with no start is a declined chain; sessions.started_at is never empty.
 	rows, err := common.Query(`SELECT chain, '' FROM chat_projects WHERE project_id = ? AND role = 'declined'
 		UNION ALL SELECT sid, started_at FROM sessions`, project)
 	if err != nil {

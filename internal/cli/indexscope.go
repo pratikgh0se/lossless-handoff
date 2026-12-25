@@ -187,13 +187,13 @@ func (r *indexRun) unlistedChat(c chatFile, root string) error {
 // mayBelong is false when cwd is surely in no project at root, so that a job
 // starts no git for each folder that has a chat. A folder outside root can only
 // belong to it as a linked worktree: then a folder above it, or cwd itself, has
-// a .git that is no folder and names one in root/.git.
+// a .git that is no folder and names root/.git or a folder in it.
 func mayBelong(cwd, root string) bool {
 	if real, err := filepath.EvalSymlinks(cwd); err == nil {
 		cwd = real
 	}
 	cwd = filepath.Clean(cwd)
-	if cwd == root || strings.HasPrefix(cwd, strings.TrimSuffix(root, "/")+"/") {
+	if inside(cwd, root) {
 		return true
 	}
 	for dir := cwd; ; dir = filepath.Dir(dir) {
@@ -207,8 +207,8 @@ func mayBelong(cwd, root string) bool {
 	}
 }
 
-// linksTo reports that the .git file may name a folder in root/.git. What it
-// cannot read it leaves to git.
+// linksTo reports that the .git file may name root/.git or a folder in it. What
+// it cannot read it leaves to git.
 func linksTo(git, root string) bool {
 	if info, err := os.Stat(git); err != nil || !info.Mode().IsRegular() || info.Size() > 8192 {
 		return true
@@ -222,7 +222,27 @@ func linksTo(git, root string) bool {
 		target = filepath.Join(filepath.Dir(git), target)
 	}
 	real, err := filepath.EvalSymlinks(target)
-	return err != nil || strings.HasPrefix(real, filepath.Join(root, ".git")+"/")
+	return err != nil || inside(real, filepath.Join(root, ".git"))
+}
+
+// inside reports that path is dir or is below it. It compares the folders and
+// not only their names: one folder can have two spellings on a disk that
+// ignores case.
+func inside(path, dir string) bool {
+	want, err := os.Stat(dir)
+	for ; ; path = filepath.Dir(path) {
+		if path == dir {
+			return true
+		}
+		if err == nil {
+			if info, err := os.Stat(path); err == nil && os.SameFile(info, want) {
+				return true
+			}
+		}
+		if path == filepath.Dir(path) {
+			return false
+		}
+	}
 }
 
 func sessionIDs(db *sql.DB) (map[string]bool, error) {
