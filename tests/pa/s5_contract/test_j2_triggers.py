@@ -257,7 +257,7 @@ class Step2(S5Case):
         self.compact("s-a", now=at(60))
         self.assertEqual(len(self.jobs("s-a")), 1)
         self.assertEqual(len(self.scans("s-a")), 1)
-        self.assertEqual([e.get("job_id") for e in self.events("job_drop")], [job_id(3), job_id(4)])
+        self.assertEqual([e.get("job_id") for e in self.events("job_drop")], [job_id(3), job_id(4), None])
         self.assertEqual(self.queued(), 200)
 
     def test_S5_2F_full_queue_without_key_moment_job_inserts_nothing_and_logs_job_drop(self):
@@ -266,7 +266,7 @@ class Step2(S5Case):
         self.compact("s-b", now=at(61))
         self.assertEqual(self.jobs("s-b"), [])
         self.assertEqual(self.scans("s-b"), [])
-        self.assertEqual(len(self.events("job_drop")), 2)
+        self.assertEqual(len(self.events("job_drop")), 3)
         self.assertEqual(self.queued(), 200)
 
     def near_full(self, count):
@@ -279,12 +279,12 @@ class Step2(S5Case):
 
     def test_S5_2F_queue_of_198_inserts_and_drops_nothing(self):
         self.near_full(198)
-        self.assertEqual(self.events("job_drop"), [])
+        self.assertEqual([e.get("job_id") for e in self.events("job_drop")], [None])
         self.assertEqual(self.job(3)["status"], "queued")
 
     def test_S5_2F_queue_of_199_inserts_both_jobs_and_drops_one(self):
         self.near_full(199)
-        self.assertEqual([e.get("job_id") for e in self.events("job_drop")], [job_id(3)])
+        self.assertEqual([e.get("job_id") for e in self.events("job_drop")], [job_id(3), None])
         self.assertEqual(self.job(3)["status"], "dropped")
 
     # ---- spawn (ruling R17): every window here has no segment record ------------
@@ -298,7 +298,7 @@ class Step2(S5Case):
             if isinstance(e.get("pid"), int) and e["pid"] > 1 and alive(e["pid"]):
                 kill(e["pid"])
 
-    def one_drain(self, spawner_pid, claims=1):
+    def one_drain(self, spawner_pid, claims=1, drained=None):
         def done():
             jobs = self.jobs() + self.scans()
             return len(jobs) == claims and all(j["status"] == "done" for j in jobs) and self.events("job_drain")
@@ -313,7 +313,7 @@ class Step2(S5Case):
                 self.addCleanup(lambda: alive(pid) and kill(pid))
         self.assertNotEqual(pid, spawner_pid)
         self.wait_for(lambda: not alive(pid), 20)
-        self.assertEqual(self.drains(), [(claims, "empty")])
+        self.assertEqual(self.drains(), [(drained or claims, "empty")])
 
     def test_S5_2G_hook_that_queued_a_claimable_job_starts_one_drain(self):
         self.live()
@@ -323,7 +323,7 @@ class Step2(S5Case):
                                   extra_env=SPAWN)
         p = self.start(args, **kw)
         self.assertEqual(self.finish(p), (0, ""))
-        self.one_drain(p.pid, claims=2)
+        self.one_drain(p.pid, claims=2, drained=3)
 
     def test_S5_2G_nightly_with_a_claimable_job_starts_one_drain(self):
         self.live()
@@ -363,6 +363,7 @@ class Step2(S5Case):
         self.seed_running(1, "other-1")
         self.seed_running(2, "other-2")
         self.seed_running(3, SID, type="scan")
+        self.seed_running(4, None, type="index_words")
         self.compact(extra_env=SPAWN)
         time.sleep(5)
         self.assertEqual(self.events("job_drain"), [])

@@ -1,0 +1,274 @@
+package recall
+
+// The word search of an index file (LLD 9.3, 9.5, J.5; contract S6A5).
+
+import (
+	"cmp"
+	"database/sql"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
+)
+
+const (
+	listTop   = 50  // rows of the bm25 list of one pattern
+	rrfK      = 60  // of the merge of the lists (9.5)
+	snippetAt = 300 // bytes of a snippet
+	lead      = 100 // bytes of a snippet before its first match
+	idChars   = 8   // of a session or agent in a hit id, when no other one shares them
+)
+
+// Query is the FTS5 form of one pattern.
+type Query struct{ match, first string }
+
+// ParseQuery makes the query of a pattern: each token quoted, joined with AND,
+// the last one as a prefix. ok is false for a pattern with no token. The split
+// is that of the FTS tokenizer, so an apostrophe splits a word. A mark stays in
+// its word: the tokenizer reads the quoted token by its own rule.
+func ParseQuery(pattern string) (q Query, ok bool) {
+	var tokens []string
+	for _, t := range strings.FieldsFunc(owner.Norm(pattern), func(r rune) bool {
+		return !unicode.In(r, unicode.L, unicode.N, unicode.M, unicode.Co)
+	}) {
+		first, size := utf8.DecodeRuneInString(t)
+		word := strings.ContainsFunc(t, func(r rune) bool { return !unicode.Is(unicode.M, r) }) // marks alone are no word
+		if word && (size < len(t) || unicode.IsNumber(first)) && !slices.Contains(tokens, t) {
+			tokens = append(tokens, t)
+		}
+	}
+	if len(tokens) == 0 {
+		return Query{}, false
+	}
+	q.match = `"` + strings.Join(tokens, `" "`) + `"*`
+	q.first = `"` + tokens[0] + `"`
+	if len(tokens) == 1 {
+		q.first += "*"
+	}
+	return q, true
+}
+
+// Hit is one message that a search found. Snippet is printable.
+type Hit struct {
+	ID, TS, Role, Snippet string
+}
+
+// Chats is what the common file knows about the chats of the index.
+type Chats struct {
+	Declined map[string]bool   // chains that the project declined: their rows are no hits
+	Started  map[string]string // started_at of each session, by sid
+	Chain    map[string]string // the present chain of each session, by sid
+}
+
+// declined reports a file of a declined chain. A merge can move a session into
+// such a chain; its files are not read again, so their rows keep the old chain.
+func (c Chats) declined(f indexed) bool {
+	return c.Declined[f.chain] || c.Declined[c.Chain[f.sid]]
+}
+
+// indexed is one row of the files table.
+type indexed struct{ sid, chain, agent string }
+
+// message names one hit: the copies of a message in the main files of a chain
+// share it (LLD 9.7 rule 8), each other row has its own.
+type message struct {
+	chain, uuid, role string
+	rowid             int64
+}
+
+// found is one hit with the row that stands for it.
+type found struct {
+	Hit
+	rowid int64
+	file  indexed
+	line  int
+	at    time.Time // zero for a row with no time
+	score float64
+}
+
+// Search gives the best limit messages for the queries. Each query gives one
+// list in bm25 order; the lists are merged by reciprocal rank fusion. A newer
+// message comes first among equal ones.
+func Search(db *sql.DB, queries []Query, limit int, chats Chats) ([]Hit, error) {
+	// One snapshot for all reads: an index job may write meanwhile.
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	files, sids, agents, err := names(tx)
+	if err != nil {
+		return nil, err
+	}
+	byMessage := map[message]*found{}
+	for _, q := range queries {
+		if err := list(tx, q, files, chats, byMessage); err != nil {
+			return nil, err
+		}
+	}
+	hits := make([]*found, 0, len(byMessage))
+	for _, f := range byMessage {
+		hits = append(hits, f)
+	}
+	slices.SortFunc(hits, func(a, b *found) int {
+		return cmp.Or(cmp.Compare(b.score, a.score), b.at.Compare(a.at), cmp.Compare(b.rowid, a.rowid))
+	})
+	hits = hits[:min(len(hits), limit)]
+	out := make([]Hit, len(hits))
+	for i, f := range hits {
+		if f.Snippet, err = snippet(tx, f, queries); err != nil {
+			return nil, err
+		}
+		f.ID = prefix(f.file.sid, sids)
+		if f.file.agent != "" {
+			f.ID += "/" + prefix(f.file.agent, agents[f.file.sid])
+		}
+		f.ID += ":" + strconv.Itoa(f.line)
+		out[i] = f.Hit
+	}
+	return out, nil
+}
+
+// ListSQL gives the rows of one query, the best first. It has no LIMIT: the
+// list is cut after the copies of a message are joined.
+const ListSQL = `SELECT m.id, m.path, m.line, COALESCE(m.uuid, ''), m.role, COALESCE(m.ts, '')
+	FROM msgs_fts JOIN msgs m ON m.id = msgs_fts.rowid
+	WHERE msgs_fts MATCH ? ORDER BY bm25(msgs_fts), unixepoch(m.ts, 'subsec') DESC, m.id DESC`
+
+// list adds the messages of one query to byMessage with their score in its
+// list. The row of a message is the one of its first file.
+func list(tx *sql.Tx, q Query, files map[string]indexed, chats Chats, byMessage map[message]*found) error {
+	rows, err := tx.Query(ListSQL, q.match)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	ranked := map[message]bool{}
+	for rows.Next() {
+		var rowid int64
+		var line int
+		var path, uuid, role, ts string
+		if err := rows.Scan(&rowid, &path, &line, &uuid, &role, &ts); err != nil {
+			return err
+		}
+		file, ok := files[path]
+		if !ok || chats.declined(file) {
+			continue
+		}
+		key := message{rowid: rowid}
+		if uuid != "" && file.agent == "" {
+			key = message{chain: file.chain, uuid: uuid, role: role}
+		}
+		f := byMessage[key]
+		rank := !ranked[key] && len(ranked) < listTop
+		if f == nil {
+			if !rank {
+				continue
+			}
+			f = &found{}
+			byMessage[key] = f
+		}
+		if f.rowid == 0 || chats.before(file.sid, f.file.sid) {
+			at, _ := time.Parse(time.RFC3339Nano, ts)
+			f.rowid, f.file, f.line, f.at, f.TS, f.Role = rowid, file, line, at, ts, role
+		}
+		if rank {
+			ranked[key] = true
+			f.score += 1 / float64(rrfK+len(ranked))
+		}
+	}
+	return rows.Err()
+}
+
+// before reports that session a started before session b. A session with no
+// sessions row comes last.
+func (c Chats) before(a, b string) bool {
+	x, y := c.Started[a], c.Started[b]
+	return x != "" && (y == "" || x < y)
+}
+
+// snippet gives the printable text of a hit, or for a long one the part of at
+// most snippetAt bytes that holds the first match of the first token. That token
+// is of the first query that the row matches, also when the row is not in the
+// list of that query.
+func snippet(tx *sql.Tx, f *found, queries []Query) (string, error) {
+	var text string
+	if err := tx.QueryRow("SELECT text FROM msgs WHERE id = ?", f.rowid).Scan(&text); err != nil {
+		return "", err
+	}
+	flat := owner.Printable(text, false)
+	if len(flat) <= snippetAt {
+		return flat, nil
+	}
+	var first string
+	for _, q := range queries {
+		var matches bool
+		if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM msgs_fts WHERE msgs_fts MATCH ? AND rowid = ?)",
+			q.match, f.rowid).Scan(&matches); err != nil {
+			return "", err
+		}
+		if matches {
+			first = q.first
+			break
+		}
+	}
+	// highlight puts a mark before each match: the texts first differ there.
+	var marked string
+	if err := tx.QueryRow(`SELECT highlight(msgs_fts, 0, char(1), '') FROM msgs_fts WHERE msgs_fts MATCH ? AND rowid = ?`,
+		first, f.rowid).Scan(&marked); err != nil {
+		return "", err
+	}
+	match := 0
+	for match < len(text) && match < len(marked) && text[match] == marked[match] {
+		match++
+	}
+	at := len(owner.Printable(text[:match], false))
+	from := max(0, min(at-lead, len(flat)-snippetAt))
+	for from < len(flat) && !utf8.RuneStart(flat[from]) {
+		from++
+	}
+	to := min(len(flat), from+snippetAt)
+	for to < len(flat) && !utf8.RuneStart(flat[to]) {
+		to--
+	}
+	return flat[from:to], nil
+}
+
+// names gives the files of the index, the sessions and the agents of each one.
+func names(tx *sql.Tx) (files map[string]indexed, sids []string, agents map[string][]string, err error) {
+	rows, err := tx.Query("SELECT path, sid, chain, COALESCE(agent, '') FROM files")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer rows.Close()
+	files, agents = map[string]indexed{}, map[string][]string{}
+	for rows.Next() {
+		var path string
+		var f indexed
+		if err := rows.Scan(&path, &f.sid, &f.chain, &f.agent); err != nil {
+			return nil, nil, nil, err
+		}
+		files[path] = f
+		sids = append(sids, f.sid)
+		if f.agent != "" {
+			agents[f.sid] = append(agents[f.sid], f.agent)
+		}
+	}
+	return files, sids, agents, rows.Err()
+}
+
+// prefix is the start of name that a hit id shows: idChars characters, or more
+// while another name of all starts with them.
+func prefix(name string, all []string) string {
+	n := min(idChars, len(name))
+	for _, other := range all {
+		for other != name && n < len(name) && strings.HasPrefix(other, name[:n]) {
+			n++
+		}
+	}
+	return name[:n]
+}
