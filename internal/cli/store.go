@@ -242,25 +242,8 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		store.ContentHash(s.kind, s.text, s.why, res.Priority, "proposed", hold, 1)); err != nil {
 		return "", err
 	}
-	if err := indexEntry(exec, id); err != nil {
+	if err := a.entryParts(exec, id, in, vec, now); err != nil {
 		return "", err
-	}
-	if s.quote != "" {
-		if err := addSource(exec, id, s.quote, in.sourceID, in.sourceKind, in.verified, now); err != nil {
-			return "", err
-		}
-	}
-	for _, to := range in.depends {
-		if _, err := exec.Exec(`INSERT OR IGNORE INTO links (from_id, to_id, type, created_at, source)
-			VALUES (?, ?, 'depends_on', ?, 'pa_save')`, id, to, now); err != nil {
-			return "", err
-		}
-	}
-	if vec != nil {
-		if _, err := exec.Exec("INSERT INTO entry_vecs (entry_id, model, vec) VALUES (?, ?, ?)",
-			id, a.embedModel(), encodeVec(vec)); err != nil {
-			return "", err
-		}
 	}
 
 	var con *conflict
@@ -419,6 +402,30 @@ func textFlags(in *stored, flags []string, cands []candidate, vec []float32, mdD
 		}
 	}
 	return flags, details, true
+}
+
+// entryParts writes what belongs to the new entry id in other tables: its word
+// index row, its source, its depends_on links and its vector.
+func (a *app) entryParts(exec execer, id string, in *stored, vec []float32, now string) error {
+	if err := indexEntry(exec, id); err != nil {
+		return err
+	}
+	if quote := in.args.quote; quote != "" {
+		if err := addSource(exec, id, quote, in.sourceID, in.sourceKind, in.verified, now); err != nil {
+			return err
+		}
+	}
+	for _, to := range in.depends {
+		if _, err := exec.Exec(`INSERT OR IGNORE INTO links (from_id, to_id, type, created_at, source)
+			VALUES (?, ?, 'depends_on', ?, 'pa_save')`, id, to, now); err != nil {
+			return err
+		}
+	}
+	if vec == nil {
+		return nil
+	}
+	_, err := exec.Exec("INSERT INTO entry_vecs (entry_id, model, vec) VALUES (?, ?, ?)", id, a.embedModel(), encodeVec(vec))
+	return err
 }
 
 // indexEntry writes the entries_fts row of the new entry id in the transaction
