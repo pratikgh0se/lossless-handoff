@@ -5,6 +5,7 @@ package cli
 
 import (
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -164,6 +165,17 @@ func TestSEC9_6_NewBytesOnly(t *testing.T) {
 	if err := e.a.indexChats(e.db, &job{id: "J1"}, e.index); err != nil || s6aRows(t, index) != "1 user gamma" {
 		t.Fatalf("a deleted chat file changed the rows: %v", err)
 	}
+
+	// A job that lost its row stores nothing and moves no cursor.
+	if err := os.WriteFile(e.chat, []byte(s6aUser("gamma")+s6aUser("delta")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.a.indexChats(e.db, &job{id: "J1", pid: os.Getpid(), attempts: 9}, e.index); !errors.Is(err, errLeaseLost) {
+		t.Fatalf("lost row: %v, want %v", err, errLeaseLost)
+	}
+	if got := s6aRows(t, index); got != "1 user gamma" {
+		t.Fatalf("a lost job stored rows: %q", got)
+	}
 }
 
 func TestI6_NoRawKeyInIndex(t *testing.T) {
@@ -172,7 +184,7 @@ func TestI6_NoRawKeyInIndex(t *testing.T) {
 	index := e.run(t, s6aUser("use "+key)+
 		`{"type":"assistant","message":{"content":[{"type":"text","text":"`+key+`"},{"type":"tool_use","name":"Bash","input":{"command":"echo\n`+key+`"}}]}}`+"\n"+
 		`{"type":"user","message":{"content":[{"type":"tool_result","content":"`+strings.Repeat("x", 3990)+" "+key+` end"}]}}`+"\n")
-	if n := s6aCount(t, index, "SELECT COUNT(*) FROM msgs WHERE instr(text, 'a1B2c3') > 0"); n != 0 {
+	if n := s6aCount(t, index, "SELECT COUNT(*) FROM msgs WHERE instr(text, 'ghp_') > 0"); n != 0 {
 		t.Fatalf("%d rows hold the key", n)
 	}
 	if n := s6aCount(t, index, "SELECT COUNT(*) FROM msgs WHERE instr(text, '[REDACTED:github]') > 0 OR length(text) = 4000"); n != 4 {
@@ -187,7 +199,7 @@ func TestI6_NoRawKeyInIndex(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(data), "a1B2c3") {
+		if strings.Contains(string(data), "ghp_") {
 			t.Fatalf("%s holds the key", f)
 		}
 	}

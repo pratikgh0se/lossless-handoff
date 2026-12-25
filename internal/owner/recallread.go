@@ -23,20 +23,33 @@ func Messages(line []byte) (out []Message) {
 		return nil
 	}
 	list := blocks(r.Message.Content)
-	said := text(list)
-	if user {
-		said = reminder.ReplaceAllString(said, "")
-	}
-	said = strings.TrimSpace(said)
-	// "[Request interrupted" is a wrapper of owner input, not one of B.3.
-	if user && slices.ContainsFunc(wrappers, func(w string) bool {
-		return w != "[Request interrupted" && strings.HasPrefix(said, w)
-	}) {
-		said = ""
-	}
-	if said != "" {
+	if said := saidText(list, user); said != "" {
 		out = append(out, Message{r.Type, r.UUID, r.Timestamp, mask(said)})
 	}
+	if tools := toolText(list, user); tools != "" {
+		out = append(out, Message{"tool", r.UUID, r.Timestamp, tools})
+	}
+	return out
+}
+
+// saidText gives the text blocks, without reminders and "" for a wrapper text.
+func saidText(list []block, user bool) string {
+	said := text(list)
+	if !user {
+		return strings.TrimSpace(said)
+	}
+	said = strings.TrimSpace(reminder.ReplaceAllString(said, ""))
+	// "[Request interrupted" is a wrapper of owner input, not one of B.3.
+	if slices.ContainsFunc(wrappers, func(w string) bool {
+		return w != "[Request interrupted" && strings.HasPrefix(said, w)
+	}) {
+		return ""
+	}
+	return said
+}
+
+// toolText gives the masked tool blocks as one text.
+func toolText(list []block, user bool) string {
 	var tools []string
 	for _, b := range list {
 		var s string
@@ -52,8 +65,5 @@ func Messages(line []byte) (out []Message) {
 			tools = append(tools, s)
 		}
 	}
-	if len(tools) > 0 {
-		out = append(out, Message{"tool", r.UUID, r.Timestamp, strings.Join(tools, "\n")})
-	}
-	return out
+	return strings.Join(tools, "\n")
 }

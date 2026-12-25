@@ -32,57 +32,14 @@ func Index(db *sql.DB, path, sid, chain string, fence func() error) error {
 	}
 	defer tx.Rollback()
 
-	var off int64
-	if err := tx.QueryRow("SELECT off FROM files WHERE path = ?", path).Scan(&off); err != nil &&
-		!errors.Is(err, sql.ErrNoRows) {
+	off, err := cursor(tx, path, info.Size())
+	if err != nil {
 		return err
 	}
-	if info.Size() < off {
-		off = 0
-		for _, drop := range []string{
-			"INSERT INTO msgs_fts (msgs_fts, rowid, text) SELECT 'delete', id, text FROM msgs WHERE path = ?",
-			"DELETE FROM chunks WHERE msg_id IN (SELECT id FROM msgs WHERE path = ?)",
-			"DELETE FROM msgs WHERE path = ?",
-			"UPDATE files SET meaning_off = 0 WHERE path = ?",
-		} {
-			if _, err := tx.Exec(drop, path); err != nil {
-				return err
-			}
-		}
+	end, err := addLines(tx, f, path, off)
+	if err != nil {
+		return err
 	}
-
-	// The lines before the cursor are read too: they give the line number.
-	lines := bufio.NewReader(f)
-	var end int64 // the byte after the last whole line
-	for n := 1; ; n++ {
-		line, err := lines.ReadBytes('\n')
-		if err == io.EOF {
-			break // a line with no end is still being written
-		}
-		if err != nil {
-			return err
-		}
-		if end += int64(len(line)); end <= off {
-			continue
-		}
-		for _, m := range owner.Messages(line) {
-			// A file that was rewritten and grew can give a line that is stored: that row stays.
-			res, err := tx.Exec(`INSERT OR IGNORE INTO msgs (path, line, uuid, ts, role, text)
-				VALUES (?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?)`, path, n, m.UUID, m.TS, m.Role, m.Text)
-			if err != nil {
-				return err
-			}
-			if added, err := res.RowsAffected(); err != nil {
-				return err
-			} else if added == 0 {
-				continue
-			}
-			if _, err := tx.Exec("INSERT INTO msgs_fts (rowid, text) VALUES (last_insert_rowid(), ?)", m.Text); err != nil {
-				return err
-			}
-		}
-	}
-
 	if _, err := tx.Exec(`INSERT INTO files (path, sid, chain, off, size, mtime) VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (path) DO UPDATE SET sid = excluded.sid, chain = excluded.chain, off = excluded.off,
 		size = excluded.size, mtime = excluded.mtime`,
@@ -93,4 +50,66 @@ func Index(db *sql.DB, path, sid, chain string, fence func() error) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// cursor gives the byte that the next read of the chat file starts from. For a
+// file that is shorter than its cursor it drops the stored rows and gives 0.
+func cursor(tx *sql.Tx, path string, size int64) (off int64, err error) {
+	err = tx.QueryRow("SELECT off FROM files WHERE path = ?", path).Scan(&off)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil || size >= off {
+		return off, err
+	}
+	for _, drop := range []string{
+		"INSERT INTO msgs_fts (msgs_fts, rowid, text) SELECT 'delete', id, text FROM msgs WHERE path = ?",
+		"DELETE FROM chunks WHERE msg_id IN (SELECT id FROM msgs WHERE path = ?)",
+		"DELETE FROM msgs WHERE path = ?",
+		"UPDATE files SET meaning_off = 0 WHERE path = ?",
+	} {
+		if _, err := tx.Exec(drop, path); err != nil {
+			return 0, err
+		}
+	}
+	return 0, nil
+}
+
+// addLines stores the messages of the whole lines past off and gives the byte
+// after the last whole line. The lines before off are read too: they give the
+// line number.
+func addLines(tx *sql.Tx, f io.Reader, path string, off int64) (end int64, err error) {
+	lines := bufio.NewReader(f)
+	for n := 1; ; n++ {
+		line, err := lines.ReadBytes('\n')
+		if err == io.EOF {
+			return end, nil // a line with no end is still being written
+		}
+		if err != nil {
+			return 0, err
+		}
+		if end += int64(len(line)); end <= off {
+			continue
+		}
+		for _, m := range owner.Messages(line) {
+			if err := addMessage(tx, path, n, m); err != nil {
+				return 0, err
+			}
+		}
+	}
+}
+
+// addMessage stores one row and its words. A file that was rewritten and grew
+// can give a line that is stored: that row stays.
+func addMessage(tx *sql.Tx, path string, line int, m owner.Message) error {
+	res, err := tx.Exec(`INSERT OR IGNORE INTO msgs (path, line, uuid, ts, role, text)
+		VALUES (?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?)`, path, line, m.UUID, m.TS, m.Role, m.Text)
+	if err != nil {
+		return err
+	}
+	if added, err := res.RowsAffected(); err != nil || added == 0 {
+		return err
+	}
+	_, err = tx.Exec("INSERT INTO msgs_fts (rowid, text) VALUES (last_insert_rowid(), ?)", m.Text)
+	return err
 }
