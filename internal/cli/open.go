@@ -71,12 +71,22 @@ func (a *app) open(args []string) error {
 	for _, r := range rows {
 		out.WriteString(openedText(r, loc))
 	}
-	all := out.String()
-	if len(all) > openCap {
-		all = charStart(all, openCap-len(openCut)) + openCut
-	}
-	_, err = fmt.Fprint(a.stdout, all)
+	_, err = fmt.Fprint(a.stdout, capOpen(out.String()))
 	return err
+}
+
+// capOpen cuts the output at openCap bytes. A cut in a stored line can leave a
+// start of it with the form of a heading: then one more byte goes.
+func capOpen(all string) string {
+	if len(all) <= openCap {
+		return all
+	}
+	start := charStart(all, openCap-len(openCut))
+	last := start[strings.LastIndexByte(start, '\n')+1:]
+	if all[len(start)] != '\n' && heading.MatchString(last) {
+		start = start[:len(start)-1]
+	}
+	return start + openCut
 }
 
 // openedText is the output of one row: a heading line and the text, or one line

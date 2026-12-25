@@ -37,6 +37,17 @@ func TestSEC9_2_OpenCuts(t *testing.T) {
 		!strings.HasPrefix(strings.Repeat(long, 4), strings.TrimSuffix(got, openCut)) {
 		t.Fatalf("total: %d bytes", len(got))
 	}
+	// The cut after the role word of a stored line makes no heading.
+	line := "s1:1 2026-12-02 09:00 user"
+	stored := strings.Repeat("x", openCap-len(openCut)-len(line)-1) + "\n" + line + " said"
+	if got, want := capOpen(stored+strings.Repeat("y", 99)), stored[:openCap-len(openCut)-1]+openCut; got != want {
+		t.Fatalf("a heading at the cut: %q", got[len(got)-80:])
+	}
+	// A real heading, which ends its line, stays whole.
+	real := strings.TrimSuffix(stored, " said") + "\n" + strings.Repeat("y", 99)
+	if got := capOpen(real); got != real[:openCap-len(openCut)]+openCut {
+		t.Fatalf("a real heading at the cut: %q", got[len(got)-80:])
+	}
 	var usage usageError
 	for _, ids := range [][]string{{}, {"s1"}, {"s1:1", "s1:x"}, strings.Fields(strings.Repeat("s1:1 ", 11))} {
 		out.Reset()
