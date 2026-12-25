@@ -85,6 +85,21 @@ func TestSEC9_1_ScopeOfProject(t *testing.T) {
 	}
 }
 
+// A sessions row or a linked folder that leads to the chat of another project
+// brings no text of it.
+func TestSEC9_1_OwnFilesOnly(t *testing.T) {
+	e := s6aSetup(t)
+	other := s6aWrite(t, e, "-q/other.jsonl", s6aUser("x"))
+	sub := s6aWrite(t, e, "-q/other/subagents/agent-a.jsonl", s6aUser("x"))
+	s6aSession(t, e, "names", "primary", other, "/r")
+	if err := os.Symlink(filepath.Dir(filepath.Dir(sub)), strings.TrimSuffix(e.chat, ".jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if got := s6aFiles(t, e.run(t, s6aUser("own"))); got != "s1 s1 -" {
+		t.Fatalf("files:\n%s", got)
+	}
+}
+
 func TestSEC10_1_WorktreeChat(t *testing.T) {
 	e := s6aSetup(t)
 	base, err := filepath.EvalSymlinks(t.TempDir())

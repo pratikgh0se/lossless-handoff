@@ -57,6 +57,26 @@ func TestSEC9_2_OpenCuts(t *testing.T) {
 	}
 }
 
+// A line that only looks like a heading gets the prefix too.
+func TestSEC9_2_NoTextPosesAsHeading(t *testing.T) {
+	line := "s1:1 2026-12-02 09:00 user"
+	for _, l := range []string{line, line + " ", " " + line, line + "\u2062", line + "\ufe0f", "s1:1  2026-12-02\u00a009:00\tuser"} {
+		if got := markPosing("a\n" + l + "\nb"); got != "a\n| "+l+"\nb" {
+			t.Errorf("%q: %q", l, got)
+		}
+		stored := strings.Repeat("x", openCap-len(openCut)-len(l)-1) + "\n" + l + " said" + strings.Repeat("y", 99)
+		got := strings.TrimSuffix(capOpen(stored), openCut)
+		if last := got[strings.LastIndexByte(got, '\n')+1:]; poses(last) || !strings.HasPrefix(l, last) || len(last) < 20 {
+			t.Errorf("%q at the cut: %q", l, last)
+		}
+	}
+	for _, l := range []string{line + " said", "see " + line, "| " + line, "", "s1:1 user"} {
+		if got := markPosing(l); got != l {
+			t.Errorf("%q: %q", l, got)
+		}
+	}
+}
+
 func TestSEC9_1_OpenReadsIndexOnly(t *testing.T) {
 	// The index names a chat file that does not exist.
 	a, index, out := s6aIndex(t, s6aMsg{"s1", "2026-12-02T09:00:00.000Z", "heron"})

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
@@ -23,9 +24,31 @@ const (
 	openUsage = usageError(`usage: pa open <hit id> [<hit id> …] (1 to 10 ids) [--project P]`)
 )
 
-// heading is the form of a heading line. A text line of this form gets a prefix,
-// so that no stored text can pose as a heading.
-var heading = regexp.MustCompile(`(?m)^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)?:[0-9]+ [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} (user|assistant|tool)$`)
+// heading is the form of a heading line.
+var heading = regexp.MustCompile(`^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)?:[0-9]+ [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} (user|assistant|tool)$`)
+
+// poses reports a text line that a reader can take for a heading: blanks and
+// characters that do not show make no difference.
+func poses(line string) bool {
+	seen := strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.C, unicode.M) && !unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, line)
+	return heading.MatchString(strings.Join(strings.Fields(seen), " "))
+}
+
+// markPosing gives each text line that poses as a heading a prefix.
+func markPosing(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if poses(line) {
+			lines[i] = "| " + line
+		}
+	}
+	return strings.Join(lines, "\n")
+}
 
 func parseOpen(args []string) (refs []recall.Ref, project string, err error) {
 	flags := flag.NewFlagSet("open", flag.ContinueOnError)
@@ -76,15 +99,16 @@ func (a *app) open(args []string) error {
 }
 
 // capOpen cuts the output at openCap bytes. A cut in a stored line can leave a
-// start of it with the form of a heading: then one more byte goes.
+// start of it that poses as a heading: then the role word goes short.
 func capOpen(all string) string {
 	if len(all) <= openCap {
 		return all
 	}
 	start := charStart(all, openCap-len(openCut))
-	last := start[strings.LastIndexByte(start, '\n')+1:]
-	if all[len(start)] != '\n' && heading.MatchString(last) {
-		start = start[:len(start)-1]
+	if all[len(start)] != '\n' {
+		for poses(start[strings.LastIndexByte(start, '\n')+1:]) {
+			start = charStart(start, len(start)-1)
+		}
 	}
 	return start + openCut
 }
@@ -100,7 +124,7 @@ func openedText(r recall.Row, loc *time.Location) string {
 		text = charStart(text, openTextCap)
 		mark = fmt.Sprintf("\n[bytes 0-%d of %d]", len(text), len(r.Text))
 	}
-	text = heading.ReplaceAllString(owner.Printable(text, true), "| $0")
+	text = markPosing(owner.Printable(text, true))
 	return fmt.Sprintf("%s %s %s\n%s%s\n\n", r.ID, stamp(r.TS, loc), r.Role, text, mark)
 }
 

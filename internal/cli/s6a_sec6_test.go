@@ -58,6 +58,23 @@ func TestSEC9_7_CopiedMessageOnce(t *testing.T) {
 	}
 }
 
+// A merge can move a session into a chain that the project declined. The rows
+// keep the old chain, and they are no hits.
+func TestSEC9_7_MergedIntoDeclinedChain(t *testing.T) {
+	ts := "2026-12-02T09:00:00.000Z"
+	a, _, out := s6aIndex(t, s6aMsg{"s1", ts, "walrus one"}, s6aMsg{"s2", ts, "walrus two"})
+	s6aSessions(t, a, "s2", ts, "gone", ts)
+	s6aExec(t, a, "INSERT INTO chat_projects (chain, project_id, role, source, created_at) VALUES ('gone', 2, 'declined', 'user', ?)", ts)
+	s6aExec(t, a, "UPDATE sessions SET chain = 'gone' WHERE sid = 's2'")
+	if got := s6aRecall(t, a, out, "walrus"); !strings.Contains(got, "walrus one") || strings.Contains(got, "walrus two") {
+		t.Fatalf("hits: %q", got)
+	}
+	out.Reset()
+	if err := a.open([]string{"s2:2", "--project", "PP"}); err != nil || out.String() != "s2:2 not found\n" {
+		t.Fatalf("open: %v %q", err, out.String())
+	}
+}
+
 // s6aSessions adds a sessions row for each pair of a sid and its start.
 func s6aSessions(t *testing.T, a *app, pairs ...string) {
 	t.Helper()

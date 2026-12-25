@@ -61,6 +61,13 @@ type Hit struct {
 type Chats struct {
 	Declined map[string]bool   // chains that the project declined: their rows are no hits
 	Started  map[string]string // started_at of each session, by sid
+	Chain    map[string]string // the present chain of each session, by sid
+}
+
+// declined reports a file of a declined chain. A merge can move a session into
+// such a chain; its files are not read again, so their rows keep the old chain.
+func (c Chats) declined(f indexed) bool {
+	return c.Declined[f.chain] || c.Declined[c.Chain[f.sid]]
 }
 
 // indexed is one row of the files table.
@@ -149,7 +156,7 @@ func list(tx *sql.Tx, q Query, files map[string]indexed, chats Chats, byMessage 
 			return err
 		}
 		file, ok := files[path]
-		if !ok || chats.Declined[file.chain] {
+		if !ok || chats.declined(file) {
 			continue
 		}
 		key := message{rowid: rowid}

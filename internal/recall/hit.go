@@ -59,7 +59,7 @@ func Hits(db *sql.DB, refs []Ref, chats Chats) ([]Row, error) {
 		}
 		var paths []string
 		for path, f := range files {
-			if f.sid == sid && f.agent == agent && !chats.Declined[f.chain] {
+			if f.sid == sid && f.agent == agent && !chats.declined(f) {
 				paths = append(paths, path)
 			}
 		}

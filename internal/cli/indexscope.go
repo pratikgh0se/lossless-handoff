@@ -263,9 +263,10 @@ func sessionIDs(db *sql.DB) (map[string]bool, error) {
 }
 
 // chat reads a main file and its subagent files. A chat with a model prompt of
-// pa is left out with its subagent files.
+// pa is left out with its subagent files. A sessions row can name the file of
+// another chat, also of another project: only the own file of the chat is read.
 func (r *indexRun) chat(c chatFile) error {
-	if !g2Name.MatchString(c.sid) {
+	if !g2Name.MatchString(c.sid) || !owner.OwnFile(c.path, c.sid) {
 		return nil
 	}
 	if _, distiller, ok := r.head(c.path); !ok || distiller {
@@ -274,13 +275,12 @@ func (r *indexRun) chat(c chatFile) error {
 	if err := r.file(c.path, c, ""); err != nil {
 		return err
 	}
-	folder, jsonl := strings.CutSuffix(c.path, ".jsonl")
-	if !jsonl || !g2Name.MatchString(filepath.Base(folder)) {
-		return nil
-	}
+	folder := strings.TrimSuffix(c.path, ".jsonl")
 	dir := filepath.Join(folder, "subagents")
-	if info, err := os.Lstat(dir); err != nil || !info.IsDir() { // a link can lead to another project
-		return nil
+	for _, d := range []string{folder, dir} {
+		if info, err := os.Lstat(d); err != nil || !info.IsDir() { // a link can lead to another project
+			return nil
+		}
 	}
 	for _, e := range r.entries(dir) {
 		name, jsonl := strings.CutSuffix(e.Name(), ".jsonl")

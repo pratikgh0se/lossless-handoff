@@ -201,23 +201,23 @@ func (a *app) recallWait() time.Duration {
 
 // projectChats reads what the search of a project needs to know about its chats.
 func projectChats(common *sql.DB, project int64) (chats recall.Chats, err error) {
-	chats = recall.Chats{Declined: map[string]bool{}, Started: map[string]string{}}
+	chats = recall.Chats{Declined: map[string]bool{}, Started: map[string]string{}, Chain: map[string]string{}}
 	// A row with no start is a declined chain; sessions.started_at is never empty.
-	rows, err := common.Query(`SELECT chain, '' FROM chat_projects WHERE project_id = ? AND role = 'declined'
-		UNION ALL SELECT sid, started_at FROM sessions`, project)
+	rows, err := common.Query(`SELECT '', chain, '' FROM chat_projects WHERE project_id = ? AND role = 'declined'
+		UNION ALL SELECT sid, chain, started_at FROM sessions`, project)
 	if err != nil {
 		return chats, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var name, started string
-		if err := rows.Scan(&name, &started); err != nil {
+		var sid, chain, started string
+		if err := rows.Scan(&sid, &chain, &started); err != nil {
 			return chats, err
 		}
 		if started == "" {
-			chats.Declined[name] = true
+			chats.Declined[chain] = true
 		} else {
-			chats.Started[name] = started
+			chats.Started[sid], chats.Chain[sid] = started, chain
 		}
 	}
 	return chats, rows.Err()
