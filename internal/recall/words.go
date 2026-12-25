@@ -109,7 +109,9 @@ func (r *reading) part(db *sql.DB, fence func() error) (read int, last bool, err
 			return 0, false, err
 		}
 	}
-	if read, last, err = r.add(tx); err != nil {
+	if r.n == 0 && r.off > 0 && r.off == r.info.Size() {
+		r.end, last = r.off, true // nothing new: a large file is not read again at each job
+	} else if read, last, err = r.add(tx); err != nil {
 		return 0, false, err
 	}
 	if _, err := tx.Exec(`INSERT INTO files (path, sid, chain, agent, off, size, mtime) VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?)
