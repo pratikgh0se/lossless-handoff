@@ -2,11 +2,13 @@ package cli
 
 // The index_meaning job (LLD 9.6, 2.4, B.6; contract S6B2). It reads the index
 // file of its project only, never a chat file, and gives each user and assistant
-// message the vectors of its chunks.
+// message the vectors of its chunks. A failed call fails the job, and at its time
+// limit the job stops: a later job embeds the chunks that have no vector.
 
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"time"
@@ -18,8 +20,9 @@ import (
 )
 
 const (
-	meaningBatch   = 32               // chunks of one call
-	meaningTimeout = 60 * time.Second // of one call
+	meaningBatch   = 32                // chunks of one call
+	meaningTimeout = 60 * time.Second  // of one call
+	meaningLimit   = 600 * time.Second // of the work of one job; tested before a call
 )
 
 // meaningChunk is a chunk that has no vector yet.
@@ -39,6 +42,7 @@ type meaningFile struct {
 
 // indexMeaning does the work of an index_meaning job.
 func (a *app) indexMeaning(db *sql.DB, j *job) error {
+	deadline := time.Now().Add(a.seam("PA_INDEX_MEANING_LIMIT_S", meaningLimit))
 	path, err := a.lockIndex(db, j)
 	if err != nil {
 		return err
@@ -56,7 +60,17 @@ func (a *app) indexMeaning(db *sql.DB, j *job) error {
 	if err != nil {
 		return err
 	}
-	return a.embedChunks(index, chunks, files, fence)
+	err = a.embedChunks(index, chunks, files, fence, deadline)
+	if errors.Is(err, errCallFailed) {
+		reason := embedReason(err)
+		a.logEvent("embed_fail", map[string]any{"job_id": j.id, "reason": reason})
+		// Fenced: a job that lost its row changes nothing, and runJob logs lease_lost.
+		if _, dbErr := db.Exec("UPDATE jobs SET result = ? WHERE id = ? AND status = 'running' AND pid = ? AND attempts = ?",
+			reason, j.id, j.pid, j.attempts); dbErr != nil {
+			return dbErr
+		}
+	}
+	return err
 }
 
 // openMeaning opens the index file at path, or gives nil when the job has
@@ -77,8 +91,8 @@ func (a *app) openMeaning(path string) (*sql.DB, error) {
 }
 
 // embedChunks gives each chunk its vector, batch by batch, and moves the cursor
-// of each file whose chunks all have one.
-func (a *app) embedChunks(index *sql.DB, chunks []meaningChunk, files []meaningFile, fence func() error) error {
+// of each file whose chunks all have one. Past the deadline it makes no call.
+func (a *app) embedChunks(index *sql.DB, chunks []meaningChunk, files []meaningFile, fence func() error, deadline time.Time) error {
 	for done := 0; ; {
 		for len(files) > 0 && files[0].end <= done {
 			if err := fence(); err != nil {
@@ -89,7 +103,7 @@ func (a *app) embedChunks(index *sql.DB, chunks []meaningChunk, files []meaningF
 			}
 			files = files[1:]
 		}
-		if done == len(chunks) {
+		if done == len(chunks) || !time.Now().Before(deadline) {
 			return nil
 		}
 		batch := chunks[done:min(done+meaningBatch, len(chunks))]
@@ -220,7 +234,7 @@ func (a *app) embedBatch(index *sql.DB, batch []meaningChunk, fence func() error
 	}
 	vecs, err := a.requestVecs(texts, meaningTimeout)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errCallFailed, err)
 	}
 	tx, err := index.Begin()
 	if err != nil {
