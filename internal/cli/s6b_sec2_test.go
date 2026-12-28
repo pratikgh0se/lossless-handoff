@@ -176,3 +176,29 @@ func TestSEC9_4_BatchCall(t *testing.T) {
 		t.Fatalf("%d chunks, %v", rows, err)
 	}
 }
+
+// A subagent file has word search only. A message that has all its vectors is
+// not sent again when a new one makes its file due.
+func TestSEC9_1_MeaningOfMainFiles(t *testing.T) {
+	e, index := meaningEnv(t, 1)
+	bodies := meaningStub(t, nil)
+	exec := func(query string) {
+		t.Helper()
+		if _, err := index.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO files (path, sid, chain, agent, off, size, mtime) VALUES ('sub', 's1', 's1', 'a1', 900, 900, 3)")
+	exec("INSERT INTO msgs (path, line, role, text) VALUES ('sub', 1, 'user', 'a message of a subagent that is long enough')")
+	runMeaning(t, e, "J1")
+	exec("INSERT INTO msgs (path, line, role, text) VALUES ('f', 2, 'user', 'a new message that is long enough')")
+	exec("UPDATE files SET off = 950 WHERE path = 'f'")
+	runMeaning(t, e, "J2")
+	var inputs []any
+	for _, body := range *bodies {
+		inputs = append(inputs, body["input"].([]any)...)
+	}
+	if want := []any{"a message that is long enough to embed", "a new message that is long enough"}; !reflect.DeepEqual(inputs, want) {
+		t.Fatalf("inputs %q, want %q", inputs, want)
+	}
+}

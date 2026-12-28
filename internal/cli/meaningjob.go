@@ -43,19 +43,8 @@ func (a *app) indexMeaning(db *sql.DB, j *job) error {
 	if err != nil {
 		return err
 	}
-	if on, err := config.MeaningSearch(a.home); err != nil || !on { // no text is sent
-		return err
-	}
-	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	if err := recall.Make(path); err != nil {
-		return err
-	}
-	index, err := store.OpenWrite(path)
-	if err != nil {
+	index, err := a.openMeaning(path)
+	if index == nil || err != nil {
 		return err
 	}
 	defer index.Close()
@@ -67,6 +56,29 @@ func (a *app) indexMeaning(db *sql.DB, j *job) error {
 	if err != nil {
 		return err
 	}
+	return a.embedChunks(index, chunks, files, fence)
+}
+
+// openMeaning opens the index file at path, or gives nil when the job has
+// nothing to do: meaning search is off, or the project has no index file.
+func (a *app) openMeaning(path string) (*sql.DB, error) {
+	if on, err := config.MeaningSearch(a.home); err != nil || !on { // no text is sent
+		return nil, err
+	}
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	if err := recall.Make(path); err != nil {
+		return nil, err
+	}
+	return store.OpenWrite(path)
+}
+
+// embedChunks gives each chunk its vector, batch by batch, and moves the cursor
+// of each file whose chunks all have one.
+func (a *app) embedChunks(index *sql.DB, chunks []meaningChunk, files []meaningFile, fence func() error) error {
 	for done := 0; ; {
 		for len(files) > 0 && files[0].end <= done {
 			if err := fence(); err != nil {
@@ -117,10 +129,11 @@ func useModel(index *sql.DB, model string, fence func() error) error {
 	return tx.Commit()
 }
 
-// pendingChunks gives the chunks with no vector of the files past their cursor,
-// the newest file first, and those files.
+// pendingChunks gives the chunks with no vector of the main files past their
+// cursor, the newest file first, and those files. A subagent file has word
+// search only (LLD 9.1).
 func pendingChunks(index *sql.DB) (chunks []meaningChunk, files []meaningFile, err error) {
-	rows, err := index.Query("SELECT path, off FROM files WHERE meaning_off < off ORDER BY mtime DESC, path")
+	rows, err := index.Query("SELECT path, off FROM files WHERE meaning_off < off AND agent IS NULL ORDER BY mtime DESC, path")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -177,6 +190,14 @@ func fileChunks(index *sql.DB, path string, out []meaningChunk) ([]meaningChunk,
 		var text string
 		if err := msgs.Scan(&id, &text); err != nil {
 			return nil, err
+		}
+		// The mask is slow: a message that has all its vectors needs none.
+		complete := true
+		for n := range recall.Chunks(text) {
+			complete = complete && stored[key{id, n}]
+		}
+		if complete {
+			continue
 		}
 		for n, chunk := range recall.Chunks(owner.Mask(text)) {
 			if !stored[key{id, n}] {
