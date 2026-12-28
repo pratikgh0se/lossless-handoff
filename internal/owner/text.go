@@ -232,54 +232,84 @@ func (p secret) search(spans []span, s string) []span {
 		if m == nil {
 			break
 		}
-		start, end := pos+m[0], pos+m[1]
-		if p.refuses(s, start, end) {
+		start := pos + m[0]
+		if p.refuses(s, start, pos+m[1]) {
 			pos = p.nextStart(s, start)
 			continue
 		}
-		from, to := pos+m[2*p.group], pos+m[2*p.group+1]
-		pos = end
-		// Rule 1: a quoted value that holds a written escape.
-		quoted := false
-		if p.quote == assigned {
-			if q := quotedEnd(s, from); q > 0 && valueOK(s[from+1:q-1]) {
-				from, to, pos, quoted = from+1, q-1, q, true
-			} else {
-				o := assignedAt.FindStringSubmatchIndex(s[start:])
-				if o == nil {
-					pos = from + 1
-					continue
-				}
-				from, to, pos = start+o[2], start+o[3], start+o[1]
-			}
+		v := matched{from: pos + m[2*p.group], to: pos + m[2*p.group+1], next: pos + m[1]}
+		v, ok := p.quotedForm(s, start, v)
+		if ok {
+			v, ok = p.joinQuotes(s, start, v, &chain)
 		}
-		// Rule 2: quote marks inside an unquoted value.
-		if p.quote != noQuote && !quoted && s[from] != '"' && s[from] != '\'' {
-			if utf8.RuneCountInString(s[from:to]) >= 3 {
-				if e := chain.end(s, to); e > to && p.longOK(s[from:e]) {
-					to, pos = e, e
-				}
-			}
-			// The row of "password is" takes a shorter first part than 0.25.
-			if p.quote == spoken && utf8.RuneCountInString(s[from:to]) < 8 {
-				pos = start + 1
-				continue
-			}
-		}
-		if p.kind == "secret" && !quoted {
-			if to-from >= 2 && (s[from] == '"' || s[from] == '\'') && s[to-1] == s[from] {
-				from, to = from+1, to-1
-			}
-			if !valueOK(s[from:to]) {
-				continue
-			}
-		}
-		if v := s[from:to]; strings.HasPrefix(v, "[REDACTED") || strings.HasPrefix(v, "[redacted]") {
+		pos = v.next
+		if !ok {
 			continue
 		}
-		spans = append(spans, span{from, to, p.kind})
+		if sp, ok := p.spanOf(s, v); ok {
+			spans = append(spans, sp)
+		}
 	}
 	return spans
+}
+
+// matched is the value of one match and the place where the search goes on.
+type matched struct {
+	from, to, next int
+	quoted         bool // rule 1 gave the value
+}
+
+// quotedForm is rule 1: a quoted value that holds a written escape. It reports
+// false when the last row has no value at this place.
+func (p secret) quotedForm(s string, start int, v matched) (matched, bool) {
+	if p.quote != assigned {
+		return v, true
+	}
+	if q := quotedEnd(s, v.from); q > 0 && valueOK(s[v.from+1:q-1]) {
+		return matched{from: v.from + 1, to: q - 1, next: q, quoted: true}, true
+	}
+	o := assignedAt.FindStringSubmatchIndex(s[start:])
+	if o == nil {
+		return matched{next: v.from + 1}, false
+	}
+	return matched{from: start + o[2], to: start + o[3], next: start + o[1]}, true
+}
+
+// joinQuotes is rules 2 and 3: quote marks inside an unquoted value. It reports
+// false when the value of "password is" stays too short.
+func (p secret) joinQuotes(s string, start int, v matched, chain *quoteChain) (matched, bool) {
+	if p.quote == noQuote || v.quoted || s[v.from] == '"' || s[v.from] == '\'' {
+		return v, true
+	}
+	if utf8.RuneCountInString(s[v.from:v.to]) >= 3 {
+		if e := chain.end(s, v.to); e > v.to && p.longOK(s[v.from:e]) {
+			v.to, v.next = e, e
+		}
+	}
+	// The row of "password is" takes a shorter first part than 0.25.
+	if p.quote == spoken && utf8.RuneCountInString(s[v.from:v.to]) < 8 {
+		v.next = start + 1
+		return v, false
+	}
+	return v, true
+}
+
+// spanOf is the span to mask for v: a secret value loses its quotes and must
+// pass B.2, and a masked value is left out.
+func (p secret) spanOf(s string, v matched) (span, bool) {
+	from, to := v.from, v.to
+	if p.kind == "secret" && !v.quoted {
+		if to-from >= 2 && (s[from] == '"' || s[from] == '\'') && s[to-1] == s[from] {
+			from, to = from+1, to-1
+		}
+		if !valueOK(s[from:to]) {
+			return span{}, false
+		}
+	}
+	if w := s[from:to]; strings.HasPrefix(w, "[REDACTED") || strings.HasPrefix(w, "[redacted]") {
+		return span{}, false
+	}
+	return span{from, to, p.kind}, true
 }
 
 // quotedEnd is the end of the quoted form of rule 1 at s[at:], or 0. The form

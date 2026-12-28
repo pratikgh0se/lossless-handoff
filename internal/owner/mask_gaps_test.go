@@ -49,6 +49,42 @@ func TestMaskGaps(t *testing.T) {
 	}
 }
 
+// Each case fails with one wrong change of the second search.
+func TestMaskGapsEdges(t *testing.T) {
+	pw := "S3cr" + "etpw1x"
+	// A scheme of 21 chars: with the letter of the escape it is too long for \b.
+	url := strings.Repeat("h", 21) + "://bob:"
+	// 3 units, then 197: the limit of rule 1.
+	full := `ab1\"` + strings.Repeat("c", 197)
+	for _, c := range []struct{ in, want string }{
+		{`x\n` + url + pw + `@host`, `x\n` + url + `[REDACTED:url]@host`},
+		{`token="abcdef1!\"` + strings.Repeat("c", 191) + `" z`, `token="[REDACTED:secret]" z`},
+		{`token="abcdefg1!\"` + full + `" z`, `token="[REDACTED:secret]"` + full + `" z`},
+		{"token=\"abcdef1!\\\"\nnext\" z", "token=\"[REDACTED:secret]\"\nnext\" z"},
+		{`password=abcdef1.'x z`, `password=[REDACTED:secret]'x z`},
+		{`password=abcdef12'.x z`, `password=[REDACTED:secret]'.x z`},
+		{`password is passwd is hun'ter2xyz z`, `password is passwd is [REDACTED:secret] z`},
+	} {
+		if got := Mask(c.in); got != c.want {
+			t.Errorf("Mask(%q)\n got  %q\n want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// A replacement in additions that finds no text changes nothing and says nothing.
+func TestMaskGapsAdditions(t *testing.T) {
+	for i, p := range secrets {
+		q, re := additions[i], p.re.String()
+		none := p.kind == "pem" || strings.Contains(re, `hooks\.slack`)
+		switch {
+		case none != (q.re == nil):
+			t.Errorf("row %d %s: has an addition: %v", i, p.kind, q.re != nil)
+		case q.re != nil && !q.escaped && q.re.String() == re:
+			t.Errorf("row %d %s: the addition is the row itself", i, p.kind)
+		}
+	}
+}
+
 // Each search stays in line with the length of the text.
 func TestMaskGapsTime(t *testing.T) {
 	var forms []string
