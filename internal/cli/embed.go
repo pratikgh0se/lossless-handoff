@@ -148,24 +148,31 @@ func (a *app) requestVecs(texts []string, timeout time.Duration) ([][]float32, e
 		return nil, fmt.Errorf("%w: not one vector for each input", errEmbedAnswer)
 	}
 	vecs := make([][]float32, len(texts))
-	for n, numbers := range out.Embeddings {
-		if len(numbers) != vecDims || slices.Contains(numbers, nil) {
-			return nil, fmt.Errorf("%w: not a vector of 1024", errEmbedAnswer)
+	for i, numbers := range out.Embeddings {
+		if vecs[i], err = unitVec(numbers); err != nil {
+			return nil, err
 		}
-		vec := make([]float32, vecDims)
-		for i, number := range numbers {
-			vec[i] = *number
-		}
-		length := math.Sqrt(dot(vec, vec))
-		if length == 0 || math.IsInf(length, 0) {
-			return nil, fmt.Errorf("%w: the vector has no direction", errEmbedAnswer)
-		}
-		for i := range vec {
-			vec[i] = float32(float64(vec[i]) / length)
-		}
-		vecs[n] = vec
 	}
 	return vecs, nil
+}
+
+// unitVec scales the numbers of an answer to a vector of length 1.
+func unitVec(numbers []*float32) ([]float32, error) {
+	if len(numbers) != vecDims || slices.Contains(numbers, nil) {
+		return nil, fmt.Errorf("%w: not a vector of 1024", errEmbedAnswer)
+	}
+	vec := make([]float32, vecDims)
+	for i, number := range numbers {
+		vec[i] = *number
+	}
+	length := math.Sqrt(dot(vec, vec))
+	if length == 0 || math.IsInf(length, 0) {
+		return nil, fmt.Errorf("%w: the vector has no direction", errEmbedAnswer)
+	}
+	for i := range vec {
+		vec[i] = float32(float64(vec[i]) / length)
+	}
+	return vec, nil
 }
 
 func dot(a, b []float32) (sum float64) {
