@@ -1,6 +1,6 @@
 package recall
 
-// The word search of an index file (LLD 9.3, 9.5, J.5; contract S6A5).
+// The search of an index file (LLD 9.3, 9.5, J.5; contract S6A5, S6B5).
 
 import (
 	"cmp"
@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	listTop   = 50  // rows of the bm25 list of one pattern
+	listTop   = 50  // messages of a word list, chunks of a meaning list
 	rrfK      = 60  // of the merge of the lists (9.5)
 	snippetAt = 300 // bytes of a snippet
 	lead      = 100 // bytes of a snippet before its first match
@@ -54,8 +54,19 @@ func ParseQuery(pattern string) (q Query, ok bool) {
 
 // Hit is one message that a search found. Snippet is printable.
 type Hit struct {
-	ID, TS, Role, Snippet string
+	ID, TS, Role, Tag, Snippet string
 }
+
+// Meaning is the meaning part of a search: one unit vector for each query, or
+// none when it is off. Only leaves the word lists out.
+type Meaning struct {
+	Vecs [][]float32
+	Only bool
+}
+
+// Cover counts the user and assistant rows of the index (All), and those of them
+// that have all their vectors or need none (Done).
+type Cover struct{ Done, All int }
 
 // Chats is what the common file knows about the chats of the index.
 type Chats struct {
@@ -88,26 +99,47 @@ type found struct {
 	line  int
 	at    time.Time // zero for a row with no time
 	score float64
+
+	word, meaning bool    // the kinds of list that hold it
+	chunk         int     // the best chunk of the meaning lists
+	dot           float64 // of that chunk
 }
 
 // Search gives the best limit messages for the queries. Each query gives one
-// list in bm25 order; the lists are merged by reciprocal rank fusion. A newer
-// message comes first among equal ones.
-func Search(db *sql.DB, queries []Query, limit int, chats Chats) ([]Hit, error) {
+// list in bm25 order and, with its vector, one list by meaning; the lists are
+// merged by reciprocal rank fusion. A newer message comes first among equal
+// ones. The cover is counted only with vectors.
+func Search(db *sql.DB, queries []Query, limit int, chats Chats, meaning Meaning) (out []Hit, cover Cover, err error) {
 	// One snapshot for all reads: an index job may write meanwhile.
 	tx, err := db.Begin()
 	if err != nil {
-		return nil, err
+		return nil, cover, err
 	}
 	defer tx.Rollback()
 	files, sids, agents, err := names(tx)
 	if err != nil {
-		return nil, err
+		return nil, cover, err
 	}
 	byMessage := map[message]*found{}
-	for _, q := range queries {
-		if err := list(tx, q, files, chats, byMessage); err != nil {
-			return nil, err
+	if !meaning.Only {
+		for _, q := range queries {
+			if err := list(tx, q, files, chats, byMessage); err != nil {
+				return nil, cover, err
+			}
+		}
+	}
+	if len(meaning.Vecs) > 0 {
+		lists, stored, err := scan(tx, meaning.Vecs)
+		if err != nil {
+			return nil, cover, err
+		}
+		if cover, err = count(tx, stored); err != nil {
+			return nil, cover, err
+		}
+		for _, l := range lists {
+			if err := nearest(tx, l, files, chats, byMessage); err != nil {
+				return nil, cover, err
+			}
 		}
 	}
 	hits := make([]*found, 0, len(byMessage))
@@ -118,10 +150,18 @@ func Search(db *sql.DB, queries []Query, limit int, chats Chats) ([]Hit, error) 
 		return cmp.Or(cmp.Compare(b.score, a.score), b.at.Compare(a.at), cmp.Compare(b.rowid, a.rowid))
 	})
 	hits = hits[:min(len(hits), limit)]
-	out := make([]Hit, len(hits))
+	out = make([]Hit, len(hits))
 	for i, f := range hits {
 		if f.Snippet, err = snippet(tx, f, queries); err != nil {
-			return nil, err
+			return nil, cover, err
+		}
+		switch {
+		case f.word && f.meaning:
+			f.Tag = "both"
+		case f.word:
+			f.Tag = "word"
+		default:
+			f.Tag = "meaning"
 		}
 		f.ID = prefix(f.file.sid, sids)
 		if f.file.agent != "" {
@@ -130,7 +170,7 @@ func Search(db *sql.DB, queries []Query, limit int, chats Chats) ([]Hit, error) 
 		f.ID += ":" + strconv.Itoa(f.line)
 		out[i] = f.Hit
 	}
-	return out, nil
+	return out, cover, nil
 }
 
 // ListSQL gives the rows of one query, the best first. It has no LIMIT: the
@@ -159,10 +199,7 @@ func list(tx *sql.Tx, q Query, files map[string]indexed, chats Chats, byMessage 
 		if !ok || chats.declined(file) {
 			continue
 		}
-		key := message{rowid: rowid}
-		if uuid != "" && file.agent == "" {
-			key = message{chain: file.chain, uuid: uuid, role: role}
-		}
+		key := keyOf(file, rowid, uuid, role)
 		f := byMessage[key]
 		rank := !ranked[key] && len(ranked) < listTop
 		if f == nil {
@@ -172,16 +209,31 @@ func list(tx *sql.Tx, q Query, files map[string]indexed, chats Chats, byMessage 
 			f = &found{}
 			byMessage[key] = f
 		}
-		if f.rowid == 0 || chats.before(file.sid, f.file.sid) {
-			at, _ := time.Parse(time.RFC3339Nano, ts)
-			f.rowid, f.file, f.line, f.at, f.TS, f.Role = rowid, file, line, at, ts, role
-		}
+		f.stand(chats, file, rowid, line, ts, role)
 		if rank {
+			f.word = true
 			ranked[key] = true
 			f.score += 1 / float64(rrfK+len(ranked))
 		}
 	}
 	return rows.Err()
+}
+
+// keyOf names the hit of a row.
+func keyOf(file indexed, rowid int64, uuid, role string) message {
+	if uuid != "" && file.agent == "" {
+		return message{chain: file.chain, uuid: uuid, role: role}
+	}
+	return message{rowid: rowid}
+}
+
+// stand makes the row the one that stands for the hit, when it is the first one
+// or its session started before that of the present one.
+func (f *found) stand(chats Chats, file indexed, rowid int64, line int, ts, role string) {
+	if f.rowid == 0 || chats.before(file.sid, f.file.sid) {
+		at, _ := time.Parse(time.RFC3339Nano, ts)
+		f.rowid, f.file, f.line, f.at, f.TS, f.Role = rowid, file, line, at, ts, role
+	}
 }
 
 // before reports that session a started before session b. A session with no
@@ -191,14 +243,22 @@ func (c Chats) before(a, b string) bool {
 	return x != "" && (y == "" || x < y)
 }
 
-// snippet gives the printable text of a hit, or for a long one the part of at
-// most snippetAt bytes that holds the first match of the first token. That token
+// snippet gives the printable text of a hit, or for a long one a part of at
+// most snippetAt bytes: for a meaning hit the start of its best chunk, else the
+// part that holds the first match of the first token. That token
 // is of the first query that the row matches, also when the row is not in the
 // list of that query.
 func snippet(tx *sql.Tx, f *found, queries []Query) (string, error) {
 	var text string
 	if err := tx.QueryRow("SELECT text FROM msgs WHERE id = ?", f.rowid).Scan(&text); err != nil {
 		return "", err
+	}
+	if !f.word {
+		// The job cut the masked text into chunks.
+		if chunks := Chunks(owner.Mask(text)); f.chunk < len(chunks) {
+			text = chunks[f.chunk]
+		}
+		return window(owner.Printable(text, false), 0), nil
 	}
 	flat := owner.Printable(text, false)
 	if len(flat) <= snippetAt {
@@ -227,7 +287,13 @@ func snippet(tx *sql.Tx, f *found, queries []Query) (string, error) {
 		match++
 	}
 	at := len(owner.Printable(text[:match], false))
-	from := max(0, min(at-lead, len(flat)-snippetAt))
+	return window(flat, at-lead), nil
+}
+
+// window is the part of flat of at most snippetAt bytes at from, or as near to
+// it as the length allows, cut at character boundaries.
+func window(flat string, from int) string {
+	from = max(0, min(from, len(flat)-snippetAt))
 	for from < len(flat) && !utf8.RuneStart(flat[from]) {
 		from++
 	}
@@ -235,7 +301,7 @@ func snippet(tx *sql.Tx, f *found, queries []Query) (string, error) {
 	for to < len(flat) && !utf8.RuneStart(flat[to]) {
 		to--
 	}
-	return flat[from:to], nil
+	return flat[from:to]
 }
 
 // names gives the files of the index, the sessions and the agents of each one.

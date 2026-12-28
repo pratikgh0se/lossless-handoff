@@ -1,6 +1,6 @@
 package cli
 
-// pa recall: the word search of the chats of one project (LLD 9.2, G.1).
+// pa recall: the search of the chats of one project (LLD 9.2, 9.4, 9.5, G.1).
 
 import (
 	"database/sql"
@@ -16,12 +16,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/config"
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 	"github.com/pratikgh0se/lossless-handoff/internal/recall"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
 const (
+	queryTimeout = 10 * time.Second // of the call for one pattern (9.4)
+
 	recallMax = 50     // --limit
 	recallCap = 12_000 // bytes of the output
 	recallCut = "[output cut at 12,000 bytes; narrow the search]\n"
@@ -38,6 +42,7 @@ var recallNotes io.Writer = os.Stderr
 // recallArgs is a parsed pa recall command.
 type recallArgs struct {
 	queries       []recall.Query
+	patterns      []string // as typed, for the query calls
 	project, mode string
 	limit         int
 }
@@ -59,6 +64,7 @@ func parseRecall(args []string) (r recallArgs, err error) {
 		}
 		r.queries = append(r.queries, q)
 	}
+	r.patterns = patterns
 	return r, nil
 }
 
@@ -83,14 +89,57 @@ func (a *app) recall(args []string) error {
 	if err != nil {
 		return err
 	}
-	hits, err := recall.Search(db, r.queries, r.limit, chats)
+	vecs, off, err := a.queryVecs(db, r)
+	if err != nil {
+		return err
+	}
+	meaning := recall.Meaning{Vecs: vecs, Only: off == "" && r.mode == "meaning"}
+	hits, cover, err := recall.Search(db, r.queries, r.limit, chats, meaning)
 	if err != nil {
 		return err
 	}
 	if building {
 		fmt.Fprintln(recallNotes, "note: the index of this project is still being built")
 	}
-	return a.printHits(hits, r.mode)
+	mode := "mode: word only (meaning off: " + off + ")"
+	if off == "" {
+		mode = fmt.Sprintf("mode: %s (meaning index covers %d of %d messages)", r.mode, cover.Done, cover.All)
+	}
+	return a.printHits(hits, mode)
+}
+
+// queryVecs gives the vector of each pattern, or the reason word for why the
+// meaning part is off. The first failed call ends the calls.
+func (a *app) queryVecs(index *sql.DB, r recallArgs) (vecs [][]float32, off string, err error) {
+	if r.mode == "word" {
+		return nil, "mode_word", nil
+	}
+	// A config that cannot be read sends no text; with no config the default holds.
+	if on, err := config.MeaningSearch(a.home); !errors.Is(err, fs.ErrNotExist) && (err != nil || !on) {
+		return nil, "config_off", nil
+	}
+	var made bool
+	var model string
+	if err := index.QueryRow(`SELECT EXISTS (SELECT 1 FROM chunks),
+		COALESCE((SELECT v FROM meta WHERE k = 'model'), '')`).Scan(&made, &model); err != nil {
+		return nil, "", err
+	}
+	if !made {
+		return nil, "no_vectors", nil
+	}
+	if model != a.embedModel() {
+		return nil, "model_changed", nil
+	}
+	for _, pattern := range r.patterns {
+		got, err := a.requestVecs([]string{owner.Mask(pattern)}, queryTimeout)
+		if err != nil {
+			reason := embedReason(err)
+			a.logEvent("embed_fail", map[string]any{"reason": reason})
+			return nil, reason, nil
+		}
+		vecs = append(vecs, got[0])
+	}
+	return vecs, "", nil
 }
 
 // searched opens what a search reads: the common file, and the index file of the
@@ -223,6 +272,7 @@ func projectChats(common *sql.DB, project int64) (chats recall.Chats, err error)
 	return chats, rows.Err()
 }
 
+// printHits prints the mode line and the hits, or only that there is none.
 func (a *app) printHits(hits []recall.Hit, mode string) error {
 	if len(hits) == 0 {
 		_, err := fmt.Fprintln(a.stdout, "0 hits")
@@ -232,14 +282,9 @@ func (a *app) printHits(hits []recall.Hit, mode string) error {
 	if err != nil {
 		return err
 	}
-	// No meaning search yet: the reason is the mode, or the missing vectors.
-	off := "no_vectors"
-	if mode == "word" {
-		off = "mode_word"
-	}
-	lines := []string{"mode: word only (meaning off: " + off + ")\n"}
+	lines := []string{mode + "\n"}
 	for _, h := range hits {
-		lines = append(lines, fmt.Sprintf("%s %s %s [word]: %s\n", h.ID, stamp(h.TS, loc), h.Role, h.Snippet))
+		lines = append(lines, fmt.Sprintf("%s %s %s [%s]: %s\n", h.ID, stamp(h.TS, loc), h.Role, h.Tag, h.Snippet))
 	}
 	_, err = fmt.Fprint(a.stdout, capLines(lines, recallCap, recallCut))
 	return err

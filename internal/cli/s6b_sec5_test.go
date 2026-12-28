@@ -1,0 +1,134 @@
+package cli
+
+// Step 5 of s6b-meaning-recall: pa recall merges the word list and the meaning
+// list (LLD 9.2, 9.4, 9.5; contract S6B5).
+
+import (
+	"bytes"
+	"database/sql"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/recall"
+)
+
+// s6bAxis is a unit vector on 2 axes: x on axis 0, y on axis 1.
+func s6bAxis(x, y float32) []float32 {
+	vec := make([]float32, vecDims)
+	vec[0], vec[1] = x, y
+	return vec
+}
+
+// s6bIndex makes an index with one user row on each line. Each row with a
+// vector has one chunk.
+func s6bIndex(t *testing.T, texts []string, vecs [][]float32) *sql.DB {
+	t.Helper()
+	path := t.TempDir() + "/i.db"
+	if err := recall.Make(path); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO files (path, sid, chain, off, size, mtime) VALUES ('f', 'sid00001', 'c', 1, 1, 1)")
+	for i, text := range texts {
+		exec("INSERT INTO msgs (id, path, line, uuid, ts, role, text) VALUES (?, 'f', ?, ?, ?, 'user', ?)",
+			i+1, i+1, "u"+strconv.Itoa(i), "2026-12-02T10:0"+strconv.Itoa(i)+":00Z", text)
+		exec("INSERT INTO msgs_fts (rowid, text) VALUES (?, ?)", i+1, text)
+		if vecs[i] != nil {
+			exec("INSERT INTO chunks (msg_id, chunk, vec) VALUES (?, 0, ?)", i+1, encodeVec(vecs[i]))
+		}
+	}
+	return db
+}
+
+func s6bSearch(t *testing.T, db *sql.DB, only bool) (ids []string, cover recall.Cover) {
+	t.Helper()
+	q, ok := recall.ParseQuery("crane")
+	if !ok {
+		t.Fatal("no query")
+	}
+	hits, cover, err := recall.Search(db, []recall.Query{q}, 20, recall.Chats{},
+		recall.Meaning{Vecs: [][]float32{s6bAxis(1, 0)}, Only: only})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range hits {
+		ids = append(ids, h.ID+" "+h.Tag)
+	}
+	return ids, cover
+}
+
+func TestSEC9_5_Merge(t *testing.T) {
+	// The word list is [1, 2] (the shorter text first), the meaning list [3, 1, 2].
+	db := s6bIndex(t, []string{"crane crane at the quay side", "the crane at the quay side of the old dock",
+		"lifting gear must be replaced", "a crane, too short"},
+		[][]float32{s6bAxis(0.8, 0.6), s6bAxis(0.6, 0.8), s6bAxis(1, 0), nil})
+	ids, cover := s6bSearch(t, db, false)
+	// 1: 1/61+1/62; 2: 1/62+1/63; 3: 1/61; 4: the word list only.
+	if len(ids) != 4 || ids[0] != "sid00001:1 both" || ids[1] != "sid00001:2 both" {
+		t.Errorf("hybrid %v", ids)
+	}
+	if cover != (recall.Cover{Done: 4, All: 4}) {
+		t.Errorf("cover %+v", cover)
+	}
+	ids, _ = s6bSearch(t, db, true)
+	want := []string{"sid00001:3 meaning", "sid00001:1 meaning", "sid00001:2 meaning"}
+	if !reflect.DeepEqual(ids, want) {
+		t.Errorf("meaning %v", ids)
+	}
+}
+
+func TestSEC9_4_QueryCall(t *testing.T) {
+	bodies := meaningStub(t, func(inputs []any) any {
+		vecs := make([][]float32, len(inputs))
+		for i := range vecs {
+			vecs[i] = s6bAxis(1, 0)
+		}
+		return map[string]any{"embeddings": vecs}
+	})
+	a := &app{home: t.TempDir(), logEvent: func(string, map[string]any) {}}
+	if err := os.WriteFile(a.home+"/config.json", []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db := s6bIndex(t, []string{"the harbour crane is old"}, [][]float32{s6bAxis(1, 0)})
+	if _, err := db.Exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('model', 'bge-m3')"); err != nil {
+		t.Fatal(err)
+	}
+	key := "gh" + "p_" + strings.Repeat("A1b2C3d4E5", 3)
+	vecs, off, err := a.queryVecs(db, recallArgs{mode: "hybrid", patterns: []string{"crane " + key, "quay"}})
+	if err != nil || off != "" || len(vecs) != 2 || len(*bodies) != 2 {
+		t.Fatalf("vecs %d, off %q, calls %d, err %v", len(vecs), off, len(*bodies), err)
+	}
+	for i, input := range []string{"crane [REDACTED:github]", "quay"} {
+		want := map[string]any{"model": "bge-m3", "input": []any{input}, "keep_alive": "30m"}
+		if !reflect.DeepEqual((*bodies)[i], want) {
+			t.Errorf("body %v", (*bodies)[i])
+		}
+	}
+}
+
+func TestSEC9_2_HybridLine(t *testing.T) {
+	var out bytes.Buffer
+	a := &app{stdout: &out}
+	t.Setenv("PA_TZ", "UTC")
+	hit := recall.Hit{ID: "sid00001:1", TS: "2026-12-02T10:03:00Z", Role: "user", Tag: "both", Snippet: "text"}
+	if err := a.printHits([]recall.Hit{hit}, "mode: hybrid (meaning index covers 1 of 1 messages)"); err != nil {
+		t.Fatal(err)
+	}
+	want := "mode: hybrid (meaning index covers 1 of 1 messages)\nsid00001:1 2026-12-02 10:03 user [both]: text\n"
+	if out.String() != want {
+		t.Errorf("out %q", out.String())
+	}
+}
