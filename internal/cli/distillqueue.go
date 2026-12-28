@@ -166,19 +166,28 @@ func (a *app) queueDue(db *sql.DB, event, sid, scanName string, distill bool) (q
 		}
 	}
 	if indexName != "" && s.project.Valid {
-		types := []string{"index_words"} // first: the meaning job reads its rows
-		if event == "session-end" || event == "session-start" {
-			types = append(types, "index_meaning")
+		added, more, err := a.queueDueIndex(tx, event, indexName, s.project.Int64)
+		if err != nil {
+			return false, nil, err
 		}
-		for _, typ := range types {
-			added, more, err := queueIndexJob(tx, typ, s.project.Int64, indexName, a.now)
-			if err != nil {
-				return false, nil, err
-			}
-			queued, drops = queued || added, append(drops, more...)
-		}
+		queued, drops = queued || added, append(drops, more...)
 	}
 	return queued, drops, tx.Commit()
+}
+
+func (a *app) queueDueIndex(tx *sql.Tx, event, name string, project int64) (queued bool, drops []map[string]any, err error) {
+	types := []string{"index_words"} // first: the meaning job reads its rows
+	if event == "session-end" || event == "session-start" {
+		types = append(types, "index_meaning")
+	}
+	for _, typ := range types {
+		added, more, err := queueIndexJob(tx, typ, project, name, a.now)
+		if err != nil {
+			return false, nil, err
+		}
+		queued, drops = queued || added, append(drops, more...)
+	}
+	return queued, drops, nil
 }
 
 func (a *app) queueDueDistill(tx *sql.Tx, event, sid string, s distillSession) (bool, []map[string]any, error) {
