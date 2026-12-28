@@ -37,16 +37,21 @@ func (a *app) queueContinue(db *sql.DB, j *job, now time.Time) error {
 	return nil
 }
 
-// queueIndex is the one place that queues an index job (contract R15). The
-// trigger name joins the queued index_words job of the project, also in a full
+// queueIndex queues the index_words job of the project.
+func queueIndex(tx *sql.Tx, project int64, name string, now time.Time) (bool, []map[string]any, error) {
+	return queueIndexJob(tx, "index_words", project, name, now)
+}
+
+// queueIndexJob is the one place that queues an index job (contract R15). The
+// trigger name joins the queued job of the type and project, also in a full
 // queue; else a job is inserted. In a full queue the new job is dropped and
 // pushes out no other one: drops then has one entry, as of queueJob, and the
 // caller logs it (logDrops) after its commit. queued is true when a job waits
 // for the trigger.
-func queueIndex(tx *sql.Tx, project int64, name string, now time.Time) (queued bool, drops []map[string]any, err error) {
+func queueIndexJob(tx *sql.Tx, typ string, project int64, name string, now time.Time) (queued bool, drops []map[string]any, err error) {
 	var id, trigger string
-	err = tx.QueryRow(`SELECT id, trigger FROM jobs WHERE type = 'index_words' AND status = 'queued'
-		AND project_id IS ? AND sid IS NULL ORDER BY unixepoch(created_at, 'subsec'), id LIMIT 1`, project).Scan(&id, &trigger)
+	err = tx.QueryRow(`SELECT id, trigger FROM jobs WHERE type = ? AND status = 'queued'
+		AND project_id IS ? AND sid IS NULL ORDER BY unixepoch(created_at, 'subsec'), id LIMIT 1`, typ, project).Scan(&id, &trigger)
 	if err == nil {
 		merged, err := mergeTriggers(trigger, `["`+name+`"]`)
 		if err != nil {
@@ -66,7 +71,7 @@ func queueIndex(tx *sql.Tx, project int64, name string, now time.Time) (queued b
 		return false, []map[string]any{{}}, nil
 	}
 	_, err = tx.Exec(`INSERT INTO jobs (id, type, project_id, sid, trigger, status, created_at)
-		VALUES (?, 'index_words', ?, NULL, ?, 'queued', ?)`,
-		store.NewULID(now), project, `["`+name+`"]`, now.Format(logx.TimeFormat))
+		VALUES (?, ?, ?, NULL, ?, 'queued', ?)`,
+		store.NewULID(now), typ, project, `["`+name+`"]`, now.Format(logx.TimeFormat))
 	return err == nil, nil, err
 }

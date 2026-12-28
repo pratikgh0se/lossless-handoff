@@ -136,8 +136,9 @@ func (a *app) queueFromHook(event string, in hookInput, keyMoment bool) error {
 
 // queueDue queues in one transaction the scan job (scanName is its trigger, ""
 // for none), with distill the distill job that the event makes due, and last the
-// index job of the primary project (a key moment has one only when its distill
-// job waits). queued is true when a job was inserted or joined.
+// index jobs of the primary project: index_words (a key moment has one only when
+// its distill job waits), then index_meaning at SessionEnd and SessionStart
+// compact. queued is true when a job was inserted or joined.
 func (a *app) queueDue(db *sql.DB, event, sid, scanName string, distill bool) (queued bool, drops []map[string]any, err error) {
 	tx, err := db.Begin()
 	if err != nil {
@@ -165,11 +166,17 @@ func (a *app) queueDue(db *sql.DB, event, sid, scanName string, distill bool) (q
 		}
 	}
 	if indexName != "" && s.project.Valid {
-		added, more, err := queueIndex(tx, s.project.Int64, indexName, a.now)
-		if err != nil {
-			return false, nil, err
+		types := []string{"index_words"} // first: the meaning job reads its rows
+		if event == "session-end" || event == "session-start" {
+			types = append(types, "index_meaning")
 		}
-		queued, drops = queued || added, append(drops, more...)
+		for _, typ := range types {
+			added, more, err := queueIndexJob(tx, typ, s.project.Int64, indexName, a.now)
+			if err != nil {
+				return false, nil, err
+			}
+			queued, drops = queued || added, append(drops, more...)
+		}
 	}
 	return queued, drops, tx.Commit()
 }
