@@ -270,7 +270,8 @@ func snippet(tx *sql.Tx, f *found, queries []Query) (string, error) {
 	}
 	if !f.word {
 		// The job cut the masked text into chunks.
-		if chunks := Chunks(owner.Mask(text)); f.chunk < len(chunks) {
+		text = owner.Mask(text)
+		if chunks := Chunks(text); f.chunk < len(chunks) {
 			text = chunks[f.chunk]
 		}
 		return window(owner.Printable(text, false), 0), nil

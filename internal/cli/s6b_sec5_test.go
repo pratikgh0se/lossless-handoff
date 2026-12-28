@@ -132,3 +132,28 @@ func TestSEC9_2_HybridLine(t *testing.T) {
 		t.Errorf("out %q", out.String())
 	}
 }
+
+// The copy of a message in the first file stands for the hit, also when only a
+// later copy has its vector. Among equal chunks the newer message comes first.
+func TestSEC9_7_MeaningCopies(t *testing.T) {
+	db := s6bIndex(t, []string{"lifting gear must be replaced", "lifting gear is replaced now", "lifting gear is replaced now"},
+		[][]float32{nil, s6bAxis(0.8, 0.6), s6bAxis(0.8, 0.6)})
+	for _, query := range []string{
+		"INSERT INTO files (path, sid, chain, off, size, mtime) VALUES ('g', 'sid00002', 'c', 1, 1, 2)",
+		"INSERT INTO msgs (id, path, line, uuid, ts, role, text) SELECT 9, 'g', 7, uuid, ts, role, text FROM msgs WHERE id = 1",
+		"UPDATE msgs SET ts = '2026-12-02T09:00:00Z' WHERE id = 3",
+	} {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec("INSERT INTO chunks (msg_id, chunk, vec) VALUES (9, 0, ?)", encodeVec(s6bAxis(1, 0))); err != nil {
+		t.Fatal(err)
+	}
+	q, _ := recall.ParseQuery("crane")
+	chats := recall.Chats{Started: map[string]string{"sid00001": "2026-12-01", "sid00002": "2026-12-02"}}
+	hits, _, err := recall.Search(db, []recall.Query{q}, 20, chats, recall.Meaning{Vecs: [][]float32{s6bAxis(1, 0)}})
+	if err != nil || len(hits) != 3 || hits[0].ID != "sid00001:1" || hits[1].ID != "sid00001:2" || hits[2].ID != "sid00001:3" {
+		t.Fatalf("%v, %v", hits, err)
+	}
+}
