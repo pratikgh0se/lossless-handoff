@@ -5,6 +5,7 @@ package recall
 import (
 	"cmp"
 	"database/sql"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -105,6 +106,52 @@ type found struct {
 	dot           float64 // of that chunk
 }
 
+// msgRow is a row of msgs with its file.
+type msgRow struct {
+	id             int64
+	line           int
+	path           string
+	uuid, role, ts string
+	file           indexed
+}
+
+// key names the hit of the row.
+func (r msgRow) key() message {
+	if r.uuid != "" && r.file.agent == "" {
+		return message{chain: r.file.chain, uuid: r.uuid, role: r.role}
+	}
+	return message{rowid: r.id}
+}
+
+// search is the state of one search.
+type search struct {
+	tx    *sql.Tx
+	files map[string]indexed // by path
+	chats Chats
+	hits  map[message]*found
+}
+
+// shown finds the file of the row, and reports that its messages can be hits.
+func (s *search) shown(r *msgRow) (ok bool) {
+	r.file, ok = s.files[r.path]
+	return ok && !s.chats.declined(r.file)
+}
+
+// hit gives the hit of the row. The row stands for it when it is the first one,
+// or when its session started before that of the present one.
+func (s *search) hit(r msgRow) *found {
+	f := s.hits[r.key()]
+	if f == nil {
+		f = &found{}
+		s.hits[r.key()] = f
+	}
+	if f.rowid == 0 || s.chats.before(r.file.sid, f.file.sid) {
+		at, _ := time.Parse(time.RFC3339Nano, r.ts)
+		f.rowid, f.file, f.line, f.at, f.TS, f.Role = r.id, r.file, r.line, at, r.ts, r.role
+	}
+	return f
+}
+
 // Search gives the best limit messages for the queries. Each query gives one
 // list in bm25 order and, with its vector, one list by meaning; the lists are
 // merged by reciprocal rank fusion. A newer message comes first among equal
@@ -120,57 +167,50 @@ func Search(db *sql.DB, queries []Query, limit int, chats Chats, meaning Meaning
 	if err != nil {
 		return nil, cover, err
 	}
-	byMessage := map[message]*found{}
+	s := &search{tx, files, chats, map[message]*found{}}
 	if !meaning.Only {
 		for _, q := range queries {
-			if err := list(tx, q, files, chats, byMessage); err != nil {
+			if err := s.words(q); err != nil {
 				return nil, cover, err
 			}
 		}
 	}
 	if len(meaning.Vecs) > 0 {
-		lists, stored, err := scan(tx, meaning.Vecs)
-		if err != nil {
+		if cover, err = s.meaning(meaning.Vecs); err != nil {
 			return nil, cover, err
 		}
-		if cover, err = count(tx, stored); err != nil {
-			return nil, cover, err
-		}
-		for _, l := range lists {
-			if err := nearest(tx, l, files, chats, byMessage); err != nil {
-				return nil, cover, err
-			}
-		}
 	}
-	hits := make([]*found, 0, len(byMessage))
-	for _, f := range byMessage {
-		hits = append(hits, f)
-	}
-	slices.SortFunc(hits, func(a, b *found) int {
-		return cmp.Or(cmp.Compare(b.score, a.score), b.at.Compare(a.at), cmp.Compare(b.rowid, a.rowid))
-	})
-	hits = hits[:min(len(hits), limit)]
-	out = make([]Hit, len(hits))
-	for i, f := range hits {
+	for _, f := range s.best(limit) {
 		if f.Snippet, err = snippet(tx, f, queries); err != nil {
 			return nil, cover, err
 		}
-		switch {
-		case f.word && f.meaning:
-			f.Tag = "both"
-		case f.word:
-			f.Tag = "word"
-		default:
-			f.Tag = "meaning"
-		}
+		f.Tag = f.tag()
 		f.ID = prefix(f.file.sid, sids)
 		if f.file.agent != "" {
 			f.ID += "/" + prefix(f.file.agent, agents[f.file.sid])
 		}
 		f.ID += ":" + strconv.Itoa(f.line)
-		out[i] = f.Hit
+		out = append(out, f.Hit)
 	}
 	return out, cover, nil
+}
+
+// best gives the limit hits with the highest scores.
+func (s *search) best(limit int) []*found {
+	hits := slices.SortedFunc(maps.Values(s.hits), func(a, b *found) int {
+		return cmp.Or(cmp.Compare(b.score, a.score), b.at.Compare(a.at), cmp.Compare(b.rowid, a.rowid))
+	})
+	return hits[:min(len(hits), limit)]
+}
+
+func (f *found) tag() string {
+	switch {
+	case f.word && f.meaning:
+		return "both"
+	case f.word:
+		return "word"
+	}
+	return "meaning"
 }
 
 // ListSQL gives the rows of one query, the best first. It has no LIMIT: the
@@ -179,37 +219,29 @@ const ListSQL = `SELECT m.id, m.path, m.line, COALESCE(m.uuid, ''), m.role, COAL
 	FROM msgs_fts JOIN msgs m ON m.id = msgs_fts.rowid
 	WHERE msgs_fts MATCH ? ORDER BY bm25(msgs_fts), unixepoch(m.ts, 'subsec') DESC, m.id DESC`
 
-// list adds the messages of one query to byMessage with their score in its
+// words adds the messages of one query to the hits with their score in its
 // list. The row of a message is the one of its first file.
-func list(tx *sql.Tx, q Query, files map[string]indexed, chats Chats, byMessage map[message]*found) error {
-	rows, err := tx.Query(ListSQL, q.match)
+func (s *search) words(q Query) error {
+	rows, err := s.tx.Query(ListSQL, q.match)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	ranked := map[message]bool{}
 	for rows.Next() {
-		var rowid int64
-		var line int
-		var path, uuid, role, ts string
-		if err := rows.Scan(&rowid, &path, &line, &uuid, &role, &ts); err != nil {
+		var r msgRow
+		if err := rows.Scan(&r.id, &r.path, &r.line, &r.uuid, &r.role, &r.ts); err != nil {
 			return err
 		}
-		file, ok := files[path]
-		if !ok || chats.declined(file) {
+		if !s.shown(&r) {
 			continue
 		}
-		key := keyOf(file, rowid, uuid, role)
-		f := byMessage[key]
+		key := r.key()
 		rank := !ranked[key] && len(ranked) < listTop
-		if f == nil {
-			if !rank {
-				continue
-			}
-			f = &found{}
-			byMessage[key] = f
+		if !rank && s.hits[key] == nil {
+			continue
 		}
-		f.stand(chats, file, rowid, line, ts, role)
+		f := s.hit(r)
 		if rank {
 			f.word = true
 			ranked[key] = true
@@ -217,23 +249,6 @@ func list(tx *sql.Tx, q Query, files map[string]indexed, chats Chats, byMessage 
 		}
 	}
 	return rows.Err()
-}
-
-// keyOf names the hit of a row.
-func keyOf(file indexed, rowid int64, uuid, role string) message {
-	if uuid != "" && file.agent == "" {
-		return message{chain: file.chain, uuid: uuid, role: role}
-	}
-	return message{rowid: rowid}
-}
-
-// stand makes the row the one that stands for the hit, when it is the first one
-// or its session started before that of the present one.
-func (f *found) stand(chats Chats, file indexed, rowid int64, line int, ts, role string) {
-	if f.rowid == 0 || chats.before(file.sid, f.file.sid) {
-		at, _ := time.Parse(time.RFC3339Nano, ts)
-		f.rowid, f.file, f.line, f.at, f.TS, f.Role = rowid, file, line, at, ts, role
-	}
 }
 
 // before reports that session a started before session b. A session with no

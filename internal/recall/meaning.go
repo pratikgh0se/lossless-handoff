@@ -79,18 +79,32 @@ func count(tx *sql.Tx, stored map[chunkOf]bool) (cover Cover, err error) {
 	return cover, rows.Err()
 }
 
-// nearest adds the messages of the listTop best chunks to byMessage with their
+// meaning adds one list for each query vector to the hits.
+func (s *search) meaning(vecs [][]float32) (cover Cover, err error) {
+	lists, stored, err := scan(s.tx, vecs)
+	if err != nil {
+		return cover, err
+	}
+	for _, list := range lists {
+		if err := s.nearest(list); err != nil {
+			return cover, err
+		}
+	}
+	return count(s.tx, stored)
+}
+
+// nearest adds the messages of the listTop best chunks to the hits with their
 // score in this list; a message has the place of its best chunk. The copies of
 // a chunk count as one.
-func nearest(tx *sql.Tx, chunks []near, files map[string]indexed, chats Chats, byMessage map[message]*found) error {
+func (s *search) nearest(chunks []near) error {
 	slices.SortFunc(chunks, func(a, b near) int {
 		return cmp.Or(cmp.Compare(b.dot, a.dot), cmp.Compare(b.msg, a.msg), cmp.Compare(a.n, b.n))
 	})
-	row, err := tx.Prepare(`SELECT path, line, COALESCE(uuid, ''), role, COALESCE(ts, '') FROM msgs WHERE id = ?`)
+	stmt, err := s.tx.Prepare("SELECT path, line, COALESCE(uuid, ''), role, COALESCE(ts, '') FROM msgs WHERE id = ?")
 	if err != nil {
 		return err
 	}
-	defer row.Close()
+	defer stmt.Close()
 	type copied struct {
 		message
 		n int
@@ -102,38 +116,32 @@ func nearest(tx *sql.Tx, chunks []near, files map[string]indexed, chats Chats, b
 		if full && c.dot < last {
 			break // the copies of a chunk have its dot product
 		}
-		var line int
-		var path, uuid, role, ts string
-		if err := row.QueryRow(c.msg).Scan(&path, &line, &uuid, &role, &ts); err == sql.ErrNoRows {
-			continue
-		} else if err != nil {
+		r := msgRow{id: c.msg}
+		err := stmt.QueryRow(c.msg).Scan(&r.path, &r.line, &r.uuid, &r.role, &r.ts)
+		if err != nil && err != sql.ErrNoRows {
 			return err
 		}
-		file, ok := files[path]
-		if !ok || chats.declined(file) {
+		if err != nil || !s.shown(&r) || full && !ranked[r.key()] {
 			continue
 		}
-		key := keyOf(file, c.msg, uuid, role)
-		if full && !ranked[key] {
-			continue
-		}
-		f := byMessage[key]
-		if f == nil {
-			f = &found{}
-			byMessage[key] = f
-		}
-		f.stand(chats, file, c.msg, line, ts, role)
+		f := s.hit(r)
 		if full {
 			continue
 		}
+		key := r.key()
 		taken[copied{key, c.n}], last = true, c.dot
 		if !ranked[key] {
 			ranked[key] = true
-			f.score += 1 / float64(rrfK+len(ranked))
-			if !f.meaning || c.dot > f.dot {
-				f.meaning, f.chunk, f.dot = true, c.n, c.dot
-			}
+			f.near(c, len(ranked))
 		}
 	}
 	return nil
+}
+
+// near adds the score of a place in a meaning list, and keeps the best chunk.
+func (f *found) near(c near, rank int) {
+	f.score += 1 / float64(rrfK+rank)
+	if !f.meaning || c.dot > f.dot {
+		f.meaning, f.chunk, f.dot = true, c.n, c.dot
+	}
 }
