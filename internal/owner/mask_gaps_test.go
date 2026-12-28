@@ -106,3 +106,47 @@ func TestMaskGapsTime(t *testing.T) {
 		}
 	}
 }
+
+// The two new forms: a key after a written line break, a quote mark in a password.
+var gapForms = []struct{ text, secret, kind string }{
+	{`x\n` + "AK" + "IA" + "ABCDEFGHIJKLMNOP", "AK" + "IA" + "ABCDEFGHIJKLMNOP", "aws"},
+	{`password = hun'` + "ter2xyz", `hun'` + "ter2xyz", "secret"},
+}
+
+// SEC4_2: cleaned text, as it is stored, holds the mark and not the secret,
+// also when the text has a real line break before the secret.
+func TestSEC4_2_CleanMasksTheGaps(t *testing.T) {
+	for _, c := range gapForms {
+		got := Clean("use this:\n" + c.text + "\nthanks")
+		if !strings.Contains(got, "[REDACTED:"+c.kind+"]") || strings.Contains(got, c.secret) {
+			t.Errorf("Clean of %q: %q", c.text, got)
+		}
+	}
+}
+
+// V4: the scan of pa save names the kind of each new form, so the save is refused.
+func TestV4_SecretKindOfTheGaps(t *testing.T) {
+	for _, c := range gapForms {
+		if got := SecretKind("use " + c.text + " now"); got != c.kind {
+			t.Errorf("SecretKind of %q: %q, want %q", c.text, got, c.kind)
+		}
+	}
+	for _, plain := range []string{`token=notes.md's`, `password: shouldn't`, `a\nplain line`} {
+		if got := SecretKind(plain); got != "" {
+			t.Errorf("SecretKind of the plain text %q: %q", plain, got)
+		}
+	}
+}
+
+// I6: a scan of masked text finds nothing: a mark is not a secret.
+func TestI6_MaskedGapsHoldNoSecret(t *testing.T) {
+	for _, c := range gapForms {
+		once := Mask(c.text)
+		if once == c.text {
+			t.Errorf("%q is not masked", c.text)
+		}
+		if got := SecretKind(once); got != "" || Mask(once) != once {
+			t.Errorf("%q: the second scan finds %q", once, got)
+		}
+	}
+}
