@@ -121,7 +121,7 @@ func (a *app) queryVecs(index *sql.DB, r recallArgs) (vecs [][]float32, off stri
 	var made bool
 	var model string
 	if err := index.QueryRow(`SELECT EXISTS (SELECT 1 FROM chunks),
-		COALESCE((SELECT v FROM meta WHERE k = 'model'), '')`).Scan(&made, &model); err != nil {
+		COALESCE((SELECT v FROM meta WHERE k = 'model'), ?)`, a.embedModel()).Scan(&made, &model); err != nil {
 		return nil, "", err
 	}
 	if !made {
