@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
+	"github.com/pratikgh0se/lossless-handoff/internal/recall"
 )
 
 // meaningVecs is a good answer for n inputs.
@@ -106,5 +109,49 @@ func TestSEC7_7_MeaningFence(t *testing.T) {
 				t.Fatalf("%s %q, %d chunks, %d calls, log: %s", got, result, rows, len(*bodies), *log)
 			}
 		})
+	}
+}
+
+// The mask can make a text longer, so that it has one chunk more. A message
+// counts as complete only by the chunks of its masked text.
+func TestSEC9_6_MeaningGrownByMask(t *testing.T) {
+	e, index := meaningEnv(t, 31)
+	text := strings.Repeat("w ", 700)[:1400] + "\n\n" + strings.Repeat("v ", 40) + "password" + "=" + "Ab3xY9z!"
+	if _, err := index.Exec("INSERT INTO msgs (path, line, role, text) VALUES ('f', 32, 'user', ?)", text); err != nil {
+		t.Fatal(err)
+	}
+	if plain, masked := len(recall.Chunks(text)), len(recall.Chunks(owner.Mask(text))); plain != 1 || masked != 2 {
+		t.Fatalf("the fixture has %d plain and %d masked chunks", plain, masked)
+	}
+	calls := 0
+	meaningStub(t, func(inputs []any) any {
+		if calls++; calls == 2 {
+			return map[string]any{}
+		}
+		return meaningVecs(len(inputs))
+	})
+	if first, later := runMeaning(t, e, "J1"), runMeaning(t, e, "J2"); first != "failed" || later != "done" {
+		t.Fatal(first, later)
+	}
+	var rows int
+	if err := index.QueryRow("SELECT COUNT(*) FROM chunks").Scan(&rows); err != nil || rows != 33 {
+		t.Fatalf("%d chunks, want 33, %v", rows, err)
+	}
+}
+
+// A null in a vector is not a number, so the answer is bad.
+func TestSEC9_4_NullNumber(t *testing.T) {
+	e, _ := meaningEnv(t, 1)
+	meaningStub(t, func(inputs []any) any {
+		vec := make([]any, vecDims)
+		vec[0] = 1
+		for i := 2; i < vecDims; i++ {
+			vec[i] = 0
+		}
+		return map[string]any{"embeddings": []any{vec}}
+	})
+	log := captureEvents(e)
+	if got := runMeaning(t, e, "J1"); got != "failed" || !strings.Contains(*log, "embed_bad_answer") {
+		t.Fatal(got, *log)
 	}
 }

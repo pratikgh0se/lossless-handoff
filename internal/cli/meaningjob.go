@@ -179,7 +179,8 @@ func fileChunks(index *sql.DB, path string, out []meaningChunk) ([]meaningChunk,
 		n   int
 	}
 	stored := map[key]bool{}
-	rows, err := index.Query("SELECT c.msg_id, c.chunk FROM chunks c JOIN msgs m ON m.id = c.msg_id WHERE m.path = ?", path)
+	var last int64 // the last message with a vector
+	rows, err := index.Query("SELECT c.msg_id, c.chunk FROM chunks c JOIN msgs m ON m.id = c.msg_id WHERE m.path = ? ORDER BY m.line, m.id", path)
 	if err != nil {
 		return nil, err
 	}
@@ -190,6 +191,7 @@ func fileChunks(index *sql.DB, path string, out []meaningChunk) ([]meaningChunk,
 			return nil, err
 		}
 		stored[k] = true
+		last = k.msg
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -205,8 +207,10 @@ func fileChunks(index *sql.DB, path string, out []meaningChunk) ([]meaningChunk,
 		if err := msgs.Scan(&id, &text); err != nil {
 			return nil, err
 		}
-		// The mask is slow: a message that has all its vectors needs none.
-		complete := true
+		// The mask is slow: a message that has all its vectors needs none. The
+		// vectors come in the order of the messages, so only the last one with a
+		// vector can lack a chunk that the mask adds.
+		complete := id != last
 		for n := range recall.Chunks(text) {
 			complete = complete && stored[key{id, n}]
 		}

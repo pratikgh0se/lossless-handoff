@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -138,7 +139,7 @@ func (a *app) requestVecs(texts []string, timeout time.Duration) ([][]float32, e
 		return nil, fmt.Errorf("%w: %s", errEmbedAnswer, resp.Status)
 	}
 	var out struct {
-		Embeddings [][]float32 `json:"embeddings"`
+		Embeddings [][]*float32 `json:"embeddings"` // a null is not a number
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, int64(len(texts))*embedLimit)).Decode(&out); err != nil {
 		return nil, fmt.Errorf("%w: %w", errEmbedAnswer, err)
@@ -146,9 +147,14 @@ func (a *app) requestVecs(texts []string, timeout time.Duration) ([][]float32, e
 	if len(out.Embeddings) != len(texts) {
 		return nil, fmt.Errorf("%w: not one vector for each input", errEmbedAnswer)
 	}
-	for _, vec := range out.Embeddings {
-		if len(vec) != vecDims {
+	vecs := make([][]float32, len(texts))
+	for n, numbers := range out.Embeddings {
+		if len(numbers) != vecDims || slices.Contains(numbers, nil) {
 			return nil, fmt.Errorf("%w: not a vector of 1024", errEmbedAnswer)
+		}
+		vec := make([]float32, vecDims)
+		for i, number := range numbers {
+			vec[i] = *number
 		}
 		length := math.Sqrt(dot(vec, vec))
 		if length == 0 || math.IsInf(length, 0) {
@@ -157,8 +163,9 @@ func (a *app) requestVecs(texts []string, timeout time.Duration) ([][]float32, e
 		for i := range vec {
 			vec[i] = float32(float64(vec[i]) / length)
 		}
+		vecs[n] = vec
 	}
-	return out.Embeddings, nil
+	return vecs, nil
 }
 
 func dot(a, b []float32) (sum float64) {
