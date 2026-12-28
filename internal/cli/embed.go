@@ -25,7 +25,7 @@ import (
 const (
 	vecDims      = 1024
 	embedTimeout = 2 * time.Second // 4.4
-	embedLimit   = 1 << 20         // bytes of an answer
+	embedLimit   = 1 << 20         // bytes of an answer for each input
 )
 
 var (
@@ -107,12 +107,21 @@ func (a *app) embed(text, chain string) []float32 {
 }
 
 func (a *app) requestVec(text string) ([]float32, error) {
-	body, err := json.Marshal(map[string]any{"model": a.embedModel(), "input": []string{text}, "keep_alive": "30m"})
+	vecs, err := a.requestVecs([]string{text}, embedTimeout)
+	if err != nil {
+		return nil, err
+	}
+	return vecs[0], nil
+}
+
+// requestVecs makes one call and gives one unit vector for each text, in order.
+func (a *app) requestVecs(texts []string, timeout time.Duration) ([][]float32, error) {
+	body, err := json.Marshal(map[string]any{"model": a.embedModel(), "input": texts, "keep_alive": "30m"})
 	if err != nil {
 		return nil, err
 	}
 	url := strings.TrimRight(cmp.Or(os.Getenv("PA_EMBED_URL"), "http://localhost:11434"), "/")
-	ctx, cancel := context.WithTimeout(context.Background(), a.seam("PA_EMBED_TIMEOUT_S", embedTimeout))
+	ctx, cancel := context.WithTimeout(context.Background(), a.seam("PA_EMBED_TIMEOUT_S", timeout))
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url+"/api/embed", bytes.NewReader(body))
 	// These fail before the dial, and none names a loopback address.
@@ -131,21 +140,25 @@ func (a *app) requestVec(text string) ([]float32, error) {
 	var out struct {
 		Embeddings [][]float32 `json:"embeddings"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, embedLimit)).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, int64(len(texts))*embedLimit)).Decode(&out); err != nil {
 		return nil, fmt.Errorf("%w: %w", errEmbedAnswer, err)
 	}
-	if len(out.Embeddings) != 1 || len(out.Embeddings[0]) != vecDims {
-		return nil, fmt.Errorf("%w: not one vector of 1024", errEmbedAnswer)
+	if len(out.Embeddings) != len(texts) {
+		return nil, fmt.Errorf("%w: not one vector for each input", errEmbedAnswer)
 	}
-	vec := out.Embeddings[0]
-	length := math.Sqrt(dot(vec, vec))
-	if length == 0 || math.IsInf(length, 0) {
-		return nil, fmt.Errorf("%w: the vector has no direction", errEmbedAnswer)
+	for _, vec := range out.Embeddings {
+		if len(vec) != vecDims {
+			return nil, fmt.Errorf("%w: not a vector of 1024", errEmbedAnswer)
+		}
+		length := math.Sqrt(dot(vec, vec))
+		if length == 0 || math.IsInf(length, 0) {
+			return nil, fmt.Errorf("%w: the vector has no direction", errEmbedAnswer)
+		}
+		for i := range vec {
+			vec[i] = float32(float64(vec[i]) / length)
+		}
 	}
-	for i := range vec {
-		vec[i] = float32(float64(vec[i]) / length)
-	}
-	return vec, nil
+	return out.Embeddings, nil
 }
 
 func dot(a, b []float32) (sum float64) {

@@ -1,8 +1,8 @@
 package cli
 
 // The job runner (LLD 7.7; contract S5-1A to S5-1L and W2-1A to W2-1I). It
-// claims distill, scan, guard_line and index_words jobs: the other job types
-// keep their queued rows.
+// claims distill, scan, guard_line, index_words and index_meaning jobs: the
+// other job types keep their queued rows.
 
 import (
 	"database/sql"
@@ -97,6 +97,8 @@ func (a *app) work(db *sql.DB, j *job) error {
 		return a.guardLine(db, j)
 	case "index_words":
 		return a.indexWords(db, j)
+	case "index_meaning":
+		return a.indexMeaning(db, j)
 	}
 	return nil
 }
