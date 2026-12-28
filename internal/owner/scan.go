@@ -866,7 +866,8 @@ func toolErrors(recs []transcriptRecord) map[string]string {
 var jsonString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
 // maskStrings masks the decoded value of each string of a JSON text. In the raw
-// text an escape hides a secret: the n of \n is a letter before the token.
+// text an escape can hide a secret: the a of \u000a is a letter before the
+// token, and a written \" ends an unquoted password.
 func maskStrings(in string) string {
 	return jsonString.ReplaceAllStringFunc(in, func(raw string) string {
 		var s string

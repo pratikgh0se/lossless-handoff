@@ -89,7 +89,8 @@ func TestMaskGapsAdditions(t *testing.T) {
 func TestMaskGapsTime(t *testing.T) {
 	var forms []string
 	for _, p := range []string{`token=fn(a'`, `token=ab1'`, `token={{a'`, `token=f'n(ab'`, `password=abc'x `, `password is ab1'`,
-		`password is ab1'cd `, `token="a\"`, `token='a\'`, `token="\`, `token="ab\" `, `token=abc'`, `password=a1"b2'`} {
+		`password is ab1'cd `, `token="a\"`, `token='a\'`, `token="\`, `token="ab\" `, `token=abc'`, `password=a1"b2'`,
+		`token=abc'x(`} {
 		forms = append(forms, p, p+"|}} S3cr"+"etpw1x")
 	}
 	for _, f := range f47Forms {
