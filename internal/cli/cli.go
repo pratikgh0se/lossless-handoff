@@ -125,7 +125,7 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 func (a *app) dispatch(args []string, fail func(error) int) int {
 	commands := a.commands()
 	if len(args) == 0 || commands[args[0]] == nil {
-		return fail(usageError("usage: pa list|show|nightly|hook|save|ask|answer|migrate|changes|install|uninstall|doctor|job"))
+		return fail(usageError("usage: pa list|show|nightly|hook|save|handoff|ask|answer|migrate|changes|install|uninstall|doctor|job"))
 	}
 	if err := commands[args[0]](args[1:]); errors.Is(err, errRefused) {
 		return exitRefused
@@ -183,5 +183,5 @@ func (a *app) commands() map[string]func([]string) error {
 	return map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly, "hook": a.hook, "save": a.save, "ask": a.ask,
 		"answer": a.answer, "migrate": a.migrateCmd, "changes": a.changes,
 		"install": a.install, "uninstall": a.uninstall, "doctor": a.doctor,
-		"job": a.job, "recall": a.recall, "search": a.recall, "open": a.open, "brief": a.brief}
+		"job": a.job, "handoff": a.handoff, "recall": a.recall, "search": a.recall, "open": a.open, "brief": a.brief}
 }

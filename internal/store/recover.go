@@ -19,7 +19,7 @@ const staleAfter = 30 * time.Second
 // RecoverClaims finishes or releases each stale claim of the common file (2.1
 // recovery) whose claim lock is free. files are the store files that hold a schema. A claim that no file
 // applied is released. An applied one is done, after the archive edge of a "Use
-// new" answer, which can have a second target file.
+// new" answer, of a move or of a merge, which can have more target files.
 func RecoverClaims(home string, files []string, now time.Time, logEvent func(string, map[string]any)) error {
 	db, err := OpenWrite(Path(home, "common"))
 	if err != nil {
@@ -49,7 +49,7 @@ func RecoverClaims(home string, files []string, now time.Time, logEvent func(str
 			dead = append(dead, claim)
 		}
 	}
-	if claims = dead; len(claims) == 0 {
+	if len(dead) == 0 {
 		return nil
 	}
 	applied, err := appliedClaims(files)
@@ -57,13 +57,30 @@ func RecoverClaims(home string, files []string, now time.Time, logEvent func(str
 		return err // an unread file must not release a claim
 	}
 	// Before the common file is locked: it can be the second target.
+	if err := finishEdges(home, files, dead, applied); err != nil {
+		return err
+	}
+	return settleClaims(db, dead, applied, logEvent)
+}
+
+// finishEdges does the rest of the writes of each claim that a file applied.
+func finishEdges(home string, files, claims []string, applied map[string]bool) error {
 	for _, claim := range claims {
-		if applied[claim] {
-			if err := finishArchive(home, files, claim); err != nil {
-				return err
-			}
+		if !applied[claim] {
+			continue
+		}
+		if err := finishArchive(home, files, claim); err != nil {
+			return err
+		}
+		if err := finishMove(home, files, claim); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+// settleClaims ends each applied claim and releases each other one.
+func settleClaims(db *sql.DB, claims []string, applied map[string]bool, logEvent func(string, map[string]any)) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -148,6 +165,13 @@ func fileOf(home, id string) (string, error) {
 }
 
 func retireIn(home, path, id, chain, source string) error {
+	return writeIn(home, path, func(tx *sql.Tx, now time.Time) error {
+		return Retire(tx, id, now, chain, source)
+	})
+}
+
+// writeIn runs edit in one write transaction on the store file at path.
+func writeIn(home, path string, edit func(*sql.Tx, time.Time) error) error {
 	db, err := OpenWrite(path)
 	if err != nil {
 		return err
@@ -159,10 +183,72 @@ func retireIn(home, path, id, chain, source string) error {
 	}
 	defer tx.Rollback()
 	now, _ := paths.Now(home) // read after the lock (F10-5)
-	if err := Retire(tx, id, now, chain, source); err != nil {
+	if err := edit(tx, now); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// finishMove does the archive edge of a move or a merge (2.1): each entry that a
+// links row with the mark of claim names, only in the file that the prefix of
+// its id names. The row is in the file of the new entry.
+func finishMove(home string, files []string, claim string) error {
+	for _, path := range files {
+		db, err := OpenRead(path)
+		if err != nil {
+			return err
+		}
+		moves, err := Rows(db, `SELECT l.to_id, e.id, e.changed_chain, e.status_source FROM links l
+			JOIN entries e ON e.id = l.from_id WHERE l.type = 'replaces' AND l.source = 'move:' || ?`, claim)
+		if err := errors.Join(err, db.Close()); err != nil {
+			return err
+		}
+		for _, m := range moves {
+			target, err := fileOf(home, fmt.Sprint(m["to_id"]))
+			if err != nil {
+				return err
+			}
+			// No row, or a row whose file holds no schema: nothing to archive.
+			if !slices.Contains(files, target) {
+				continue
+			}
+			if err := writeIn(home, target, func(tx *sql.Tx, now time.Time) error {
+				return archiveMoved(tx, claim, m, now)
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// archiveMoved archives the old entry move["to_id"] with moved_to = the new
+// entry move["id"] and marks claim applied in this file. It closes no conflict,
+// so it is not Retire. An entry that is not active or proposed stays.
+func archiveMoved(tx *sql.Tx, claim string, move map[string]any, now time.Time) error {
+	old := move["to_id"]
+	var kind, text, why, priority string
+	var rev int
+	err := tx.QueryRow(`SELECT kind, text, why, priority, rev FROM entries
+		WHERE id = ? AND status IN ('active', 'proposed')`, old).Scan(&kind, &text, &why, &priority, &rev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	at := now.Format(logx.TimeFormat)
+	if _, err := tx.Exec(`UPDATE entries SET status = 'archived', hold = 0, moved_to = ?, changed_at = ?,
+		changed_chain = ?, status_source = ?, content_hash = ? WHERE id = ?`, move["id"], at, move["changed_chain"],
+		move["status_source"], ContentHash(kind, text, why, priority, "archived", 0, rev), old); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE questions SET status = 'moot', answered_at = ?, answer_source = ?
+		WHERE entry_id = ? AND status = 'pending'`, at, move["status_source"], old); err != nil {
+		return err
+	}
+	_, err = tx.Exec("INSERT OR IGNORE INTO applied (claim, ts) VALUES (?, ?)", claim, at)
+	return err
 }
 
 // Retire takes a replaced entry out of use: active to archived, proposed to

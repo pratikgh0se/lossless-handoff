@@ -92,6 +92,15 @@ func (a *app) fillEntry(entry map[string]any, path, id string) (err error) {
 	if entry["conflicts"], err = a.queryAll("SELECT id, new_id, old_id, type, status FROM conflicts WHERE new_id = ?1 OR old_id = ?1", id); err != nil {
 		return err
 	}
+	if entry["kind"] == "handoff" {
+		notes, err := query(path, "SELECT title, done_so_far, next_step, verify, refs, state FROM handoff_notes WHERE entry_id = ?", id)
+		if err != nil {
+			return err
+		}
+		for _, n := range notes {
+			maps.Copy(entry, n)
+		}
+	}
 	entry["resolved_to"], err = a.resolve(id)
 	deliverRow(entry)
 	return err
