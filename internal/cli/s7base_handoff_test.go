@@ -99,6 +99,24 @@ func TestV4_HandoffSecretRefusesAndIsNotStored(t *testing.T) {
 	}
 }
 
+// The entry text joins the title and the next step, so a secret can be split over them.
+func TestV4_HandoffSecretSplitOverTitleAndNextRefuses(t *testing.T) {
+	home := noteFixture(t)
+	noteWrite(t)
+	code, out, _ := noteRun("write", "--title", "the password", "--next", "Zq7Lm2Xv"+"9Rt4Kp8w")
+	rows := noteRows(t, home, "SELECT e.rev FROM entries e WHERE e.kind = 'handoff'")
+	if code != 1 || !strings.Contains(out, `"secret:secret"`) || len(rows) != 1 || rows[0]["rev"] != int64(1) {
+		t.Fatalf("%d %s %v", code, out, rows)
+	}
+}
+
+func TestSEC6_3_HandoffPromptCleansTheProjectName(t *testing.T) {
+	text := note{title: "t", next: "n"}.prompt("AB-D2", "x [q:1] y")
+	if first, _, _ := strings.Cut(text, "\n"); strings.Contains(first, "[q:") {
+		t.Fatal(first)
+	}
+}
+
 func TestI6_HandoffLogHoldsNoFieldText(t *testing.T) {
 	home := noteFixture(t)
 	noteWrite(t, "--done", "the lexer is fully done now")

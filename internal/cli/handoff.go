@@ -71,12 +71,16 @@ func parseHandoff(args []string) (n note, project string, err error) {
 	return n, project, nil
 }
 
+// entryText is the text of the entry of n, before the cut to 300 bytes.
+func (n note) entryText() string { return n.title + ": " + n.next }
+
 // refusal is the reason that stops the write of n, or "" (4.2, V4).
 func (n note) refusal() string {
-	if slices.ContainsFunc(n.fields(), owner.HasReserved) {
+	texts := append(n.fields(), n.entryText()) // the join can make a secret of two harmless parts
+	if slices.ContainsFunc(texts, owner.HasReserved) {
 		return "reserved_text"
 	}
-	for _, f := range n.fields() {
+	for _, f := range texts {
 		if kind := owner.SecretKind(f); kind != "" {
 			return "secret:" + kind
 		}
@@ -150,7 +154,7 @@ func (a *app) storeNote(target store.Project, chain, sid string, n note) (id str
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", 0, err
 	}
-	text := cut(n.title+": "+n.next, 300)
+	text := cut(n.entryText(), 300)
 	tokens, neg := strings.Join(textrules.Tokens(text), " "), textrules.Negative(text)
 	hash := func() string {
 		return store.ContentHash("handoff", text, "", "important", "active", 0, int(rev))
@@ -186,7 +190,7 @@ func (a *app) storeNote(target store.Project, chain, sid string, n note) (id str
 
 // prompt is the paste-ready text of 6.3, with no line break at its end.
 func (n note) prompt(id, project string) string {
-	lines := []string{fmt.Sprintf("Continue the work from Plot Armor handoff %s (project %s).", id, cut(project, nameCut))}
+	lines := []string{fmt.Sprintf("Continue the work from Plot Armor handoff %s (project %s).", id, cut(owner.Mask(owner.Deliver(project)), nameCut))}
 	for _, f := range []struct{ label, value string }{{"Goal", n.title}, {"Done so far", n.done},
 		{"Next step", n.next}, {"Check with", n.verify}, {"Refs", n.refs}} {
 		if f.value != "" {
