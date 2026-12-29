@@ -108,11 +108,7 @@ func (a *app) lockMD(path string) (unlock func(), err error) {
 	return func() { f.Close() }, nil
 }
 
-func (a *app) criticalEntries(key string) ([]mdsync.Entry, error) {
-	path := store.Path(a.home, key)
-	if !slices.Contains(a.files, path) {
-		return nil, nil // no store file yet
-	}
+func criticalEntries(path string) ([]mdsync.Entry, error) {
 	db, err := store.OpenRead(path)
 	if err != nil {
 		return nil, err
@@ -130,6 +126,15 @@ func (a *app) criticalEntries(key string) ([]mdsync.Entry, error) {
 	return out, nil
 }
 
+// mdPause is the test seam of mdsync.File.Pause; only a scratch home has one.
+func (a *app) mdPause() time.Duration {
+	ms, err := strconv.Atoi(os.Getenv("PA_MD_SYNC_PAUSE_MS"))
+	if err != nil || ms < 1 || ms > 10000 || !a.scratchHome() {
+		return 0
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
 func (a *app) syncFile(t mdTarget) error {
 	unlock, err := a.lockMD(t.path)
 	if err != nil {
@@ -137,17 +142,20 @@ func (a *app) syncFile(t mdTarget) error {
 	}
 	defer unlock()
 	// Read under the lock, so that a run that waited has the entries of now.
-	entries, err := a.criticalEntries(t.key)
-	if err != nil {
-		return err
+	var entries []mdsync.Entry
+	path := store.Path(a.home, t.key)
+	stored := slices.Contains(a.files, path)
+	if stored {
+		if entries, err = criticalEntries(path); err != nil {
+			return err
+		}
 	}
-	f := mdsync.File{Path: t.path, Entries: entries, Backups: filepath.Join(a.home, "backups"), Key: t.key, Now: a.now}
-	if ms, err := strconv.Atoi(os.Getenv("PA_MD_SYNC_PAUSE_MS")); err == nil && ms >= 1 && ms <= 10000 && a.scratchHome() {
-		f.Pause = time.Duration(ms) * time.Millisecond
-	}
+	f := mdsync.File{Path: t.path, Entries: entries, Backups: filepath.Join(a.home, "backups"), Key: t.key, Now: a.now, Pause: a.mdPause()}
 	var r mdsync.Result
 	switch {
 	case f.Idle() || t.root != "" && shadowsAgents(t):
+	case !stored: // a lost store file: the section can hold the only copy of the rules
+		a.logEvent("error", map[string]any{"message": "md sync: no store file for the section of " + t.path})
 	case a.guarded(t.path):
 		r.State = scratchGuard
 	default:
@@ -217,8 +225,7 @@ func (a *app) logSync(t mdTarget, r mdsync.Result) {
 	for _, id := range r.Restored {
 		log("md_line_restored", map[string]any{"entry_id": id})
 	}
-	// No byte outside the section changes, so both values are that of the new file.
-	log("md_sync", map[string]any{"lines": r.Lines, "outside_sha_before": r.Outside, "outside_sha_after": r.Outside})
+	log("md_sync", map[string]any{"lines": r.Lines, "outside_sha_before": r.Before, "outside_sha_after": r.After})
 }
 
 // excludeLocal adds CLAUDE.local.md to .git/info/exclude of a repo whose .git is

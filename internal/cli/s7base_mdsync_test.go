@@ -94,6 +94,26 @@ func TestI6_MdSectionHasOneMarkedLineForTheEntry(t *testing.T) {
 	}
 }
 
+// A lost store file must not take the rules out of the md file.
+func TestI6_MdSectionStaysWithNoStoreFile(t *testing.T) {
+	home, root := mdFixture(t)
+	mdRun(t, "nightly", "--no-backup")
+	md := filepath.Join(root, localMD)
+	before, err := os.ReadFile(md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, end := range []string{"", "-wal", "-shm"} {
+		if err := os.Remove(store.Path(home, "ab") + end); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	mdRun(t, "nightly", "--no-backup")
+	if after, err := os.ReadFile(md); err != nil || string(after) != string(before) {
+		t.Fatalf("%q %v", after, err)
+	}
+}
+
 // Probe C24: the file is CLAUDE.local.md, and a repo with an AGENTS.md and no
 // CLAUDE file gets none.
 func TestC24_MdAgentsFileIsNotShadowed(t *testing.T) {
@@ -195,6 +215,11 @@ func TestSEC10_4_MdErrorOfOneTargetKeepsTheOthers(t *testing.T) {
 	}
 	mdExec(t, home, `INSERT INTO projects (id, root, prefix, name, project_key, created_at)
 		VALUES (3, ?, 'CD', 'cd', 'cd', 'then')`, next)
+	db, err := store.OpenProject(home, store.Project{ID: 3, Key: "cd", Prefix: "CD"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
 	if err := os.WriteFile(filepath.Join(next, localMD), []byte(mdsync.Begin+"\n"+mdsync.End+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

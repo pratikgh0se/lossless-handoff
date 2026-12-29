@@ -136,7 +136,8 @@ func markers(lines [][]byte) (begins, ends []int, ok bool) {
 
 // built is the new content of an md file.
 type built struct {
-	data, outside []byte   // outside is data without its section
+	data          []byte
+	before, after []byte   // the old and the new file without the section
 	lines         int      // the marked lines of the section
 	restored      []string // the ids whose line in the file had another text
 }
@@ -173,9 +174,10 @@ func rebuild(data []byte, entries []Entry) (b built, ok bool) {
 		}
 		before = append(before, '\n')
 	}
-	b.outside = slices.Concat(before, p.after)
+	b.before = slices.Concat(before, p.after)
 	b.data = slices.Concat(before, []byte(strings.Join(append(section, End), "\n")+"\n"), p.after)
 	// An appended section must not land in an open code fence.
-	_, ok = split(b.data)
+	made, ok := split(b.data)
+	b.after = slices.Concat(made.before, made.after)
 	return b, ok
 }

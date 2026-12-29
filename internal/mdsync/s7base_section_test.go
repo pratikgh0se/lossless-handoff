@@ -55,8 +55,8 @@ func TestI20_MdOneLineForEachEntry(t *testing.T) {
 	if want := "pre\r\n" + section(rule, "mine", "") + "post"; !ok || string(b.data) != want {
 		t.Fatalf("rebuild = %q, %v", b.data, ok)
 	}
-	if len(b.restored) != 1 || string(b.outside) != "pre\r\npost" {
-		t.Errorf("restored %v, outside %q", b.restored, b.outside)
+	if len(b.restored) != 1 || string(b.before) != "pre\r\npost" || string(b.after) != "pre\r\npost" {
+		t.Errorf("restored %v, before %q, after %q", b.restored, b.before, b.after)
 	}
 }
 

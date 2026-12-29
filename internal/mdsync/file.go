@@ -46,7 +46,8 @@ type Result struct {
 	Wrote    bool
 	Lines    int
 	Restored []string
-	Outside  string // the sha256 of the file outside its section, when written
+	Before   string // the sha256 of the old file outside its section, when written
+	After    string // the same of the new file
 	Err      error  // why State is WriteFailed
 }
 
@@ -125,7 +126,7 @@ func (f File) try() (Result, error) {
 	if info != nil && bytes.Equal(old, b.data) {
 		return r, nil
 	}
-	r.Wrote, r.Outside = true, fmt.Sprintf("%x", sha256.Sum256(b.outside))
+	r.Wrote, r.Before, r.After = true, fmt.Sprintf("%x", sha256.Sum256(b.before)), fmt.Sprintf("%x", sha256.Sum256(b.after))
 	return r, f.replace(old, info, b.data)
 }
 
