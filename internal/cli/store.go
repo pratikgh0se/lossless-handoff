@@ -290,18 +290,24 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		return "", err
 	}
 	res.ID = id
-	if vec == nil && in.fence == nil { // a pa save with no vector (4.4)
+	a.afterStore(in, res, why, score)
+	return "", nil
+}
+
+// afterStore logs what the commit of an entry opened, and queues the repair of a
+// pa save with no vector (4.4).
+func (a *app) afterStore(in *stored, res *saveResult, why string, score float64) {
+	if res.Verifier.Meaning != "on" && in.fence == nil {
 		a.queueEmbed(in.target.ID, in.chain)
 	}
-	if con != nil {
+	if con, ok := res.Conflict.(*conflict); ok {
 		a.logEvent("conflict_open", map[string]any{"chain": in.chain, "project": in.target.Prefix, "conflict_id": con.ID,
-			"new_id": id, "old_id": old.id, "type": kind, "reason": why, "score": score})
+			"new_id": res.ID, "old_id": con.With, "type": con.Type, "reason": why, "score": score})
 	}
-	if q != nil {
+	if q, ok := res.Ask.(*question); ok {
 		a.logEvent("question", map[string]any{"chain": in.chain, "project": in.target.Prefix, "question_id": q.ID,
-			"entry_id": id, "reasons": q.Reasons})
+			"entry_id": res.ID, "reasons": q.Reasons})
 	}
-	return "", nil
 }
 
 // duplicateOf tells if c is a duplicate of the save, in any status (4.7).
