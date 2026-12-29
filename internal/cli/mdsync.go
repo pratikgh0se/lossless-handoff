@@ -32,7 +32,8 @@ type mdTarget struct {
 }
 
 // syncMD runs md sync for the user file and the file of every project (10.4).
-// A refusal is a state of the file, not an error.
+// A refusal is a state of the file, not an error. The error of one file does not
+// stop the files after it.
 func (a *app) syncMD() error {
 	mode, err := config.Mode(a.home)
 	if err != nil || mode != "live" {
@@ -42,12 +43,11 @@ func (a *app) syncMD() error {
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, t := range targets {
-		if err := a.syncFile(t); err != nil {
-			return err
-		}
+		errs = append(errs, a.syncFile(t))
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (a *app) mdTargets() ([]mdTarget, error) {
@@ -222,13 +222,20 @@ func (a *app) logSync(t mdTarget, r mdsync.Result) {
 }
 
 // excludeLocal adds CLAUDE.local.md to .git/info/exclude of a repo whose .git is
-// a folder.
+// a folder. It writes through no link.
 func excludeLocal(root string) error {
 	git := filepath.Join(root, ".git")
-	if info, err := os.Stat(git); err != nil || !info.IsDir() {
+	if info, err := os.Lstat(git); err != nil || !info.IsDir() {
 		return nil
 	}
-	path := filepath.Join(git, "info", "exclude")
+	dir := filepath.Join(git, "info")
+	if info, err := os.Lstat(dir); err == nil && !info.IsDir() {
+		return nil
+	}
+	path := filepath.Join(dir, "exclude")
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return nil
+	}
 	data, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -240,7 +247,7 @@ func excludeLocal(root string) error {
 	if len(data) > 0 && data[len(data)-1] != '\n' {
 		line = "\n" + line
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)

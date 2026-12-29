@@ -1,6 +1,8 @@
 package mdsync
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,5 +75,29 @@ func TestSEC15_2_MdKeepsOwnerBytesAndABackup(t *testing.T) {
 	old, err2 := os.ReadFile(filepath.Join(f.Backups, "claude-md-k-CLAUDE.local.md-20261202T100000Z.md"))
 	if err != nil || err2 != nil || string(data) != "owner\x00\n\n"+section(rule) || string(old) != "owner\x00" {
 		t.Errorf("file %q, backup %q, %v %v", data, old, err, err2)
+	}
+}
+
+// The clock is set back behind 30 later backups.
+func TestSEC15_2_MdCleanUpKeepsTheNewBackup(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "CLAUDE.local.md")
+	f := File{Path: path, Entries: entries, Backups: filepath.Join(dir, "backups"), Key: "k",
+		Now: time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)}
+	err := errors.Join(os.WriteFile(path, []byte("owner"), 0o600), os.Mkdir(f.Backups, 0o700))
+	for i := range 30 {
+		name := fmt.Sprintf("claude-md-k-CLAUDE.local.md-20270101T0000%02dZ.md", i)
+		err = errors.Join(err, os.WriteFile(filepath.Join(f.Backups, name), nil, 0o600))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := f.Sync(); r.State != OK || !r.Wrote {
+		t.Fatalf("Sync = %+v", r)
+	}
+	old, err := os.ReadFile(filepath.Join(f.Backups, "claude-md-k-CLAUDE.local.md-20261202T100000Z.md"))
+	left, err2 := os.ReadDir(f.Backups)
+	if err != nil || err2 != nil || string(old) != "owner" || len(left) != 30 {
+		t.Errorf("backup %q, %d left, %v %v", old, len(left), err, err2)
 	}
 }

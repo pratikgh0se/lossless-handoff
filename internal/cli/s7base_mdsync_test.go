@@ -1,12 +1,16 @@
 package cli
 
 import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/mdsync"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
@@ -79,8 +83,9 @@ func mdState(t *testing.T, home string) string {
 	return state
 }
 
-// The nightly run writes the section and no secret comes from anywhere else.
-func TestI6_MdSectionHoldsOnlyTheEntry(t *testing.T) {
+// After the nightly run, the file has one marked line: the line of the one
+// critical entry of its store.
+func TestI6_MdSectionHasOneMarkedLineForTheEntry(t *testing.T) {
 	_, root := mdFixture(t)
 	mdRun(t, "nightly", "--no-backup")
 	data, err := os.ReadFile(filepath.Join(root, localMD))
@@ -152,5 +157,81 @@ func TestSEC10_4_MdScratchGuard(t *testing.T) {
 	mdRun(t, "nightly", "--no-backup")
 	if _, err := os.Lstat(filepath.Join(root, localMD)); !os.IsNotExist(err) || mdState(t, home) != scratchGuard {
 		t.Fatalf("project file: %v, row %q", err, mdState(t, home))
+	}
+}
+
+// S7-M6: text that names plot-armor is no marker line.
+func TestSEC10_4_MdNoMarkerNoEntryStaysUntouched(t *testing.T) {
+	home, _ := mdFixture(t)
+	claude := os.Getenv("PA_CLAUDE_HOME")
+	path := filepath.Join(claude, "CLAUDE.md")
+	const in = "note: the plot-armor: tool is described here\n"
+	if err := errors.Join(os.MkdirAll(claude, 0o700), os.WriteFile(path, []byte(in), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	mdRun(t, "nightly", "--no-backup")
+	if got, err := os.ReadFile(path); err != nil || string(got) != in {
+		t.Errorf("user file = %q, %v", got, err)
+	}
+	if got, err := filepath.Glob(filepath.Join(home, "backups", "claude-md-common-*")); err != nil || len(got) != 0 {
+		t.Errorf("backups %v, %v", got, err)
+	}
+	db, err := store.OpenRead(store.Path(home, "common"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if got, state, err := mdRow(db, 1); err != nil || got != "" {
+		t.Errorf("row %q %q, %v", got, state, err)
+	}
+}
+
+// The error of one target does not stop the targets after it.
+func TestSEC10_4_MdErrorOfOneTargetKeepsTheOthers(t *testing.T) {
+	home, root := mdFixture(t)
+	next := root + "2"
+	if err := os.MkdirAll(next, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mdExec(t, home, `INSERT INTO projects (id, root, prefix, name, project_key, created_at)
+		VALUES (3, ?, 'CD', 'cd', 'cd', 'then')`, next)
+	if err := os.WriteFile(filepath.Join(next, localMD), []byte(mdsync.Begin+"\n"+mdsync.End+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A folder in the place of the lock file makes the sync of AB fail.
+	lock := fmt.Sprintf("md-%x.lock", sha256.Sum256([]byte(filepath.Join(root, localMD))))
+	if err := os.MkdirAll(filepath.Join(home, "tmp", lock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var errs strings.Builder
+	if code := Run([]string{"nightly", "--no-backup"}, io.Discard, &errs); code == 0 || !strings.Contains(errs.String(), lock) {
+		t.Errorf("exit %d %q", code, errs.String())
+	}
+	if data, err := os.ReadFile(filepath.Join(next, localMD)); err != nil || !strings.Contains(string(data), "## Plot Armor") {
+		t.Errorf("the target after the error: %q, %v", data, err)
+	}
+}
+
+// md sync writes no exclude line through a link.
+func TestSEC10_4_MdExcludeFollowsNoLink(t *testing.T) {
+	for _, link := range []string{".git", ".git/info", ".git/info/exclude"} {
+		t.Run(link, func(t *testing.T) {
+			home, root := mdFixture(t)
+			outside := filepath.Join(filepath.Dir(root), "outside")
+			// The tree of a .git folder, outside the repo.
+			exclude := filepath.Join(outside, ".git", "info", "exclude")
+			path := filepath.Join(root, filepath.FromSlash(link))
+			if err := errors.Join(os.MkdirAll(filepath.Dir(exclude), 0o700), os.WriteFile(exclude, []byte("keep\n"), 0o600),
+				os.MkdirAll(filepath.Dir(path), 0o700), os.Symlink(filepath.Join(outside, filepath.FromSlash(link)), path)); err != nil {
+				t.Fatal(err)
+			}
+			mdRun(t, "nightly", "--no-backup")
+			if got, err := os.ReadFile(exclude); err != nil || string(got) != "keep\n" {
+				t.Errorf("exclude = %q, %v", got, err)
+			}
+			if mdState(t, home) != "ok" {
+				t.Errorf("state %q", mdState(t, home))
+			}
+		})
 	}
 }

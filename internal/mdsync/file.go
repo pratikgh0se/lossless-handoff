@@ -51,7 +51,7 @@ type Result struct {
 }
 
 // Idle reports a file with nothing to manage: its store has no entry and the
-// file has no marker.
+// file has no marker line.
 func (f File) Idle() bool {
 	if len(f.Entries) > 0 {
 		return false
@@ -60,7 +60,9 @@ func (f File) Idle() bool {
 		return true
 	}
 	data, err := os.ReadFile(f.Path)
-	return err == nil && !bytes.Contains(data, []byte("plot-armor:"))
+	// markers is not ok only for a file that has a marker line.
+	begins, ends, ok := markers(bytes.SplitAfter(data, []byte("\n")))
+	return err == nil && ok && len(begins)+len(ends) == 0
 }
 
 var errChanged = errors.New("the file changed during the sync")
@@ -159,8 +161,8 @@ func (f File) replace(old []byte, info fs.FileInfo, data []byte) error {
 	return os.Rename(temp.Name(), f.Path)
 }
 
-// backup stores data under a new name and keeps the newest keptBackups of the
-// file.
+// backup stores data under a new name. Of the file it keeps that backup and the
+// newest others, keptBackups in all, also when the clock was set back.
 func (f File) backup(data []byte) error {
 	if err := os.Mkdir(f.Backups, 0o700); err == nil {
 		if err := os.Chmod(f.Backups, 0o700); err != nil {
@@ -194,9 +196,9 @@ func (f File) backup(data []byte) error {
 		os.Remove(out.Name())
 		return err
 	}
-	names = append(names, backupName{name, ts, next})
+	// names holds the older backups only, so the new one is never removed.
 	slices.SortFunc(names, func(x, y backupName) int { return cmp.Or(strings.Compare(x.ts, y.ts), cmp.Compare(x.n, y.n)) })
-	for _, n := range names[:max(0, len(names)-keptBackups)] {
+	for _, n := range names[:max(0, len(names)-(keptBackups-1))] {
 		if err := os.Remove(filepath.Join(f.Backups, n.name)); err != nil {
 			return err
 		}
