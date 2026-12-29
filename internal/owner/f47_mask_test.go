@@ -145,11 +145,30 @@ func f47OldMask(s string, spans []f47Span) string {
 	return out.String() + s[done:]
 }
 
-// f47Same compares findSecrets, mask and SecretKind with the oracle on s.
+// f47Same compares findSecrets, mask and SecretKind with the oracle on s. On a
+// text that is not plain, B.1a finds more: there each span of the oracle must
+// lie inside a span of the new mask.
 func f47Same(t *testing.T, s string) f47Stat {
 	t.Helper()
 	want, st := f47Old(s)
 	got := findSecrets(s)
+	if !f47Plain(s) {
+		for _, w := range want {
+			// from and to run over the spans of got that the mask joins.
+			from, to, inside := 0, 0, false
+			for _, g := range got {
+				if g.from >= to {
+					from = g.from
+				}
+				to = max(to, g.to)
+				inside = inside || (from <= w.from && w.to <= to)
+			}
+			if !inside {
+				t.Fatalf("findSecrets(%q)\n got  %v\n shows a part of %v", s, got, w)
+			}
+		}
+		return st
+	}
 	if !f47Equal(got, want) {
 		t.Fatalf("findSecrets(%q)\n got  %v\n want %v", s, got, want)
 	}
@@ -165,6 +184,14 @@ func f47Same(t *testing.T, s string) f47Stat {
 	}
 	return st
 }
+
+// f47Plain reports a text with no form of B.1a: no backslash, and no quote mark
+// with a safe char on each side.
+func f47Plain(s string) bool {
+	return !strings.Contains(s, `\`) && !f47InnerQuote.MatchString(s)
+}
+
+var f47InnerQuote = regexp.MustCompile(`[A-Za-z0-9!@#%^&*]["'][A-Za-z0-9!@#%^&*]`)
 
 // f47Equal reports that got holds the spans of want, in that order.
 func f47Equal(got []span, want []f47Span) bool {

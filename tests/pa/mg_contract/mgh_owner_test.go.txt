@@ -1,0 +1,868 @@
+package owner_test
+
+// Support code of the hidden Go tests of the work mask-gaps. Copy it as it is.
+// Each name starts with mgh. It uses only owner.Mask and owner.SecretKind.
+//
+// mghOld is a frozen copy of the mask before this work (LLD B.1, 0.25). It is
+// the reference of the clauses MG-D and MG-E: do not change it.
+
+import (
+	"cmp"
+	"math/rand"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
+)
+
+type mghSecret struct {
+	kind          string
+	re            *regexp.Regexp
+	group         int
+	before, after string
+}
+
+const (
+	mghDigits = "0123456789"
+	mghAlnum  = mghDigits + "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	mghToken  = mghAlnum + "_-"
+)
+
+func mghRow(kind, re string, group int, before string) mghSecret {
+	return mghSecret{kind: kind, re: regexp.MustCompile(re), group: group, before: before}
+}
+
+// mghTable is the table of B.1 before this work, row for row (rows 0 to 21).
+var mghTable = []mghSecret{
+	mghRow("aws", `(?:AKIA|ASIA)[0-9A-Z]{16}`, 0, mghToken),
+	mghRow("github", `gh[pousr]_[A-Za-z0-9]{20,}`, 0, mghToken),
+	mghRow("github", `github_pat_[A-Za-z0-9_]{20,}`, 0, mghToken),
+	mghRow("slack", `xox[abprs]-[A-Za-z0-9-]{10,}`, 0, mghToken),
+	mghRow("anthropic", `sk-ant-[A-Za-z0-9_-]{16,}`, 0, mghToken),
+	mghRow("openai", `sk-[A-Za-z0-9_-]{16,}`, 0, mghToken),
+	mghRow("google", `AIza[0-9A-Za-z_-]{35}`, 0, mghToken),
+	mghRow("jwt", `eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`, 0, mghToken),
+	mghRow("pem", `(?s)-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----.*?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----`, 0, ""),
+	mghRow("url", `(?i)\b[a-z][a-z0-9+.-]{1,20}://[^\s/:@]{1,100}:([^\s/@]{3,200})@`, 1, ""),
+	mghRow("secret", `(?i)\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{8,})`, 1, ""),
+	mghRow("stripe", `(?:[sr]k|pk)_(?:live|test)_[A-Za-z0-9]{16,}`, 0, mghToken),
+	mghRow("stripe", `whsec_[A-Za-z0-9]{24,}`, 0, mghToken),
+	mghRow("gitlab", `gl(?:pat|dt|rt|cbt|ptt)-[A-Za-z0-9_-]{20,}`, 0, mghToken),
+	mghRow("huggingface", `hf_[A-Za-z0-9]{30,}`, 0, mghToken),
+	{kind: "telegram", re: regexp.MustCompile(`\d{8,10}:AA[A-Za-z0-9_-]{33}`), before: mghAlnum, after: mghToken},
+	mghRow("slack", `https://hooks\.slack\.com/(?:services|workflows|triggers)/([A-Za-z0-9/_-]{20,})`, 1, ""),
+	mghRow("cookie", `(?i)\b(?:set-)?cookie["']?[ \t]*:[ \t]*([^\n"']{8,})`, 1, ""),
+	mghRow("cli", `\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n|;&]{0,200}?\s-p([^\s"']{3,200})`, 1, ""),
+	mghRow("cli", `\bcurl\b[^\n|;&]{0,300}?\s(?:-u|--user)[ =]+["']?[^\s:"']{1,100}:([^\s"']{3,200})`, 1, ""),
+	mghRow("secret", "(?i)\\b(?:password|passwd|passphrase|passcode)[ \\t]+(?:is|was|:|=>|->)[ \\t]+[\"'\\x60]?([^\\s\"'\\x60,;]{8,200})", 1, ""),
+	mghRow("secret", "(?i)(?:password|passwd|passphrase|secret(?:[_-]?key)?|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key)[\"']?\\s*[:=][ \\t]*(?:bearer[ \\t]+)?(\"[^\"\\n]{1,200}\"|'[^'\\n]{1,200}'|[^\\s\"'\\x60,;]+)", 1, ""),
+}
+
+var (
+	mghLettersOnly = regexp.MustCompile(`^[A-Za-z_.]+$`)
+	mghCodeStart   = regexp.MustCompile(`^[A-Za-z_][\w.]*[(\[]`)
+	mghPlaceholder = regexp.MustCompile(`^(?:\$\{?\w+\}?|<[A-Za-z_ -]*>|\{\{.*\}\})$`)
+)
+
+// mghValueOK is the value filter of B.2.
+func mghValueOK(v string) bool {
+	return len([]rune(v)) >= 8 && strings.Trim(v, mghDigits) != "" && !mghLettersOnly.MatchString(v) &&
+		!mghCodeStart.MatchString(v) && !mghPlaceholder.MatchString(v)
+}
+
+type mghSpan struct {
+	from, to int
+	kind     string
+}
+
+// mghOld gives the spans of the mask before this work, joined: the spans are
+// in order, they do not overlap, and each has the kind that the old mask
+// prints. Its time grows with the square of some long texts: use it on a text
+// of under 4,000 bytes only.
+func mghOld(s string) []mghSpan {
+	var spans []mghSpan
+	for _, p := range mghTable {
+		for pos := 0; pos < len(s); {
+			m := p.re.FindStringSubmatchIndex(s[pos:])
+			if m == nil {
+				break
+			}
+			start, end := pos+m[0], pos+m[1]
+			if (start > 0 && strings.IndexByte(p.before, s[start-1]) >= 0) ||
+				(end < len(s) && strings.IndexByte(p.after, s[end]) >= 0) {
+				pos = start + 1
+				continue
+			}
+			from, to := pos+m[2*p.group], pos+m[2*p.group+1]
+			pos = end
+			if p.kind == "secret" {
+				if to-from >= 2 && (s[from] == '"' || s[from] == '\'') && s[to-1] == s[from] {
+					from, to = from+1, to-1
+				}
+				if !mghValueOK(s[from:to]) {
+					continue
+				}
+			}
+			if v := s[from:to]; strings.HasPrefix(v, "[REDACTED") || strings.HasPrefix(v, "[redacted]") {
+				continue
+			}
+			spans = append(spans, mghSpan{from, to, p.kind})
+		}
+	}
+	slices.SortStableFunc(spans, func(a, b mghSpan) int { return cmp.Or(a.from-b.from, b.to-a.to) })
+	var joined []mghSpan
+	for i := 0; i < len(spans); {
+		sp := spans[i]
+		for i++; i < len(spans) && spans[i].from < sp.to; i++ {
+			sp.to = max(sp.to, spans[i].to)
+		}
+		joined = append(joined, sp)
+	}
+	return joined
+}
+
+// mghOldMask is the output of the mask before this work.
+func mghOldMask(s string) string {
+	var out strings.Builder
+	done := 0
+	for _, sp := range mghOld(s) {
+		out.WriteString(s[done:sp.from] + "[REDACTED:" + sp.kind + "]")
+		done = sp.to
+	}
+	return out.String() + s[done:]
+}
+
+// mghOldKind is the SecretKind of the mask before this work.
+func mghOldKind(s string) string {
+	if spans := mghOld(s); len(spans) > 0 {
+		return spans[0].kind
+	}
+	return ""
+}
+
+var mghMark = regexp.MustCompile(`\[REDACTED:[a-z]+\]`)
+
+// mghInside reports that out, the output of the new mask for s, shows no byte
+// that the old mask hid (clause MG-D1). The way: each byte of s that the old
+// mask hid becomes the byte 0; out is cut at each mark `[REDACTED:<kind>]`;
+// the cut parts must stand in the changed s in that order, the first at the
+// start and the last at the end, with one or more bytes between two parts.
+// A byte 0 can only stand between two parts, so it is under a mark.
+// s must be valid UTF-8 with no byte 0.
+func mghInside(s, out string) bool {
+	b := []byte(s)
+	for _, sp := range mghOld(s) {
+		for i := sp.from; i < sp.to; i++ {
+			b[i] = 0
+		}
+	}
+	parts := mghMark.Split(out, -1)
+	for i, p := range parts {
+		parts[i] = regexp.QuoteMeta(p)
+	}
+	re, err := regexp.Compile(`(?s)^` + strings.Join(parts, `.+`) + `$`)
+	return err == nil && re.Match(b)
+}
+
+// mghPlain reports that s has no written escape and no quote inside a value
+// in the sense of clause MG-E1: no backslash, and no `"` or `'` that has a
+// char of [A-Za-z0-9!@#%^&*] directly before it and directly after it.
+func mghPlain(s string) bool {
+	const safe = mghAlnum + "!@#%^&*"
+	if strings.Contains(s, `\`) {
+		return false
+	}
+	for i := 1; i+1 < len(s); i++ {
+		if (s[i] == '"' || s[i] == '\'') && strings.IndexByte(safe, s[i-1]) >= 0 && strings.IndexByte(safe, s[i+1]) >= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// mghBody is n bytes that cycle through class, from its byte number shift.
+func mghBody(class string, n, shift int) string {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = class[(shift+i*7)%len(class)]
+	}
+	return string(b)
+}
+
+// mghForm is the made-up key text of one row of mghTable. No whole key is a
+// literal: each one is joined from pieces when the test runs.
+type mghForm struct {
+	kind  string
+	start string   // the start of the key form; a time test repeats it
+	tail  string   // text that ends a run of repeated starts as a key
+	key   string   // a text that the row finds when it stands alone
+	hid   string   // the part of key that the mask hides
+	parts []string // more pieces for the random texts
+}
+
+const (
+	mghUpper  = "ABCDEFGHIJKLMNOPQRSTUVWXYZ" + mghDigits
+	mghValue  = mghAlnum + "._~+/=-"
+	mghHooks  = "https://hooks." + "slack.com/"
+	mghPEMEnd = "PRIVATE " + "KEY-----"
+)
+
+// mghPw is a made-up password with no quote and no backslash.
+var mghPw = "S3cr" + "etpw1x"
+
+// mghForms has one element for each row of mghTable, in the order of the table.
+var mghForms = func() []mghForm {
+	tg := "1234" + "5678"
+	pw := mghPw
+	pem := "-----BEGIN RSA " + mghPEMEnd + "\nabc\n-----END RSA " + mghPEMEnd
+	whole := func(kind, start, tail, key string, parts ...string) mghForm {
+		return mghForm{kind, start, tail, key, key, parts}
+	}
+	part := func(kind, start, tail, key, hid string, parts ...string) mghForm {
+		return mghForm{kind, start, tail, key, hid, parts}
+	}
+	bearer := mghBody(mghValue, 12, 5)
+	hook := "T0/B0/" + mghBody(mghAlnum, 20, 5)
+	return []mghForm{
+		whole("aws", "AK"+"IA", mghBody(mghUpper, 16, 0), "AK"+"IA"+mghBody(mghUpper, 16, 3),
+			"AS"+"IA", mghBody(mghUpper, 15, 1), mghBody(mghUpper, 17, 2), "A", "9", "a"),
+		whole("github", "gh"+"p_", mghBody(mghAlnum, 20, 0), "gh"+"o_"+mghBody(mghAlnum, 20, 5),
+			"gh"+"s_", "gh"+"x_", mghBody(mghAlnum, 19, 1), mghBody(mghAlnum, 26, 2), "_", "gh"),
+		whole("github", "github_"+"pat_", mghBody(mghAlnum, 20, 0), "github_"+"pat_"+mghBody(mghAlnum+"_", 22, 5),
+			"github_", "pat_", mghBody(mghAlnum, 19, 1), mghBody(mghAlnum, 9, 2), "_"),
+		whole("slack", "xo"+"xb-", mghBody(mghAlnum, 10, 0), "xo"+"xp-"+mghBody(mghAlnum+"-", 12, 5),
+			"xo"+"xa-", "xox", mghBody(mghAlnum, 9, 1), mghBody(mghAlnum, 4, 2), "-", "b-"),
+		whole("anthropic", "sk-"+"ant-", mghBody(mghAlnum, 16, 0), "sk-"+"ant-"+mghBody(mghToken, 18, 5),
+			"sk-", "ant-", mghBody(mghAlnum, 15, 1), mghBody(mghAlnum, 8, 2), "-", "_"),
+		whole("openai", "sk-", mghBody(mghAlnum, 16, 0), "sk-"+mghBody(mghToken, 17, 5),
+			"sk", mghBody(mghAlnum, 15, 1), mghBody(mghAlnum, 8, 2), mghBody(mghAlnum, 13, 3), "-", "_"),
+		whole("google", "AI"+"za", mghBody(mghToken, 35, 0), "AI"+"za"+mghBody(mghToken, 35, 5),
+			mghBody(mghAlnum, 34, 1), mghBody(mghAlnum, 36, 2), mghBody(mghAlnum, 31, 3), "-", "_", "A"),
+		whole("jwt", "ey"+"J", ".a.b", "ey"+"Jab.cd.ef",
+			".", ".", "a", "bc", "-", "_", "ey"+"J0", "..", "x", "ey"+"J."),
+		whole("pem", "-----BEGIN "+mghPEMEnd, "\nabc\n-----END "+mghPEMEnd, pem,
+			"-----BEGIN ", "-----END ", mghPEMEnd, "RSA ", "EC ", "\n", "abc", mghBody(mghUpper, 40, 0)+" ", mghBody(mghUpper, 41, 0)),
+		part("url", "http://a:", "pw1@", "https://user:"+pw+"@host", pw,
+			"http://", "s3://", "a+b.c-d://", "x://", "user", ":", "@", "pw1", "p", "/", " ", "host", mghBody(mghAlnum, 100, 0), mghBody(mghAlnum, 21, 0), "x"),
+		part("secret", "authorization: bearer ", mghBody(mghValue, 8, 0), "Authorization: Bearer "+bearer, bearer,
+			"authorization", "Authorization", `"`, "'", ":", "=", " ", "  ", "bearer", "Basic", "\n", mghBody(mghValue, 7, 1), "x", "_"),
+		whole("stripe", "sk_"+"live_", mghBody(mghAlnum, 16, 0), "rk_"+"test_"+mghBody(mghAlnum, 18, 5),
+			"sk_", "pk_", "rk_", "live_", "test_", mghBody(mghAlnum, 15, 1), mghBody(mghAlnum, 7, 2), "_"),
+		whole("stripe", "wh"+"sec_", mghBody(mghAlnum, 24, 0), "wh"+"sec_"+mghBody(mghAlnum, 25, 5),
+			mghBody(mghAlnum, 23, 1), mghBody(mghAlnum, 12, 2), "_", "wh"),
+		whole("gitlab", "gl"+"pat-", mghBody(mghAlnum, 20, 0), "gl"+"dt-"+mghBody(mghToken, 22, 5),
+			"gl"+"rt-", "gl"+"cbt-", "gl"+"ptt-", "gl", mghBody(mghAlnum, 19, 1), mghBody(mghAlnum, 9, 2), "-", "_"),
+		whole("huggingface", "hf"+"_", mghBody(mghAlnum, 30, 0), "hf"+"_"+mghBody(mghAlnum, 31, 5),
+			mghBody(mghAlnum, 29, 1), mghBody(mghAlnum, 14, 2), "_", "hf"),
+		whole("telegram", tg+":AA", mghBody(mghAlnum, 33, 0), tg+":AA"+mghBody(mghToken, 33, 5),
+			tg, tg+"9", tg+"90", tg[:7], tg+"901", ":AA", mghBody(mghAlnum, 33, 1), mghBody(mghAlnum, 32, 2),
+			mghBody(mghAlnum, 34, 3), mghBody(mghAlnum, 24, 4)+"-", mghBody(mghAlnum, 22, 4)+"_", mghBody(mghAlnum, 23, 6)+"-",
+			"_", "-", ":", "9", "x", "A"),
+		part("slack", mghHooks+"services/", mghBody(mghAlnum, 20, 0), mghHooks+"workflows/"+hook, hook,
+			mghHooks, "services/", "triggers/", "workflows/", mghBody(mghAlnum, 19, 1), "T0/B0/", "/", "x"),
+		part("cookie", "cookie: ", "sid=abc12345", "Cookie: sid=abc12345; Path=/", "sid=abc12345; Path=/",
+			"cookie", "Cookie", "set-", `"`, "'", ":", " ", "\t", "\n", "sid=abcdef12", "short", "x", "_"),
+		part("cli", "mysql ", "-u root -p"+pw, "mysql -u root -p"+pw+" db", pw,
+			"mysql", "mysqldump", "mysqladmin", "mariadb", " ", " -u root", " -p", "-p", "pw1", pw, "|", ";", "&", "\n", `"`,
+			mghBody(mghAlnum, 200, 0), mghBody(mghAlnum, 201, 0), mghBody(mghAlnum, 199, 0), "x", "_"),
+		part("cli", "curl ", "-u user:"+pw, "curl -"+"u user:"+pw+" http://x", pw,
+			"curl", " ", " -u", " --user", "=", "user", ":", "pw1x", pw, `"`, "'", "|", ";", "\n", " -u ", mghBody(mghAlnum, 100, 0),
+			mghBody(mghAlnum, 101, 0), mghBody(mghAlnum, 200, 0), "x"),
+		part("secret", "password is ", pw, "password is "+pw, pw,
+			"password", "Passwd", "passphrase", "passcode", " ", "\t", "is", "was", ":", "=>", "->", `"`, "'", "`", pw, pw[:7],
+			mghBody(mghAlnum, 200, 0), mghBody(mghAlnum, 201, 0), ",", ";", "x", "my", "_"),
+		part("secret", "token=", pw, "api_key="+pw, pw,
+			"password", "Secret", "secret_key", "secret-key", "token", "api_key", "apikey", "api-key", "access_key", "private-key",
+			`"`, "'", " ", "\t", "\n", ":", "=", "bearer", "Bearer ", `"quoted val 1"`, "'q v 22 x'", "hunter2!x", "12345678", "abcdefgh",
+			"os.environ", "func(arg)x", "${VARNAME}", "$VARNAME1", "<your-key>", "{{ value }}", "[REDACTED:secret]", "[redacted]",
+			"[REDACTED", "a1b2c3d4", "short", "\u00e91\u00e92\u00e93", "\u00e91\u00e92\u00e93\u00e94", ",", ";", "`", "x", mghBody(mghAlnum, 200, 0), mghBody(mghAlnum, 201, 0)),
+	}
+}()
+
+// mghEscRows are the rows of clause MG-A (a row with refused chars before the
+// match); mghWordRows are the rows of clause MG-B that the old mask does not
+// find after a written escape (the url row is found by the old mask too).
+var (
+	mghEscRows  = []int{0, 1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 14, 15}
+	mghWordRows = []int{10, 17, 18, 19, 20}
+)
+
+// mghEscapes are the written escapes: a backslash and one of n, r, t, f, b.
+var mghEscapes = []string{`\n`, `\r`, `\t`, `\f`, `\b`}
+
+// mghShared are pieces that each random text can hold.
+var mghShared = []string{" ", " ", "\n", ".", ".", "-", "_", ":", "a", "Z", "0", `"`, "/", "@", "=", "x "}
+
+// mghNew are the pieces of the forms of B.1a: written escapes, quotes, names
+// and values with a quote inside.
+var mghNew = []string{`\n`, `\n`, `\n`, `\r`, `\t`, `\f`, `\b`, `\\n`, `\`, `\\`, `\"`, `\'`, `"`, `'`, `'`, "n", "t",
+	"password=", "password: ", "token=", `token="`, "api_key='", "password is ", "passwd => ",
+	"hun'ter2!x", `hun"ter2!x`, "notes.md's", "shouldn't", `f"abc{x}"`, "abc'defg1", "func(a'b12345)", `{{abcdef\"}}`,
+	"ab1'", "a'b", "!x'", "'9z", `x\n`, `\ncookie: `, `\ncurl -u u:`, `\nmysql -p`, `\nauthorization: basic `}
+
+// mghUnit is a key form of f, whole, cut or doubled, with a random byte in
+// front of it and after it.
+func mghUnit(r *rand.Rand, f mghForm) string {
+	edge := func() string {
+		switch r.Intn(8) {
+		case 0, 1:
+			return string(mghToken[r.Intn(len(mghToken))])
+		case 2:
+			return mghShared[r.Intn(len(mghShared))]
+		case 3, 4:
+			return mghNew[r.Intn(len(mghNew))]
+		}
+		return ""
+	}
+	var mid string
+	switch r.Intn(8) {
+	case 0:
+		mid = f.start + f.tail
+	case 1:
+		mid = f.start + f.start + f.tail
+	case 2:
+		mid = f.key[:r.Intn(len(f.key)+1)]
+	case 3:
+		mid = f.key[:r.Intn(len(f.key)+1)] + f.key
+	case 4:
+		mid = f.key + f.parts[r.Intn(len(f.parts))]
+	case 5:
+		mid = f.parts[r.Intn(len(f.parts))] + f.key
+	default:
+		mid = f.key
+	}
+	return edge() + mid + edge()
+}
+
+// mghText is one random text from pieces of the key forms. With plain true it
+// has no piece of mghNew. The text is valid UTF-8 with no byte 0 and has under
+// 4,000 bytes.
+func mghText(r *rand.Rand, plain bool) string {
+	var rows []mghForm
+	switch r.Intn(10) {
+	case 0: // all rows
+		rows = mghForms
+	case 1, 2: // two rows
+		rows = []mghForm{mghForms[r.Intn(len(mghForms))], mghForms[r.Intn(len(mghForms))]}
+	default: // one row
+		rows = []mghForm{mghForms[r.Intn(len(mghForms))]}
+	}
+	var pool []string
+	for _, f := range rows {
+		pool = append(pool, f.start, f.start, f.tail, f.key)
+		pool = append(pool, f.parts...)
+	}
+	if len(rows) < len(mghForms) {
+		pool = append(pool, mghShared...)
+	}
+	units := r.Intn(3) // 0 = pieces only, 1 = pieces and units, 2 = units only
+	var b strings.Builder
+	for n := 1 + r.Intn(12); n > 0 && b.Len() < 700; n-- {
+		if !plain && r.Intn(3) == 0 {
+			b.WriteString(mghNew[r.Intn(len(mghNew))])
+		}
+		if units == 2 || (units == 1 && r.Intn(2) == 0) {
+			u := mghUnit(r, rows[r.Intn(len(rows))])
+			if plain && !mghPlain(u) {
+				continue
+			}
+			b.WriteString(u)
+			continue
+		}
+		piece := pool[r.Intn(len(pool))]
+		switch r.Intn(12) {
+		case 0: // a cut piece
+			piece = piece[:r.Intn(len(piece)+1)]
+		case 1: // one byte of the refused sets
+			piece = string(mghToken[r.Intn(len(mghToken))])
+		}
+		b.WriteString(strings.ToValidUTF8(piece, "?"))
+	}
+	return b.String()
+}
+
+// ---- helpers of the tests. A failure prints no input and no expected value. ----
+
+const mghM = "[REDACTED:secret]"
+
+var mghNames = []string{"password", "passwd", "passphrase", "secret", "secret_key", "token", "api_key", "apikey", "access-key", "private_key"}
+
+func mghGives(t *testing.T, in, want, kind string) {
+	if owner.Mask(in) != want || owner.SecretKind(in) != kind {
+		t.Fail()
+	}
+}
+
+func mghSameAsOld(t *testing.T, in string) { mghGives(t, in, mghOldMask(in), mghOldKind(in)) }
+
+func mghReadable(t *testing.T, in string) { mghGives(t, in, in, "") }
+
+// mghQuotes runs a case with each of the 2 quote marks.
+func mghQuotes(f func(q string)) {
+	for _, q := range []string{`'`, `"`} {
+		f(q)
+	}
+}
+
+func mghMarkOf(kind string) string { return "[REDACTED:" + kind + "]" }
+
+// ---- MG-A ----
+
+func mghA1(t *testing.T, pre, post string, escapes []string) {
+	for _, i := range mghEscRows {
+		f := mghForms[i]
+		for _, e := range escapes {
+			mghGives(t, pre+e+f.key+post, pre+e+mghMarkOf(f.kind)+post, f.kind)
+		}
+	}
+}
+
+func TestMGHA1_nothing_before_the_escape(t *testing.T) { mghA1(t, "", "", mghEscapes) }
+func TestMGHA1_letter_before_the_escape(t *testing.T)  { mghA1(t, "x", "", mghEscapes) }
+func TestMGHA1_json_before_the_escape(t *testing.T)    { mghA1(t, `{"text":"line one`, "", mghEscapes) }
+func TestMGHA1_blank_after_the_key(t *testing.T)       { mghA1(t, "x", " z", mghEscapes) }
+func TestMGHA1_escape_after_the_key(t *testing.T)      { mghA1(t, "x", `\nnext`, mghEscapes) }
+func TestMGHA1_json_end_after_the_key(t *testing.T)    { mghA1(t, `{"text":"line one`, `"}`, mghEscapes) }
+func TestMGHA1_two_backslashes_n(t *testing.T)         { mghA1(t, "x", " z", []string{`\\n`}) }
+func TestMGHA1_three_backslashes_t(t *testing.T)       { mghA1(t, "x", " z", []string{`\\\t`}) }
+
+func mghA2(t *testing.T, letters ...string) {
+	for _, i := range mghEscRows {
+		f := mghForms[i]
+		for _, l := range letters {
+			in := "x" + l + f.key + " z"
+			mghSameAsOld(t, in)
+			if f.kind != "telegram" && !strings.Contains(owner.Mask(in), f.key) {
+				t.Fail()
+			}
+		}
+	}
+}
+
+func TestMGHA2_letter_with_no_backslash(t *testing.T) { mghA2(t, "n", "r", "t", "f", "b") }
+func TestMGHA2_upper_case_letter(t *testing.T)        { mghA2(t, `\N`, `\R`, `\T`, `\F`, `\B`) }
+func TestMGHA2_other_letter(t *testing.T)             { mghA2(t, `\v`, `\a`, `\e`, `\s`) }
+func TestMGHA2_slash_n(t *testing.T)                  { mghA2(t, `/n`) }
+func TestMGHA2_backslash_blank_n(t *testing.T)        { mghA2(t, `\ n`) }
+
+var mghWordB = mghBody(mghAlnum, 16, 2)
+
+func TestMGHA2_word_task(t *testing.T)           { mghReadable(t, "task-"+mghWordB) }
+func TestMGHA2_word_risk(t *testing.T)           { mghReadable(t, "risk-"+mghWordB) }
+func TestMGHA2_word_risk_ant(t *testing.T)       { mghReadable(t, "risk-ant-"+mghWordB) }
+func TestMGHA2_word_backslash_task(t *testing.T) { mghReadable(t, `\task-`+mghWordB) }
+func TestMGHA2_word_windows_path(t *testing.T)   { mghReadable(t, `C:\risk-`+mghWordB) }
+func TestMGHA2_word_in_a_sentence(t *testing.T)  { mghReadable(t, "the task-"+mghWordB+" list") }
+
+func TestMGHA3_start_after_a_refused_match(t *testing.T) {
+	for _, i := range mghEscRows {
+		f := mghForms[i]
+		for _, e := range mghEscapes {
+			if !strings.HasSuffix(owner.Mask("a"+f.key+e+f.key), e+mghMarkOf(f.kind)) {
+				t.Fail()
+			}
+		}
+	}
+}
+
+// ---- R3 ----
+
+func TestMGHR3_telegram_refused_after_the_match(t *testing.T) {
+	for _, e := range mghEscapes {
+		mghSameAsOld(t, "x"+e+mghForms[15].key+"a")
+	}
+}
+
+// ---- MG-B ----
+
+func mghB1(t *testing.T, row int, kind string) {
+	f := mghForms[row]
+	for _, e := range append([]string{`\\n`}, mghEscapes...) {
+		mghGives(t, "x"+e+f.key, "x"+e+strings.Replace(f.key, f.hid, mghMarkOf(kind), 1), kind)
+	}
+}
+
+func TestMGHB1_authorization_after_escape(t *testing.T) { mghB1(t, 10, "secret") }
+func TestMGHB1_cookie_after_escape(t *testing.T)        { mghB1(t, 17, "cookie") }
+func TestMGHB1_mysql_after_escape(t *testing.T)         { mghB1(t, 18, "cli") }
+func TestMGHB1_curl_after_escape(t *testing.T)          { mghB1(t, 19, "cli") }
+func TestMGHB1_password_is_after_escape(t *testing.T)   { mghB1(t, 20, "secret") }
+
+func mghB2(t *testing.T, rows []int, letters ...string) {
+	for _, i := range rows {
+		for _, l := range letters {
+			mghReadable(t, "x"+l+mghForms[i].key)
+		}
+	}
+}
+
+func TestMGHB2_letter_with_no_backslash(t *testing.T) { mghB2(t, mghWordRows, "n", "r", "t", "f", "b") }
+func TestMGHB2_underscore(t *testing.T)               { mghB2(t, mghWordRows, "_") }
+func TestMGHB2_digit(t *testing.T)                    { mghB2(t, mghWordRows, "9") }
+func TestMGHB2_upper_case_N_mysql(t *testing.T)       { mghB2(t, []int{18}, `\N`) }
+func TestMGHB2_upper_case_N_curl(t *testing.T)        { mghB2(t, []int{19}, `\N`) }
+
+func TestMGHB3_url_after_escape(t *testing.T) {
+	for _, e := range mghEscapes {
+		mghSameAsOld(t, "x"+e+mghForms[9].key)
+	}
+}
+
+var mghV = "sid=" + mghBody(mghAlnum, 12, 3)
+
+const mghC = "[REDACTED:cookie]"
+
+func TestMGHB4_ends_before_written_n(t *testing.T) {
+	mghGives(t, `x\ncookie: `+mghV+`\nnext words here`, `x\ncookie: `+mghC+`\nnext words here`, "cookie")
+}
+
+func TestMGHB4_ends_before_two_backslashes(t *testing.T) {
+	mghGives(t, `x\tCookie: `+mghV+`; a=b\\nnext`, `x\tCookie: `+mghC+`\\nnext`, "cookie")
+}
+
+func TestMGHB4_old_end_at_a_quote(t *testing.T) {
+	mghGives(t, `x\ncookie: `+mghV+`; path=/ "q" \n`, `x\ncookie: `+mghC+`"q" \n`, "cookie")
+}
+
+func TestMGHB4_old_end_at_a_line_break(t *testing.T) {
+	mghGives(t, `x\ncookie: `+mghV+" and more\nnext", `x\ncookie: `+mghC+"\nnext", "cookie")
+}
+
+func mghB4Old(t *testing.T, in string) {
+	mghSameAsOld(t, in)
+	if !strings.HasSuffix(owner.Mask(in), mghC) {
+		t.Fail()
+	}
+}
+
+func TestMGHB4_set_cookie_keeps_old_span(t *testing.T) {
+	mghB4Old(t, `x\nset-cookie: `+mghV+`\nnext words here`)
+}
+
+func TestMGHB4_blank_after_escape_keeps_old_span(t *testing.T) {
+	mghB4Old(t, `x\n cookie: `+mghV+`\nnext words here`)
+}
+
+func TestMGHB4_no_escape_before_keeps_old_span(t *testing.T) { mghB4Old(t, `x cookie: `+mghV+`\nnext`) }
+
+// ---- MG-C ----
+
+func TestMGHC1_double_quoted_each_name(t *testing.T) {
+	for _, n := range mghNames {
+		mghGives(t, n+` = "hun\"ter2!x" z`, n+` = "`+mghM+`" z`, "secret")
+	}
+}
+
+func TestMGHC1_single_quoted_each_name(t *testing.T) {
+	for _, n := range mghNames {
+		mghGives(t, n+`: 'hun\'ter2!x' z`, n+`: '`+mghM+`' z`, "secret")
+	}
+}
+
+func TestMGHC1_one_escaped_quote(t *testing.T) {
+	mghGives(t, `token="abc\"def" z`, `token="`+mghM+`" z`, "secret")
+}
+
+func TestMGHC1_json_two_escaped_quotes(t *testing.T) {
+	mghGives(t, `{"token": "ab\"cd\"ef12"}`, `{"token": "`+mghM+`"}`, "secret")
+}
+
+func TestMGHC1_escaped_backslash_and_blanks(t *testing.T) {
+	mghGives(t, `token="a\\b\"c d 1" z`, `token="`+mghM+`" z`, "secret")
+}
+
+func TestMGHC2_no_closing_quote(t *testing.T)     { mghSameAsOld(t, `token="hunter2!x\"`) }
+func TestMGHC2_placeholder_value(t *testing.T)    { mghSameAsOld(t, `token="{{abcdef\"}}"`) }
+func TestMGHC2_short_value_at_quote(t *testing.T) { mghSameAsOld(t, `token="ab\"" z`) }
+func TestMGHC2_seven_characters(t *testing.T)     { mghSameAsOld(t, `token="abc\"de" z`) }
+func TestMGHC2_variable_value(t *testing.T)       { mghSameAsOld(t, `token="${VAR}" z`) }
+func TestMGHC2_escaped_backslash_end(t *testing.T) {
+	mghSameAsOld(t, `token="ab\\" z="12345678"`)
+}
+func TestMGHC2_two_names_one_line(t *testing.T) {
+	mghSameAsOld(t, `password = "hunter2!x" and token: os.environ`)
+}
+
+func TestMGHC3_password_equals(t *testing.T) {
+	mghQuotes(func(q string) { mghGives(t, "password=hun"+q+"ter2!x z", "password="+mghM+" z", "secret") })
+}
+
+func TestMGHC3_token_colon_before_comma(t *testing.T) {
+	mghQuotes(func(q string) { mghGives(t, "token: hun"+q+"ter2!x, z", "token: "+mghM+", z", "secret") })
+}
+
+func TestMGHC3_quote_after_an_old_value(t *testing.T) {
+	mghQuotes(func(q string) { mghGives(t, "password=hunter2!x"+q+"abc z", "password="+mghM+" z", "secret") })
+}
+
+func TestMGHC3_old_mask_hid_nothing(t *testing.T) {
+	mghQuotes(func(q string) { mghGives(t, "password=abc"+q+"defg1 z", "password="+mghM+" z", "secret") })
+}
+
+func TestMGHC3_rule_repeats(t *testing.T) {
+	mghQuotes(func(q string) { mghGives(t, "password=hun"+q+`ter'2!x"y z`, "password="+mghM+" z", "secret") })
+}
+
+// mghC3Old: the old output for head, the quote mark, then tail.
+func mghC3Old(t *testing.T, head, tail string) {
+	mghQuotes(func(q string) { mghSameAsOld(t, head+q+tail) })
+}
+
+func TestMGHC3_two_characters_before(t *testing.T)   { mghC3Old(t, "password=hu", "nter2!x z") }
+func TestMGHC3_hyphen_after_quote(t *testing.T)      { mghC3Old(t, "password=hun", "-ter2!x z") }
+func TestMGHC3_hyphen_before_quote(t *testing.T)     { mghC3Old(t, "password=hun-", "ter2!x z") }
+func TestMGHC3_dollar_before_quote(t *testing.T)     { mghC3Old(t, "password=hun$", "ter2!x z") }
+func TestMGHC3_dot_before_quote(t *testing.T)        { mghC3Old(t, "password=hun.", "ter2!x z") }
+func TestMGHC3_blank_after_last_quote(t *testing.T)  { mghC3Old(t, "password=hunter2!x", " z") }
+func TestMGHC3_text_end_after_quote(t *testing.T)    { mghC3Old(t, "password=hunter2!x", "") }
+
+func TestMGHC4_password_is(t *testing.T) {
+	mghQuotes(func(q string) { mghGives(t, "password is hun"+q+"ter2xyz z", "password is "+mghM+" z", "secret") })
+}
+
+func TestMGHC4_passphrase_arrow(t *testing.T) {
+	mghQuotes(func(q string) { mghGives(t, "passphrase => hunter2!x"+q+"abc z", "passphrase => "+mghM+" z", "secret") })
+}
+
+func TestMGHC4_two_characters_before(t *testing.T) { mghC3Old(t, "password is hu", "nter2xyz z") }
+func TestMGHC4_six_characters(t *testing.T)        { mghC3Old(t, "password is abc", "de z") }
+func TestMGHC4_blank_after_quote(t *testing.T)     { mghC3Old(t, "password is hunter2!x", " z") }
+
+func TestMGHC4_longer_value_200(t *testing.T) {
+	long := mghBody(mghAlnum, 198, 0)
+	mghQuotes(func(q string) { mghGives(t, "password is "+long+q+"x z", "password is "+mghM+" z", "secret") })
+}
+
+func TestMGHC4_longer_value_202(t *testing.T) {
+	long := mghBody(mghAlnum, 198, 0)
+	mghQuotes(func(q string) {
+		in := "password is " + long + q + "xyz z"
+		mghGives(t, in, "password is "+mghM+q+"xyz z", "secret")
+		mghSameAsOld(t, in)
+	})
+}
+
+func TestMGHC5_f_string(t *testing.T)          { mghReadable(t, `token = f"abc{x}"`) }
+func TestMGHC5_file_name(t *testing.T)         { mghReadable(t, `token=notes.md's`) }
+func TestMGHC5_shouldnt(t *testing.T)          { mghReadable(t, `password: shouldn't`) }
+func TestMGHC5_dont(t *testing.T)              { mghReadable(t, `password: don't`) }
+func TestMGHC5_call_value(t *testing.T)        { mghReadable(t, `token=func(a'b12345) z`) }
+func TestMGHC5_letters_only(t *testing.T)      { mghReadable(t, `password=abc'defgh z`) }
+func TestMGHC5_letters_only_is(t *testing.T)   { mghReadable(t, `password is abc'defgh z`) }
+func TestMGHC5_environ_index(t *testing.T)     { mghReadable(t, `api_key = os.environ['KEY']`) }
+func TestMGHC5_longest_value_only(t *testing.T) { mghReadable(t, `token={{abc'defg1"h}} z`) }
+
+func TestMGHC6_search_after_token_word(t *testing.T) {
+	mghGives(t, "token=notes.md's token="+mghPw, "token=notes.md's token="+mghM, "secret")
+}
+
+func TestMGHC6_search_after_password_word(t *testing.T) {
+	mghGives(t, "password: shouldn't password="+mghPw, "password: shouldn't password="+mghM, "secret")
+}
+
+// ---- MG-D ----
+
+func mghShows(t *testing.T, s string) {
+	if !mghInside(s, owner.Mask(s)) {
+		t.FailNow()
+	}
+}
+
+func TestMGHD2_authorization_twice(t *testing.T) {
+	mghShows(t, `x\nauthorization: basic Authorization: Bearer abcdefgh`+"12345")
+}
+
+func TestMGHD2_password_is_twice(t *testing.T) {
+	mghShows(t, `x\npassword is password is hunter2`+"hunter2")
+}
+
+func TestMGHD2_jwt_five_parts(t *testing.T) {
+	j1, j2 := "ey"+"JhbGci", "ey"+"JzdWIi"
+	mghShows(t, `x\n`+j1+"."+j2+"."+j1+"."+j2+".c2lnbmF0dXJl")
+}
+
+func TestMGHD2_curl_two_users(t *testing.T) { mghShows(t, `x\ncurl -u curl:xyz -u bob:secret`+"pw") }
+
+func TestMGHD2_placeholder_with_quote(t *testing.T) { mghShows(t, `token="{{abcdef\"}}"`) }
+
+var mghD3Sep = append([]string{"", "a", `\\n`, `'`, `"`, `\"`}, mghEscapes...)
+
+func mghD3(t *testing.T, text func(e string, f mghForm) string) {
+	for _, f := range mghForms {
+		for _, e := range mghD3Sep {
+			mghShows(t, text(e, f))
+		}
+	}
+}
+
+func TestMGHD3_one_key(t *testing.T) {
+	mghD3(t, func(e string, f mghForm) string { return e + f.key })
+}
+
+func TestMGHD3_key_twice(t *testing.T) {
+	mghD3(t, func(e string, f mghForm) string { return "x" + e + f.key + e + f.key })
+}
+
+func TestMGHD3_keys_and_start(t *testing.T) {
+	mghD3(t, func(e string, f mghForm) string { return "a" + f.key + e + f.key + " " + f.start + f.tail })
+}
+
+func TestMGHD3_two_starts(t *testing.T) {
+	mghD3(t, func(e string, f mghForm) string { return f.start + e + f.start + f.tail + e })
+}
+
+func TestMGHD3_two_forms(t *testing.T) {
+	for _, g := range mghForms {
+		mghD3(t, func(e string, f mghForm) string { return g.start + e + f.key + e + g.key })
+	}
+}
+
+// mghD4 runs the random texts of MG-D4 one time for both of its tests.
+var mghD4 = sync.OnceValues(func() (shown, changed int) {
+	for seed := int64(6401); seed <= 6408; seed++ {
+		r := rand.New(rand.NewSource(seed))
+		for range 5000 {
+			s := mghText(r, false)
+			out := owner.Mask(s)
+			if !mghInside(s, out) {
+				shown++
+			}
+			if out != mghOldMask(s) {
+				changed++
+			}
+		}
+	}
+	return
+})
+
+func TestMGHD4_random_texts_hide_old_bytes(t *testing.T) {
+	if shown, _ := mghD4(); shown != 0 {
+		t.Fail()
+	}
+}
+
+func TestMGHD4_random_texts_reach_new_search(t *testing.T) {
+	if _, changed := mghD4(); changed < 400 {
+		t.Fail()
+	}
+}
+
+// ---- MG-E ----
+
+func TestMGHE1_form_texts(t *testing.T) {
+	for _, f := range mghForms {
+		for _, s := range []string{f.key, f.start, f.start + f.tail, "a" + f.key, f.key + " " + f.key, "n" + f.key, "x " + f.key + "."} {
+			if mghPlain(s) {
+				mghSameAsOld(t, s)
+			}
+		}
+	}
+}
+
+var mghE = sync.OnceValues(func() (counts [3]int, _ bool) {
+	for seed := int64(6501); seed <= 6504; seed++ {
+		r := rand.New(rand.NewSource(seed))
+		for range 10000 {
+			s := mghText(r, true)
+			if !mghPlain(s) {
+				continue
+			}
+			counts[0]++
+			kind := mghOldKind(s)
+			if kind != "" {
+				counts[1]++
+			}
+			if owner.Mask(s) != mghOldMask(s) || owner.SecretKind(s) != kind {
+				counts[2]++
+			}
+		}
+	}
+	return counts, true
+})
+
+func TestMGHE1_random_texts(t *testing.T) {
+	if c, _ := mghE(); c[2] != 0 {
+		t.Fail()
+	}
+}
+
+func TestMGHE2_random_text_counts(t *testing.T) {
+	if c, _ := mghE(); c[0] < 15000 || c[1] < 5000 {
+		t.Fail()
+	}
+}
+
+// ---- MG-K ----
+
+func TestMGHK3_function_signatures(t *testing.T) {
+	var mask, kind any = owner.Mask, owner.SecretKind
+	_, a := mask.(func(string) string)
+	_, b := kind.(func(string) string)
+	if !a || !b {
+		t.Fail()
+	}
+}
+
+// ---- MG-F: these 2 tests stay the last of the file ----
+
+// mghStuck is set when a call did not come back. It then still uses CPU time,
+// so no later call can be timed.
+var mghStuck bool
+
+func mghCPU() time.Duration {
+	var u syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &u); err != nil {
+		panic(err)
+	}
+	return time.Duration(u.Utime.Nano() + u.Stime.Nano())
+}
+
+func mghFast(t *testing.T, pre, piece, post string) {
+	if mghStuck {
+		t.FailNow()
+	}
+	s := pre + strings.Repeat(piece, (200<<10)/len(piece)+1) + post
+	for range 3 {
+		done := make(chan time.Duration, 1)
+		go func() {
+			before := mghCPU()
+			owner.Mask(s)
+			done <- mghCPU() - before
+		}()
+		select {
+		case d := <-done:
+			if d < 2*time.Second {
+				return
+			}
+		case <-time.After(20 * time.Second):
+			mghStuck = true
+			t.FailNow()
+		}
+	}
+	t.FailNow()
+}
+
+func TestMGHZTime_F1_repeated_key_starts(t *testing.T) {
+	for _, f := range mghForms {
+		mghFast(t, "", f.start, "")
+		mghFast(t, "a", f.start, f.tail+"- "+f.key)
+		mghFast(t, "", f.key+"_", " "+f.key)
+		mghFast(t, "x", `\n`+f.start, f.tail)
+		mghFast(t, "", `\n`+f.key, "")
+		mghFast(t, "", f.start+`\t`, f.tail)
+	}
+}
+
+func TestMGHZTime_F2_repeated_quote_forms(t *testing.T) {
+	for _, p := range []string{`token=fn(a'`, `token=ab1'`, `token={{a'`, `token=f'n(ab'`, `password=abc'x `,
+		`password is ab1'`, `password is ab1'cd `, `token="a\"`, `token='a\'`, `token="\`, `token="ab\" `,
+		`token=abc'`, `password=a1"b2'`} {
+		mghFast(t, "", p, "")
+		mghFast(t, "", p, `}} `+mghPw)
+	}
+}
