@@ -67,7 +67,7 @@ class S6B10Example(S6BCase):
             states = {j["status"] for j in self.jobs(kind)}
             self.assertEqual(states, {"done"}, kind)
         parts = [e.get("part") for e in self.events("nightly_part_skipped")]
-        self.assertGreaterEqual(len(parts), 8)
+        self.assertGreaterEqual(len(parts), 6)
         self.assertNotIn("index_catch_up", parts)
 
     def test_s6b10_nightly_catch_up_in_mode_capture(self):

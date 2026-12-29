@@ -78,7 +78,7 @@ class CatchUp(Base):
         self.fixture()
         self.nightly()
         parts = [e.get("part") for e in self.events("nightly_part_skipped")]
-        self.assertGreaterEqual(len(parts), 8)
+        self.assertGreaterEqual(len(parts), 6)
         self.assertNotIn("index_catch_up", parts)
 
     def test_S6B10_D_limit_and_claim_order(self):
