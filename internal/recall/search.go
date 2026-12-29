@@ -27,11 +27,8 @@ const (
 // Query is the FTS5 form of one pattern.
 type Query struct{ match, first string }
 
-// ParseQuery makes the query of a pattern: each token quoted, joined with AND,
-// the last one as a prefix. ok is false for a pattern with no token. The split
-// is that of the FTS tokenizer, so an apostrophe splits a word. A mark stays in
-// its word: the tokenizer reads the quoted token by its own rule.
-func ParseQuery(pattern string) (q Query, ok bool) {
+// Tokens are the words of a pattern as a search uses them, each one once.
+func Tokens(pattern string) []string {
 	var tokens []string
 	for _, t := range strings.FieldsFunc(owner.Norm(pattern), func(r rune) bool {
 		return !unicode.In(r, unicode.L, unicode.N, unicode.M, unicode.Co)
@@ -42,6 +39,15 @@ func ParseQuery(pattern string) (q Query, ok bool) {
 			tokens = append(tokens, t)
 		}
 	}
+	return tokens
+}
+
+// ParseQuery makes the query of a pattern: each token quoted, joined with AND,
+// the last one as a prefix. ok is false for a pattern with no token. The split
+// is that of the FTS tokenizer, so an apostrophe splits a word. A mark stays in
+// its word: the tokenizer reads the quoted token by its own rule.
+func ParseQuery(pattern string) (q Query, ok bool) {
+	tokens := Tokens(pattern)
 	if len(tokens) == 0 {
 		return Query{}, false
 	}
