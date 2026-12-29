@@ -23,7 +23,7 @@ const (
 	entriesLimit    = 120 * time.Second // of the work of one job; tested before a call
 )
 
-type bareEntry struct{ id, text string } // text is what the call sends, masked
+type bareEntry struct{ id, text, why string }
 
 // embedEntries does the work of an embed_entries job. A job that found its store
 // file busy is queued again (errLocked).
@@ -131,11 +131,11 @@ func bareEntries(file *sql.DB) (out []bareEntry, err error) {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, text, why string
-		if err := rows.Scan(&id, &text, &why); err != nil {
+		var e bareEntry
+		if err := rows.Scan(&e.id, &e.text, &e.why); err != nil {
 			return nil, err
 		}
-		out = append(out, bareEntry{id, owner.Mask(text + "\n" + why)})
+		out = append(out, e)
 	}
 	return out, rows.Err()
 }
@@ -145,7 +145,7 @@ func bareEntries(file *sql.DB) (out []bareEntry, err error) {
 func (a *app) embedEntryBatch(file *sql.DB, batch []bareEntry, fence func() error) error {
 	texts := make([]string, len(batch))
 	for i, e := range batch {
-		texts[i] = e.text
+		texts[i] = owner.Mask(e.text + "\n" + e.why)
 	}
 	if err := fence(); err != nil {
 		return err
@@ -160,9 +160,11 @@ func (a *app) embedEntryBatch(file *sql.DB, batch []bareEntry, fence func() erro
 	}
 	defer tx.Rollback()
 	for i, e := range batch {
-		// A row that another process made meanwhile stays.
-		if _, err := tx.Exec("INSERT OR IGNORE INTO entry_vecs (entry_id, model, vec) VALUES (?, ?, ?)",
-			e.id, a.embedModel(), encodeVec(vecs[i])); err != nil {
+		// A row that another process made meanwhile stays. An entry that changed
+		// meanwhile gets none: the vector is not of its present text.
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO entry_vecs (entry_id, model, vec) SELECT id, ?, ? FROM entries
+			WHERE id = ? AND text = ? AND why = ? AND status IN ('active', 'proposed')`,
+			a.embedModel(), encodeVec(vecs[i]), e.id, e.text, e.why); err != nil {
 			return err
 		}
 	}

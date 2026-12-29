@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
@@ -96,4 +97,53 @@ func TestSEC2_3_RebuildEachRun(t *testing.T) {
 	s6bExec(t, store.Path(e.home, "common"), "UPDATE jobs SET status = 'queued', attempts = 0 WHERE type = 'embed_entries'")
 	s6bDrain(t)
 	s6bIndexed(t, e, "licence")
+}
+
+// A vector is always of the present text: an entry that changes during the call
+// gets none, and a new guard line drops the vector of the old one.
+func TestSEC9_6_VectorOfPresentText(t *testing.T) {
+	e := s5Setup(t, "")
+	t.Setenv("PA_EMBED_URL", "http://127.0.0.1:1")
+	s6bSave(t, e, "Rotate the staging certificate each quarter")
+	calls := 0
+	bodies := meaningStub(t, func(inputs []any) any {
+		if calls++; calls == 1 {
+			s6bExec(t, e.db, "UPDATE entries SET text = 'Renew the production licence each spring' WHERE num = 1")
+		}
+		return meaningVecs(len(inputs))
+	})
+	run := func() int {
+		t.Helper()
+		s6bExec(t, store.Path(e.home, "common"), "UPDATE jobs SET status = 'queued', attempts = 0 WHERE type = 'embed_entries'")
+		s6bDrain(t)
+		return len(f28Rows(t, e.db, "SELECT entry_id FROM entry_vecs"))
+	}
+	if n := run(); n != 0 {
+		t.Fatalf("%d vectors of the old text", n)
+	}
+	if n := run(); n != 1 || !strings.HasPrefix((*bodies)[1]["input"].([]any)[0].(string), "Renew the production") {
+		t.Fatalf("%d vectors, requests %v", n, *bodies)
+	}
+
+	db, err := store.OpenWrite(e.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	entry := guardEntry{status: "active", rev: 1}
+	if err := tx.QueryRow("SELECT id, text FROM entries").Scan(&entry.id, &entry.text); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&app{}).putGuardLine(tx, 2, &entry, "Guard dcg blocks here: a new line"); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM entry_vecs").Scan(&left); err != nil || left != 0 {
+		t.Fatalf("%d vectors of the old line, %v", left, err)
+	}
 }

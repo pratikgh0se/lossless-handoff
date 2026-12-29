@@ -216,6 +216,10 @@ func (a *app) putGuardLine(tx *sql.Tx, project int64, e *guardEntry, text string
 		if err != nil {
 			return err
 		}
+		// The vector is of the old text: an embed_entries job makes the new one.
+		if _, err := tx.Exec("DELETE FROM entry_vecs WHERE entry_id = ?", e.id); err != nil {
+			return err
+		}
 		return rebuildFTS(tx) // the index drops the words of the old text only by a rebuild
 	}
 	id, num, err := store.NextEntryID(tx)
