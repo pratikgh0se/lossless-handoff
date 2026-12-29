@@ -27,8 +27,8 @@ const (
 // Query is the FTS5 form of one pattern.
 type Query struct{ match, first string }
 
-// Tokens are the words of a pattern as a search uses them, each one once.
-func Tokens(pattern string) []string {
+// tokensOf gives the words of a pattern, each one once.
+func tokensOf(pattern string) []string {
 	var tokens []string
 	for _, t := range strings.FieldsFunc(owner.Norm(pattern), func(r rune) bool {
 		return !unicode.In(r, unicode.L, unicode.N, unicode.M, unicode.Co)
@@ -47,7 +47,7 @@ func Tokens(pattern string) []string {
 // is that of the FTS tokenizer, so an apostrophe splits a word. A mark stays in
 // its word: the tokenizer reads the quoted token by its own rule.
 func ParseQuery(pattern string) (q Query, ok bool) {
-	tokens := Tokens(pattern)
+	tokens := tokensOf(pattern)
 	if len(tokens) == 0 {
 		return Query{}, false
 	}
@@ -57,6 +57,13 @@ func ParseQuery(pattern string) (q Query, ok bool) {
 		q.first += "*"
 	}
 	return q, true
+}
+
+// AnyToken is the FTS5 form of a pattern that matches a row with any of its
+// tokens. ok is false for a pattern with no token.
+func AnyToken(pattern string) (match string, ok bool) {
+	tokens := tokensOf(pattern)
+	return `"` + strings.Join(tokens, `" OR "`) + `"`, len(tokens) > 0
 }
 
 // Hit is one message that a search found. Snippet is printable.

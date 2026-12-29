@@ -17,7 +17,6 @@ import (
 	"github.com/pratikgh0se/lossless-handoff/internal/config"
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/recall"
-	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
 const (
@@ -33,7 +32,7 @@ type briefEntry struct {
 	startEntry
 	vec        []float32 // of the embed model, or nil
 	word, near float64   // bm25 and dot product with the words
-	score      float64   // of the merge of the two lists
+	sum        float64   // of the merge of the two lists (9.5)
 }
 
 func (a *app) brief(args []string) error {
@@ -43,8 +42,8 @@ func (a *app) brief(args []string) error {
 	if err != nil || len(rest) != 1 {
 		return briefUsage
 	}
-	tokens := recall.Tokens(rest[0])
-	if len(tokens) == 0 {
+	match, ok := recall.AnyToken(rest[0])
+	if !ok {
 		return briefUsage
 	}
 	_, key, err := a.context(*project)
@@ -55,11 +54,7 @@ func (a *app) brief(args []string) error {
 	var lists briefLists
 	// The project file first; a file is made at its first write.
 	for _, key := range slices.Compact([]string{key, "common"}) {
-		path := store.Path(a.home, key)
-		if !slices.Contains(a.files, path) {
-			continue
-		}
-		if err := a.readBrief(path, tokens, &lists); err != nil {
+		if err := a.readBrief(scoped{key: key}, match, &lists); err != nil {
 			return err
 		}
 	}
@@ -79,33 +74,58 @@ type briefLists struct {
 	vectors          bool          // a file has a vector of the embed model
 }
 
-// readBrief adds the entries of one store file to the lists.
-func (a *app) readBrief(path string, tokens []string, lists *briefLists) error {
-	db, err := store.OpenRead(path)
-	if err != nil {
+// readBrief adds the entries of the store file of p to the lists.
+func (a *app) readBrief(p scoped, match string, lists *briefLists) error {
+	db, err := a.openFile(p)
+	if db == nil || err != nil {
 		return err
 	}
 	defer db.Close()
-	var has bool
-	if err := db.QueryRow("SELECT EXISTS (SELECT 1 FROM entry_vecs WHERE model = ?)", a.embedModel()).Scan(&has); err != nil {
-		return err
-	}
-	lists.vectors = lists.vectors || has
-	entries, err := a.briefEntries(db)
+	entries, err := a.entriesOf(p, map[string]int64{})
 	if err != nil {
 		return err
 	}
 	others := map[string]*briefEntry{}
-	for _, e := range entries {
-		if e.priority == "critical" {
+	for _, entry := range entries {
+		e := &briefEntry{startEntry: entry}
+		switch {
+		case e.status != "active" || e.hold != 0:
+		case e.priority == "critical":
 			lists.critical = append(lists.critical, e)
-		} else {
+		default:
 			lists.others, others[e.id] = append(lists.others, e), e
 		}
 	}
-	words, err := wordMatches(db, tokens, others)
+	has, err := a.briefVecs(db, others)
+	if err != nil {
+		return err
+	}
+	lists.vectors = lists.vectors || has
+	words, err := wordMatches(db, match, others)
 	lists.words = append(lists.words, words...)
 	return err
+}
+
+// briefVecs gives the candidates of one file their vectors of the embed model.
+// has is true when the file holds any.
+func (a *app) briefVecs(db *sql.DB, candidates map[string]*briefEntry) (has bool, err error) {
+	rows, err := db.Query("SELECT entry_id, vec FROM entry_vecs WHERE model = ?", a.embedModel())
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var vec []byte
+		if err := rows.Scan(&id, &vec); err != nil {
+			return false, err
+		}
+		has = true
+		if e := candidates[id]; e != nil {
+			e.vec = decodeVec(vec)
+		}
+	}
+	return has, rows.Err()
 }
 
 // best merges the word list and, with a vector of the words, the meaning list.
@@ -122,45 +142,20 @@ func (l *briefLists) best(vec []float32) []*briefEntry {
 		}
 		rankBrief(near, briefNear, func(x, y *briefEntry) int { return cmp.Compare(y.near, x.near) })
 	}
-	out := slices.DeleteFunc(l.others, func(e *briefEntry) bool { return e.score == 0 })
+	out := slices.DeleteFunc(l.others, func(e *briefEntry) bool { return e.sum == 0 })
 	slices.SortStableFunc(out, func(x, y *briefEntry) int {
-		return cmp.Or(cmp.Compare(y.score, x.score), strings.Compare(y.changed, x.changed))
+		return cmp.Or(cmp.Compare(y.sum, x.sum), strings.Compare(y.changed, x.changed))
 	})
 	return out[:min(len(out), briefOther)]
 }
 
-const briefSQL = `SELECT id, kind, text, why, priority, trust, changed_at, ` + unreviewedCol + `, v.vec
-	FROM entries e LEFT JOIN entry_vecs v ON v.entry_id = e.id AND v.model = ?
-	WHERE status = 'active' AND hold = 0 ORDER BY num`
-
-// briefEntries reads the active entries of a store file that are not held, in
-// the order of num.
-func (a *app) briefEntries(db *sql.DB) (out []*briefEntry, err error) {
-	rows, err := db.Query(briefSQL, a.embedModel())
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		e := &briefEntry{}
-		var vec []byte
-		if err := rows.Scan(&e.id, &e.kind, &e.text, &e.why, &e.priority, &e.trust, &e.changed, &e.unreviewed, &vec); err != nil {
-			return nil, err
-		}
-		e.vec = decodeVec(vec)
-		out = append(out, e)
-	}
-	return out, rows.Err()
-}
-
-// wordMatches gives the candidates of one file that hold any of the tokens, with
-// their bm25 value. A file with no word index has none.
-func wordMatches(db *sql.DB, tokens []string, candidates map[string]*briefEntry) (out []*briefEntry, err error) {
+// wordMatches gives the candidates of one file that match, with their bm25
+// value. A file with no word index has none.
+func wordMatches(db *sql.DB, match string, candidates map[string]*briefEntry) (out []*briefEntry, err error) {
 	var made bool
 	if err := db.QueryRow("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'entries_fts')").Scan(&made); err != nil || !made {
 		return nil, err
 	}
-	match := `"` + strings.Join(tokens, `" OR "`) + `"` // a token holds no quote
 	rows, err := db.Query(`SELECT e.id, bm25(entries_fts) FROM entries_fts JOIN entries e ON e.rowid = entries_fts.rowid
 		WHERE entries_fts MATCH ?`, match)
 	if err != nil {
@@ -207,7 +202,7 @@ func rankBrief(list []*briefEntry, top int, order func(x, y *briefEntry) int) {
 		return cmp.Or(order(x, y), strings.Compare(y.changed, x.changed))
 	})
 	for i, e := range list[:min(len(list), top)] {
-		e.score += 1 / float64(rrfK+i+1)
+		e.sum += 1 / float64(rrfK+i+1)
 	}
 }
 
