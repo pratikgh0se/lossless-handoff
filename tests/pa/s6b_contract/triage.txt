@@ -1,0 +1,1 @@
+test_S6B10_G_job_queued_during_the_loop_runs_next: CODE - S6B10-G says "After each new job the loop does part 1 again", and part 1 runs the claimable `queued` jobs of the 3 index types "until none is claimable", so an index job queued while the loop works must run before the loop makes its next new job.

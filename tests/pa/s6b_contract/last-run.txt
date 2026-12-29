@@ -1,0 +1,553 @@
+PASS: test_S6B1_E_answer_is_not_json
+PASS: test_S6B1_E_service_off
+PASS: test_S6B1_E_status_500
+PASS: test_S6B1_E_timeout
+PASS: test_S6B1_E_two_vectors_for_one_input
+PASS: test_S6B1_E_vector_of_1023_numbers
+PASS: test_S6B1_E_vector_of_zeros
+PASS: test_S6B1_A_empty_why_input
+PASS: test_S6B1_A_save_sends_one_exact_request
+PASS: test_S6B1_A_stored_vector_is_the_unit_stub_vector
+PASS: test_S6B1_B_slash_at_the_end_of_the_url
+PASS: test_R2_save_line_has_no_job_id
+PASS: test_S6B1_F_meaning_search_false
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 61247)
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 694, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 359, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 763, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 476, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 442, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socket.py", line 738, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [Errno 54] Connection reset by peer
+----------------------------------------
+PASS: test_S6B1_F_redirect_is_not_followed
+PASS: test_S6B1_F_secret_refusal_sends_nothing
+PASS: test_S6B1_G_no_proxy_127_0_0_1
+PASS: test_S6B1_G_no_proxy_capitalised_localhost
+PASS: test_S6B1_G_no_proxy_localhost
+PASS: test_S6B1_G_no_proxy_uppercase_localhost
+PASS: test_S6B1_C_all_zero_address
+PASS: test_S6B1_C_empty_host
+PASS: test_S6B1_C_loopback_text_in_the_user_part
+PASS: test_S6B1_C_name_that_starts_with_127_0_0_1
+PASS: test_S6B1_C_name_that_starts_with_localhost
+PASS: test_S6B1_C_number_that_is_not_dotted
+PASS: test_S6B1_C_other_ip_literal
+PASS: test_S6B1_C_remote_name
+PASS: test_S6B1_C_url_that_cannot_be_parsed
+PASS: test_S6B1_C_user_part_before_a_remote_name
+PASS: test_S6B1_D_entry_is_stored_with_no_vector
+PASS: test_S6B1_D_refused_save_ends_within_1_second
+PASS: test_R6_char_is_one_code_point
+PASS: test_R6_long_sentence_is_cut_into_pieces
+PASS: test_S6B2_E_paragraph_split_at_sentence_ends
+PASS: test_S6B2_E_text_of_1500_chars
+PASS: test_S6B2_E_text_of_1501_chars
+PASS: test_S6B2_E_text_of_19_chars
+PASS: test_S6B2_E_text_of_20_chars
+PASS: test_S6B2_E_three_paragraphs_of_700_chars
+PASS: test_S6B2_E_white_space_at_both_ends
+PASS: test_R7_messages_of_a_deleted_chat_file
+PASS: test_S6B2_A_job_ends_done
+PASS: test_S6B2_B_one_unit_vector_for_each_chunk
+PASS: test_S6B2_C_70_chunks_in_batches_of_32
+PASS: test_S6B2_D_newest_file_first
+PASS: test_S6B2_F_key_is_masked_in_the_input
+PASS: test_S6B2_G_cursor_reaches_the_offset
+PASS: test_S6B2_G_only_new_messages_are_sent
+PASS: test_S6B2_G_second_job_sends_nothing
+PASS: test_S6B2_H_new_model_name_builds_vectors_again
+PASS: test_S6B2_J_held_lock_puts_the_job_back
+PASS: test_S6B2_K_expired_running_row_is_claimed_again
+PASS: test_S6B2_G_shortened_chat_file_is_embedded_again
+PASS: test_S6B2_H_index_that_pa_made_gets_the_model_row
+PASS: test_S6B2_I_project_with_no_index_file
+PASS: test_S6B3_A_31_vectors_for_32_inputs
+PASS: test_S6B3_A_address_not_loopback
+PASS: test_S6B3_A_service_off
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 61396)
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 694, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 359, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 763, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 476, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 442, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socket.py", line 738, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [Errno 54] Connection reset by peer
+----------------------------------------
+PASS: test_S6B3_A_status_500
+PASS: test_S6B3_A_timeout
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 61401)
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 694, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 359, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 763, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 476, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 442, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socket.py", line 738, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [Errno 54] Connection reset by peer
+----------------------------------------
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 61404)
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 694, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 359, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 763, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 476, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 442, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socket.py", line 738, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [Errno 54] Connection reset by peer
+----------------------------------------
+PASS: test_S6B3_B_failure_after_a_good_batch
+PASS: test_S6B3_C_later_job_after_service_off
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 61413)
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 694, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 359, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 763, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 476, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 442, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socket.py", line 738, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [Errno 54] Connection reset by peer
+----------------------------------------
+PASS: test_S6B3_C_later_job_sends_only_the_missing_texts
+PASS: test_S6B3_D_meaning_search_false
+PASS: test_S6B3_E_time_limit
+PASS: test_S6B3_F_lost_job_row
+PASS: test_R15_pid_of_another_process
+PASS: test_R15_status_is_not_running
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 61440)
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 694, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 359, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 763, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 476, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 442, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socket.py", line 738, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [Errno 54] Connection reset by peer
+----------------------------------------
+PASS: test_S6B3_G_failure_leaves_a_part_of_the_message
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 61443)
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 694, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 359, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 763, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 476, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 442, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socket.py", line 738, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [Errno 54] Connection reset by peer
+----------------------------------------
+PASS: test_S6B3_G_later_job_embeds_the_missing_chunks
+PASS: test_S6B4_A_compact_in_mode_capture
+PASS: test_S6B4_A_compact_in_mode_live
+PASS: test_S6B4_A_session_end_in_mode_capture
+PASS: test_S6B4_A_session_end_in_mode_live
+PASS: test_S6B4_B_same_hook_twice_changes_nothing
+PASS: test_S6B4_B_second_kind_adds_its_name
+PASS: test_S6B4_C_pre_compact
+PASS: test_S6B4_C_prompt
+PASS: test_S6B4_C_session_start_clear
+PASS: test_S6B4_C_session_start_resume
+PASS: test_S6B4_C_session_start_startup
+PASS: test_S6B4_D_chain_with_no_project
+PASS: test_S6B4_D_no_spawn_leaves_the_job_queued
+PASS: test_S6B4_D_subagent_compact
+PASS: test_S6B4_D_subagent_session_end
+PASS: test_S6B5_D_key_in_a_pattern_is_masked
+PASS: test_S6B5_D_one_pattern_one_request
+PASS: test_S6B5_D_two_patterns_two_requests_in_order
+PASS: test_S6B5_E_mode_word
+PASS: test_S6B5_F_mode_meaning
+PASS: test_S6B5_F_mode_meaning_merges_two_patterns
+PASS: test_S6B5_G_index_with_no_chunks
+PASS: test_S6B5_G_unknown_mode
+PASS: test_R9_complete_long_message_is_covered
+PASS: test_S6B5_A_first_line_has_the_cover
+PASS: test_S6B5_A_mode_hybrid_equals_no_mode
+PASS: test_S6B5_A_partial_message_is_not_covered_but_found
+PASS: test_R10_meaning_list_holds_50_chunks
+PASS: test_R10_no_lowest_score
+PASS: test_S6B5_C_equal_sums_newer_first
+PASS: test_S6B5_C_limit_cuts_the_merged_list
+PASS: test_S6B5_C_message_with_two_chunks_listed_once
+PASS: test_S6B5_C_order_by_rrf_sum
+PASS: test_S6B5_H_p95_at_42000_chunks
+PASS: test_S6B5_B_meaning_snippet_is_the_best_chunk
+PASS: test_S6B5_B_tag_both
+PASS: test_S6B5_B_tag_meaning
+PASS: test_S6B5_B_tag_word
+PASS: test_S6B6_A_service_off
+PASS: test_S6B6_A_status_500
+PASS: test_S6B6_A_timeout
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 61590)
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 694, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 359, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 763, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 476, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 442, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socket.py", line 738, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [Errno 54] Connection reset by peer
+----------------------------------------
+PASS: test_S6B6_A_two_patterns_one_request
+PASS: test_S6B6_A_vector_of_1023_numbers
+PASS: test_S6B6_B_no_hit_with_service_off
+PASS: test_R11_mode_word_wins_over_config_off
+PASS: test_S6B6_C_address_not_loopback
+PASS: test_S6B6_C_config_off
+PASS: test_S6B6_C_model_changed
+PASS: test_S6B6_C_no_model_row_is_not_model_changed
+PASS: test_S6B6_D_mode_meaning_address_not_loopback
+PASS: test_S6B6_D_mode_meaning_config_off
+PASS: test_S6B6_D_mode_meaning_model_changed
+PASS: test_S6B6_D_mode_meaning_service_off
+PASS: test_S6B7_D_changed_guard_line_with_no_table
+PASS: test_S6B7_D_changed_guard_line_with_the_table
+PASS: test_S6B7_D_new_guard_line_with_no_table
+PASS: test_S6B7_D_new_guard_line_with_the_table
+PASS: test_S6B7_C_common_file_with_no_table
+PASS: test_S6B7_C_common_file_with_the_table
+PASS: test_S6B7_C_duplicate_writes_no_row
+PASS: test_S6B7_C_refusal_writes_no_row
+PASS: test_S6B7_E_seeded_entries_and_no_table_still_take_a_save
+PASS: test_S6B7_C_entry_with_a_question
+PASS: test_S6B7_C_entry_with_a_question_and_no_table
+PASS: test_S6B7_A_save_into_a_file_with_the_table
+PASS: test_S6B7_B_failed_save_leaves_no_table
+PASS: test_S6B7_B_save_into_a_file_with_no_table
+PASS: test_S6B8_I_busy_store_file_puts_the_job_back
+PASS: test_S6B8_I_job_runs_after_the_lock_is_free
+PASS: test_S6B8_I_store_file_of_0_bytes
+PASS: test_S6B8_I_store_file_with_no_entries_table
+PASS: test_S6B8_G_expired_running_row_is_claimed_again
+PASS: test_S6B8_D_address_not_loopback
+PASS: test_S6B8_D_bad_answer
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 61947)
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 694, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 359, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 763, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 476, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 442, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socket.py", line 738, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [Errno 54] Connection reset by peer
+----------------------------------------
+PASS: test_S6B8_D_committed_batch_stays
+PASS: test_S6B8_D_nothing_to_embed_with_service_off
+PASS: test_S6B8_D_service_off
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 61960)
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 694, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 359, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 763, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 476, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 442, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socket.py", line 738, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [Errno 54] Connection reset by peer
+----------------------------------------
+PASS: test_S6B8_D_status_500
+PASS: test_S6B8_D_timeout
+PASS: test_S6B8_F_other_files_do_not_change
+PASS: test_S6B8_E_later_drain_gives_the_vector
+PASS: test_S6B8_E_save_starts_no_drain
+PASS: test_S6B8_E_save_that_stores_nothing
+PASS: test_S6B8_E_save_with_address_not_loopback
+PASS: test_S6B8_E_save_with_meaning_search_false
+PASS: test_S6B8_E_save_with_service_off
+PASS: test_S6B8_E_save_with_service_on
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 61996)
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 694, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 359, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 763, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 476, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 442, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socket.py", line 738, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [Errno 54] Connection reset by peer
+----------------------------------------
+PASS: test_S6B8_E_save_with_status_500
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 61999)
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 694, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 359, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 763, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 476, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 442, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socket.py", line 738, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [Errno 54] Connection reset by peer
+----------------------------------------
+PASS: test_S6B8_E_save_with_timeout
+PASS: test_S6B8_E_scope_all_save
+PASS: test_S6B8_E_second_save_adds_no_job
+PASS: test_S6B8_B_active_and_proposed_get_a_vector
+PASS: test_S6B8_B_archived_and_rejected_get_none
+PASS: test_S6B8_B_input_is_masked
+PASS: test_S6B8_B_job_with_null_project_is_not_claimed
+PASS: test_S6B8_B_job_with_unknown_project_is_not_claimed
+PASS: test_S6B8_B_project_1_works_on_the_common_file
+PASS: test_S6B8_B_project_with_no_store_file
+PASS: test_S6B8_B_row_of_another_model_stays
+PASS: test_S6B8_C_40_entries_in_num_order
+PASS: test_S6B8_C_no_entry_no_request
+PASS: test_S6B8_A_missing_table_is_made
+PASS: test_S6B8_A_rebuild_with_meaning_search_false
+PASS: test_S6B8_A_rebuild_with_nothing_to_embed
+PASS: test_S6B8_A_rebuild_with_service_off
+PASS: test_S6B8_A_rebuild_with_service_on
+PASS: test_S6B9_L_critical_line
+PASS: test_S6B9_L_line_in_mode_hybrid
+PASS: test_S6B9_L_line_of_the_best
+PASS: test_S6B9_L_why_that_is_empty_after_cleaning
+PASS: test_S6B9_A_config_off
+PASS: test_S6B9_A_config_off_before_no_vectors
+PASS: test_S6B9_B_entry_that_is_not_active
+PASS: test_S6B9_B_project_then_common_in_num_order
+PASS: test_S6B9_B_words_do_not_change_the_part
+PASS: test_R4_key_in_the_words_is_masked
+PASS: test_S6B9_A_address_not_loopback
+PASS: test_S6B9_A_hybrid
+PASS: test_S6B9_A_no_vectors
+PASS: test_S6B9_A_no_vectors_before_address_rule
+PASS: test_S6B9_A_one_request_with_the_words
+PASS: test_S6B9_A_service_off
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 62140)
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 694, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 359, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 763, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 476, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 442, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socket.py", line 738, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [Errno 54] Connection reset by peer
+----------------------------------------
+PASS: test_S6B9_A_status_500
+PASS: test_S6B9_A_timeout
+PASS: test_S6B9_A_vector_in_the_common_file_only
+PASS: test_S6B9_A_vectors_of_another_model_only
+PASS: test_S6B9_K_held_critical_entry
+PASS: test_S6B9_K_held_entry_is_not_counted
+PASS: test_S6B9_K_held_entry_with_word_and_vector
+PASS: test_S6B9_C_any_token_of_the_words
+PASS: test_S6B9_C_entry_that_is_not_a_candidate
+PASS: test_S6B9_C_meaning_list_holds_50
+PASS: test_S6B9_C_meaning_order_by_dot_product
+PASS: test_S6B9_C_word_in_the_labels
+PASS: test_S6B9_C_word_in_the_why
+PASS: test_S6B9_D_at_most_20
+PASS: test_S6B9_D_entry_in_no_list
+PASS: test_S6B9_D_equal_sums_newer_first
+PASS: test_S6B9_D_order_by_rrf_sum
+PASS: test_S6B9_D_word_only_order
+PASS: test_R2_brief_line_has_no_job_id
+PASS: test_R12_empty_why_is_left_out
+PASS: test_R12_import_status_source_keeps_the_mark
+PASS: test_R12_other_status_source_ends_the_mark
+PASS: test_S6B9_G_imported_on_another_line
+PASS: test_S6B9_G_owner_entry_has_no_mark
+PASS: test_S6B9_G_trust_claude
+PASS: test_S6B9_G_trust_code
+PASS: test_S6B9_G_trust_mark_before_import_mark
+PASS: test_S6B9_G_trust_tool_on_another_line
+PASS: test_S6B9_H_cwd_of_a_registered_project
+PASS: test_S6B9_H_flag_wins
+PASS: test_S6B9_H_no_project
+PASS: test_S6B9_H_session_before_cwd
+PASS: test_S6B9_J_service_off
+PASS: test_S6B9_J_service_on
+PASS: test_S6B9_E_entry_of_a_save_is_printed
+PASS: test_R13_size_counts_bytes
+PASS: test_S6B9_F_critical_entries_that_do_not_fit
+PASS: test_S6B9_F_first_other_line_that_does_not_fit_ends_the_output
+PASS: test_S6B9_F_last_line_is_taken_out_for_the_count_line
+PASS: test_S6B9_F_no_entry_to_print
+PASS: test_S6B9_F_output_of_exactly_4000_bytes
+PASS: test_S6B9_I_no_words
+PASS: test_S6B9_I_two_words_arguments
+PASS: test_S6B9_I_words_with_no_token
+PASS: test_S6B10_A_mode_capture
+PASS: test_S6B10_A_mode_live
+PASS: test_S6B10_B_guard_line_job_stays_queued
+PASS: test_S6B10_B_scan_job_stays_queued
+PASS: test_S6B10_C_skipped_parts
+PASS: test_S6B10_D_limit_and_claim_order
+PASS: test_S6B10_E_service_off_jobs
+PASS: test_S6B10_E_service_off_word_index
+PASS: test_S6B10_F_distill_job_stays_queued
+PASS: test_S6B10_F_one_job_line_for_each_job_and_no_drain_line
+PASS: test_S6B10_F_run_without_no_backup
+FAIL: test_S6B10_G_job_queued_during_the_loop_runs_next
+PASS: test_S6B10_G_key_gets_a_new_job_after_a_waiting_one
+PASS: test_S6B10_G_new_jobs_are_never_queued
+PASS: test_S6B10_G_order_of_the_new_jobs
+PASS: test_S6B10_G_queued_job_not_claimable_blocks_a_new_job
+PASS: test_S6B10_G_running_job_with_live_lease_blocks_a_new_job
+PASS: test_S6B10_G_waiting_job_runs_and_keeps_its_trigger
