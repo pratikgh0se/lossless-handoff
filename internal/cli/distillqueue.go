@@ -337,14 +337,16 @@ func (a *app) spawnDrain(db *sql.DB) {
 // claimable is true of a jobs row q that a drain can claim: ?1 is the time now,
 // ?2 the distill slots of the machine. A scan has 1 slot per session, a
 // guard_line and each index job 1 per project; a running row with an expired
-// lease takes none. An index job needs a registered project and no session.
-const claimable = `q.status = 'queued' AND q.type IN ('distill', 'scan', 'guard_line', 'index_words', 'index_meaning')
+// lease takes none. An index job needs a registered project and no session; only
+// embed_entries also takes project 1, the common file.
+const claimable = `q.status = 'queued' AND q.type IN ('distill', 'scan', 'guard_line', 'index_words', 'index_meaning', 'embed_entries')
 	AND (q.type = 'guard_line' OR q.type IN ('index_words', 'index_meaning') AND q.project_id IN (SELECT id FROM projects WHERE id <> 1)
+		OR q.type = 'embed_entries' AND q.project_id IN (SELECT id FROM projects)
 		OR q.type IN ('distill', 'scan') AND EXISTS (SELECT 1 FROM sessions s WHERE s.sid = q.sid))
 	AND (q.not_before IS NULL OR unixepoch(q.not_before, 'subsec') <= unixepoch(?1, 'subsec'))
 	AND (q.type <> 'distill' OR (SELECT COUNT(*) FROM jobs WHERE type = 'distill' AND status = 'running' AND unixepoch(lease_until, 'subsec') >= unixepoch(?1, 'subsec')) < ?2)
 	AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.type = q.type AND r.status = 'running' AND unixepoch(r.lease_until, 'subsec') >= unixepoch(?1, 'subsec')
-		AND CASE WHEN q.type IN ('guard_line', 'index_words', 'index_meaning') THEN r.project_id IS q.project_id ELSE r.sid IS q.sid END)`
+		AND CASE WHEN q.type IN ('guard_line', 'index_words', 'index_meaning', 'embed_entries') THEN r.project_id IS q.project_id ELSE r.sid IS q.sid END)`
 
 // claimableExists is 1 when a drain can claim a job.
 const claimableExists = "SELECT EXISTS (SELECT 1 FROM jobs q WHERE " + claimable + ")"

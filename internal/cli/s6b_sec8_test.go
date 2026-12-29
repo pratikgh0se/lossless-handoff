@@ -1,0 +1,99 @@
+package cli
+
+import (
+	"testing"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/store"
+)
+
+func s6bExec(t *testing.T, path, query string) {
+	t.Helper()
+	db, err := store.OpenWrite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(query); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// s6bDrain runs `pa job run --drain`.
+func s6bDrain(t *testing.T) {
+	t.Helper()
+	if code, out := f28Pa("job", "run", "--drain"); code != 0 {
+		t.Fatalf("drain: exit %d, %q", code, out)
+	}
+}
+
+const s6bJob = `SELECT status, attempts, result, not_before IS NOT NULL AS later FROM jobs WHERE type = 'embed_entries'`
+
+// SEC4_4: a save whose call failed queues one job of the project.
+func TestSEC4_4_SaveQueuesRepair(t *testing.T) {
+	e := s5Setup(t, "")
+	t.Setenv("PA_EMBED_URL", "http://127.0.0.1:1")
+	s6bSave(t, e, "Rotate the staging certificate each quarter")
+	s6bSave(t, e, "Measure the dashboard latency after the migration")
+	got := f28Rows(t, store.Path(e.home, "common"), "SELECT trigger, status, attempts, sid IS NULL AS nosid FROM jobs WHERE type = 'embed_entries'")
+	if len(got) != 1 || got[0]["trigger"] != `["save"]` || got[0]["status"] != "queued" ||
+		got[0]["attempts"] != int64(0) || got[0]["nosid"] != int64(1) {
+		t.Fatalf("jobs: %v", got)
+	}
+}
+
+// SEC9_6: the job gives the vectors; a busy store file puts it back.
+func TestSEC9_6_EmbedEntries(t *testing.T) {
+	e := s5Setup(t, "")
+	t.Setenv("PA_EMBED_URL", "http://127.0.0.1:1")
+	s6bSave(t, e, "Rotate the staging certificate each quarter")
+
+	lock, err := store.OpenWrite(e.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	tx, err := lock.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s6bDrain(t)
+	if got := f28Rows(t, store.Path(e.home, "common"), s6bJob)[0]; got["status"] != "queued" || got["attempts"] != int64(0) || got["later"] != int64(1) {
+		t.Fatalf("busy: %v", got)
+	}
+	tx.Rollback()
+
+	// The service is still off: the job fails with the reason.
+	s6bExec(t, store.Path(e.home, "common"), "UPDATE jobs SET not_before = NULL WHERE type = 'embed_entries'")
+	s6bDrain(t)
+	if got := f28Rows(t, store.Path(e.home, "common"), s6bJob)[0]; got["status"] != "failed" || got["result"] != "embed_unreachable" {
+		t.Fatalf("off: %v", got)
+	}
+
+	_, stub, bodies := embedStub(t)
+	// embedStub sets its own home: set the home of e again.
+	t.Setenv("PA_HOME", e.home)
+	t.Setenv("PA_EMBED_URL", stub.URL)
+	s6bExec(t, store.Path(e.home, "common"), "UPDATE jobs SET status = 'queued', attempts = 0 WHERE type = 'embed_entries'")
+	s6bDrain(t)
+	if got := f28Rows(t, store.Path(e.home, "common"), s6bJob)[0]; got["status"] != "done" || len(*bodies) != 1 {
+		t.Fatalf("on: %v, %d requests", got, len(*bodies))
+	}
+	if got := f28Rows(t, e.db, "SELECT length(vec) AS n FROM entry_vecs"); len(got) != 1 || got[0]["n"] != int64(4*vecDims) {
+		t.Fatalf("vectors: %v", got)
+	}
+}
+
+// SEC2_3: each run builds the word index again.
+func TestSEC2_3_RebuildEachRun(t *testing.T) {
+	e := s5Setup(t, "")
+	t.Setenv("PA_EMBED_URL", "http://127.0.0.1:1")
+	s6bSave(t, e, "Rotate the staging certificate each quarter")
+	s6bExec(t, e.db, "UPDATE entries SET text = 'Renew the production licence each spring'")
+	s6bDrain(t)
+	s6bIndexed(t, e, "licence")
+
+	s6bDropIndex(t, e)
+	s6bExec(t, store.Path(e.home, "common"), "UPDATE jobs SET status = 'queued', attempts = 0 WHERE type = 'embed_entries'")
+	s6bDrain(t)
+	s6bIndexed(t, e, "licence")
+}

@@ -290,6 +290,9 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		return "", err
 	}
 	res.ID = id
+	if vec == nil && in.fence == nil { // a pa save with no vector (4.4)
+		a.queueEmbed(in.target.ID, in.chain)
+	}
 	if con != nil {
 		a.logEvent("conflict_open", map[string]any{"chain": in.chain, "project": in.target.Prefix, "conflict_id": con.ID,
 			"new_id": id, "old_id": old.id, "type": kind, "reason": why, "score": score})
