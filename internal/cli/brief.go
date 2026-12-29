@@ -129,12 +129,14 @@ func (l *briefLists) best(vec []float32) []*briefEntry {
 	return out[:min(len(out), briefOther)]
 }
 
+const briefSQL = `SELECT id, kind, text, why, priority, trust, changed_at, ` + unreviewedCol + `, v.vec
+	FROM entries e LEFT JOIN entry_vecs v ON v.entry_id = e.id AND v.model = ?
+	WHERE status = 'active' AND hold = 0 ORDER BY num`
+
 // briefEntries reads the active entries of a store file that are not held, in
 // the order of num.
 func (a *app) briefEntries(db *sql.DB) (out []*briefEntry, err error) {
-	rows, err := db.Query(`SELECT id, kind, text, why, priority, trust, changed_at, `+unreviewedCol+`, v.vec
-		FROM entries e LEFT JOIN entry_vecs v ON v.entry_id = e.id AND v.model = ?
-		WHERE status = 'active' AND hold = 0 ORDER BY num`, a.embedModel())
+	rows, err := db.Query(briefSQL, a.embedModel())
 	if err != nil {
 		return nil, err
 	}
@@ -158,8 +160,9 @@ func wordMatches(db *sql.DB, tokens []string, candidates map[string]*briefEntry)
 	if err := db.QueryRow("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'entries_fts')").Scan(&made); err != nil || !made {
 		return nil, err
 	}
+	match := `"` + strings.Join(tokens, `" OR "`) + `"` // a token holds no quote
 	rows, err := db.Query(`SELECT e.id, bm25(entries_fts) FROM entries_fts JOIN entries e ON e.rowid = entries_fts.rowid
-		WHERE entries_fts MATCH ?`, `"`+strings.Join(tokens, `" OR "`)+`"`)
+		WHERE entries_fts MATCH ?`, match)
 	if err != nil {
 		return nil, err
 	}
