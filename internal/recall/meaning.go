@@ -58,9 +58,10 @@ func scan(tx *sql.Tx, vecs [][]float32) (lists [][]near, stored map[chunkOf]bool
 }
 
 // count gives the cover of the index: a message is done when each chunk of its
-// text is stored.
+// text is stored. One of a subagent file gets no chunk, so it is done.
 func count(tx *sql.Tx, stored map[chunkOf]bool) (cover Cover, err error) {
-	rows, err := tx.Query("SELECT id, text FROM msgs WHERE role IN ('user', 'assistant')")
+	rows, err := tx.Query(`SELECT m.id, m.text, EXISTS (SELECT 1 FROM files f WHERE f.path = m.path AND f.agent IS NOT NULL)
+		FROM msgs m WHERE m.role IN ('user', 'assistant')`)
 	if err != nil {
 		return cover, err
 	}
@@ -68,12 +69,13 @@ func count(tx *sql.Tx, stored map[chunkOf]bool) (cover Cover, err error) {
 	for rows.Next() {
 		var id int64
 		var text string
-		if err := rows.Scan(&id, &text); err != nil {
+		var agent bool
+		if err := rows.Scan(&id, &text, &agent); err != nil {
 			return cover, err
 		}
 		done := true
 		for n := range Chunks(text) {
-			done = done && stored[chunkOf{id, n}]
+			done = done && (agent || stored[chunkOf{id, n}])
 		}
 		cover.All++
 		if done {

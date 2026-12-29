@@ -157,3 +157,40 @@ func TestSEC9_7_MeaningCopies(t *testing.T) {
 		t.Fatalf("%v, %v", hits, err)
 	}
 }
+
+// SEC9_2: a subagent message never gets a vector, so it counts as done.
+func TestSEC9_2_CoverOfSubagents(t *testing.T) {
+	db := s6bIndex(t, []string{"the harbour crane is old", "the crane of the quay"}, [][]float32{s6bAxis(1, 0), nil})
+	for _, query := range []string{
+		"INSERT INTO files (path, sid, chain, agent, off, size, mtime) VALUES ('g', 'sid00001', 'c', 'a1', 1, 1, 1)",
+		"INSERT INTO msgs (id, path, line, uuid, ts, role, text) VALUES (9, 'g', 1, 'u9', '2026-12-02T10:09:00Z', 'user', 'a long text of a subagent about the quay')",
+		"INSERT INTO msgs (id, path, line, uuid, ts, role, text) VALUES (10, 'f', 10, 'u10', '2026-12-02T10:10:00Z', 'user', 'a long text of the owner about the quay')",
+	} {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, cover := s6bSearch(t, db, false); cover != (recall.Cover{Done: 2, All: 4}) {
+		t.Errorf("cover %+v", cover)
+	}
+}
+
+// B.1: each hit is masked as of today, also a row of an older mask.
+func TestSECB1_HitsMasked(t *testing.T) {
+	key := "gh" + "p_" + strings.Repeat("A1b2C3d4E5", 3)
+	long := strings.Repeat("the quay is long and old. ", 20)
+	db := s6bIndex(t, []string{"crane " + key, "crane word only " + key, long + "crane " + key + " " + long},
+		[][]float32{s6bAxis(1, 0), nil, nil})
+	q, _ := recall.ParseQuery("crane")
+	for _, vecs := range [][][]float32{nil, {s6bAxis(1, 0)}} {
+		hits, _, err := recall.Search(db, []recall.Query{q}, 20, recall.Chats{}, recall.Meaning{Vecs: vecs})
+		if err != nil || len(hits) != 3 {
+			t.Fatalf("hits %v, err %v", hits, err)
+		}
+		for _, h := range hits {
+			if !strings.Contains(h.Snippet, "crane") || !strings.Contains(h.Snippet, "[REDACTED:github]") || strings.Contains(h.Snippet, key) {
+				t.Errorf("%s [%s]: %q", h.ID, h.Tag, h.Snippet)
+			}
+		}
+	}
+}

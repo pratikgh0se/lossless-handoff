@@ -271,7 +271,8 @@ func (c Chats) before(a, b string) bool {
 	return x != "" && (y == "" || x < y)
 }
 
-// snippet gives the printable text of a hit, or for a long one a part of at
+// snippet gives the printable text of a hit, masked again, because an older mask
+// can have made the row. The text is whole, or for a long one a part of at
 // most snippetAt bytes: for a meaning hit the start of its best chunk, else the
 // part that holds the first match of the first token. That token
 // is of the first query that the row matches, also when the row is not in the
@@ -281,15 +282,15 @@ func snippet(tx *sql.Tx, f *found, queries []Query) (string, error) {
 	if err := tx.QueryRow("SELECT text FROM msgs WHERE id = ?", f.rowid).Scan(&text); err != nil {
 		return "", err
 	}
+	masked := owner.Mask(text)
 	if !f.word {
 		// The job cut the masked text into chunks.
-		text = owner.Mask(text)
-		if chunks := Chunks(text); f.chunk < len(chunks) {
-			text = chunks[f.chunk]
+		if chunks := Chunks(masked); f.chunk < len(chunks) {
+			masked = chunks[f.chunk]
 		}
-		return window(owner.Printable(text, false), 0), nil
+		return window(owner.Printable(masked, false), 0), nil
 	}
-	flat := owner.Printable(text, false)
+	flat := owner.Printable(masked, false)
 	if len(flat) <= snippetAt {
 		return flat, nil
 	}
@@ -315,7 +316,7 @@ func snippet(tx *sql.Tx, f *found, queries []Query) (string, error) {
 	for match < len(text) && match < len(marked) && text[match] == marked[match] {
 		match++
 	}
-	at := len(owner.Printable(text[:match], false))
+	at := len(owner.Printable(owner.Mask(text[:match]), false))
 	return window(flat, at-lead), nil
 }
 

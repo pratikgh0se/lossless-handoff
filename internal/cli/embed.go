@@ -21,6 +21,7 @@ import (
 	"unicode"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/config"
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 )
 
 const (
@@ -88,8 +89,8 @@ func embedReason(err error) string {
 
 func (a *app) embedModel() string { return cmp.Or(os.Getenv("PA_EMBED_MODEL"), "bge-m3") }
 
-// embed gives the unit vector of text (J.4), or nil when the meaning part is
-// off or fails.
+// embed gives the unit vector of the masked text (J.4), or nil when the meaning
+// part is off or fails.
 func (a *app) embed(text, chain string) []float32 {
 	on, err := config.MeaningSearch(a.home)
 	if err == nil && !on {
@@ -99,7 +100,7 @@ func (a *app) embed(text, chain string) []float32 {
 		a.logEvent("embed_fail", map[string]any{"chain": chain})
 		return nil
 	}
-	vec, err := a.requestVec(text)
+	vec, err := a.requestVec(owner.Mask(text))
 	if err != nil {
 		a.logEvent("embed_fail", map[string]any{"chain": chain, "reason": embedReason(err)})
 		return nil

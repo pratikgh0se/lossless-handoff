@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -133,6 +134,16 @@ func TestSEC4_4_SaveKeepAlive(t *testing.T) {
 	}
 	want := []map[string]any{{"model": "bge-m3", "input": []any{"task\nwhy"}, "keep_alive": "30m"}}
 	if !reflect.DeepEqual(*bodies, want) {
+		t.Fatalf("bodies: %v", *bodies)
+	}
+}
+
+// SEC9_4: the text of a save is masked before the call, as the job does.
+func TestSEC9_4_SaveMasked(t *testing.T) {
+	a, stub, bodies := embedStub(t)
+	t.Setenv("PA_EMBED_URL", stub.URL)
+	a.embed("the key is\n"+"gh"+"p_"+strings.Repeat("A1b2C3d4E5", 3), "c1")
+	if len(*bodies) != 1 || !reflect.DeepEqual((*bodies)[0]["input"], []any{"the key is\n[REDACTED:github]"}) {
 		t.Fatalf("bodies: %v", *bodies)
 	}
 }
