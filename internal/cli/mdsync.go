@@ -1,0 +1,270 @@
+package cli
+
+import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/config"
+	"github.com/pratikgh0se/lossless-handoff/internal/logx"
+	"github.com/pratikgh0se/lossless-handoff/internal/mdsync"
+	"github.com/pratikgh0se/lossless-handoff/internal/paths"
+	"github.com/pratikgh0se/lossless-handoff/internal/store"
+)
+
+const (
+	scratchGuard = "scratch_guard"
+	localMD      = "CLAUDE.local.md"
+)
+
+// mdTarget is an md file and its project; root is "" for the user file.
+type mdTarget struct {
+	project                 int64
+	prefix, key, root, path string
+}
+
+// syncMD runs md sync for the user file and the file of every project (10.4).
+// A refusal is a state of the file, not an error.
+func (a *app) syncMD() error {
+	mode, err := config.Mode(a.home)
+	if err != nil || mode != "live" {
+		return err
+	}
+	targets, err := a.mdTargets()
+	if err != nil {
+		return err
+	}
+	for _, t := range targets {
+		if err := a.syncFile(t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *app) mdTargets() ([]mdTarget, error) {
+	claude, err := paths.ClaudeHome()
+	if err != nil {
+		return nil, err
+	}
+	db, err := store.OpenRead(store.Path(a.home, "common"))
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	rows, err := store.Rows(db, "SELECT id, prefix, project_key, root FROM projects ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	var targets []mdTarget
+	for _, r := range rows {
+		text := rowText(r)
+		t := mdTarget{project: r["id"].(int64), prefix: text("prefix"), key: text("project_key"),
+			path: filepath.Join(claude, "CLAUDE.md")}
+		if t.project != 1 {
+			t.root = text("root")
+			path, _, err := mdRow(db, t.project)
+			if err != nil {
+				return nil, err
+			}
+			if path == "" {
+				path = filepath.Join(t.root, localMD)
+			}
+			t.path = path
+		}
+		targets = append(targets, t)
+	}
+	return targets, nil
+}
+
+// mdRow gives the md_files row of a project; path is "" with no row.
+func mdRow(db store.Querier, project int64) (path, state string, err error) {
+	rows, err := store.Rows(db, "SELECT path, state FROM md_files WHERE project_id = ? ORDER BY synced_at DESC, path LIMIT 1", project)
+	if err != nil || len(rows) == 0 {
+		return "", "", err
+	}
+	return rowText(rows[0])("path"), rowText(rows[0])("state"), nil
+}
+
+// lockMD keeps other pa processes away from one md file.
+func (a *app) lockMD(path string) (unlock func(), err error) {
+	name := fmt.Sprintf("md-%x.lock", sha256.Sum256([]byte(path)))
+	f, err := os.OpenFile(filepath.Join(a.home, "tmp", name), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
+func (a *app) criticalEntries(key string) ([]mdsync.Entry, error) {
+	path := store.Path(a.home, key)
+	if !slices.Contains(a.files, path) {
+		return nil, nil // no store file yet
+	}
+	db, err := store.OpenRead(path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	rows, err := store.Rows(db, "SELECT id, text, why FROM entries WHERE status = 'active' AND priority = 'critical' ORDER BY num")
+	if err != nil {
+		return nil, err
+	}
+	var out []mdsync.Entry
+	for _, r := range rows {
+		text := rowText(r)
+		out = append(out, mdsync.Entry{ID: text("id"), Text: text("text"), Why: text("why")})
+	}
+	return out, nil
+}
+
+func (a *app) syncFile(t mdTarget) error {
+	unlock, err := a.lockMD(t.path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// Read under the lock, so that a run that waited has the entries of now.
+	entries, err := a.criticalEntries(t.key)
+	if err != nil {
+		return err
+	}
+	f := mdsync.File{Path: t.path, Entries: entries, Backups: filepath.Join(a.home, "backups"), Key: t.key, Now: a.now}
+	if ms, err := strconv.Atoi(os.Getenv("PA_MD_SYNC_PAUSE_MS")); err == nil && ms >= 1 && ms <= 10000 && a.scratchHome() {
+		f.Pause = time.Duration(ms) * time.Millisecond
+	}
+	var r mdsync.Result
+	switch {
+	case f.Idle() || t.root != "" && shadowsAgents(t):
+	case a.guarded(t.path):
+		r.State = scratchGuard
+	default:
+		r = f.Sync()
+	}
+	a.logSync(t, r)
+	if r.State == mdsync.OK && t.root != "" && filepath.Base(t.path) == localMD {
+		if err := excludeLocal(t.root); err != nil {
+			a.logEvent("error", map[string]any{"message": err.Error()})
+		}
+	}
+	return a.setMDRow(t, r)
+}
+
+// guarded reports a target that the scratch guard keeps: PA_HOME is under a
+// scratch root and the file is not.
+func (a *app) guarded(path string) bool {
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		path = filepath.Join(dir, filepath.Base(path))
+	}
+	return a.scratchHome() && !paths.Scratch(path)
+}
+
+// scratchHome reports a PA_HOME under a scratch root, also one that is a scratch
+// root itself: the test of a file in it.
+func (a *app) scratchHome() bool { return paths.Scratch(filepath.Join(a.home, "config.json")) }
+
+// shadowsAgents reports a missing project file that would stop Claude Code from
+// reading an AGENTS.md (10.4).
+func shadowsAgents(t mdTarget) bool {
+	if _, err := os.Lstat(t.path); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	claude, _ := paths.ClaudeHome()
+	user := filepath.Join(claude, "CLAUDE.md")
+	agents := false
+	for dir := t.root; ; dir = filepath.Dir(dir) {
+		has := func(name string) bool {
+			path := filepath.Join(dir, name)
+			_, err := os.Stat(path)
+			return err == nil && path != user
+		}
+		if has("CLAUDE.md") || has(".claude/CLAUDE.md") || has(localMD) {
+			return false
+		}
+		agents = agents || has("AGENTS.md") || has(".claude/AGENTS.md")
+		if dir == filepath.Dir(dir) {
+			return agents
+		}
+	}
+}
+
+func (a *app) logSync(t mdTarget, r mdsync.Result) {
+	log := func(ev string, more map[string]any) {
+		more["file"], more["project"] = t.path, t.prefix
+		a.logEvent(ev, more)
+	}
+	if r.Err != nil {
+		a.logEvent("error", map[string]any{"message": "md sync: " + r.Err.Error()})
+	}
+	if r.State == mdsync.MarkersBad {
+		log("md_markers_bad", map[string]any{})
+	}
+	if !r.Wrote {
+		return
+	}
+	for _, id := range r.Restored {
+		log("md_line_restored", map[string]any{"entry_id": id})
+	}
+	// No byte outside the section changes, so both values are that of the new file.
+	log("md_sync", map[string]any{"lines": r.Lines, "outside_sha_before": r.Outside, "outside_sha_after": r.Outside})
+}
+
+// excludeLocal adds CLAUDE.local.md to .git/info/exclude of a repo whose .git is
+// a folder.
+func excludeLocal(root string) error {
+	git := filepath.Join(root, ".git")
+	if info, err := os.Stat(git); err != nil || !info.IsDir() {
+		return nil
+	}
+	path := filepath.Join(git, "info", "exclude")
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if slices.Contains(strings.Split(string(data), "\n"), localMD) {
+		return nil
+	}
+	line := localMD + "\n"
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		line = "\n" + line
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(line)
+	return errors.Join(err, f.Close())
+}
+
+// setMDRow sets the md_files row. A run with nothing to manage makes no row.
+func (a *app) setMDRow(t mdTarget, r mdsync.Result) error {
+	db, err := store.OpenWrite(store.Path(a.home, "common"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	now := a.now.Format(logx.TimeFormat)
+	if r.State == "" {
+		_, err = db.Exec("UPDATE md_files SET synced_at = ? WHERE path = ?", now, t.path)
+		return err
+	}
+	_, err = db.Exec(`INSERT INTO md_files (path, project_id, sha256, synced_at, state) VALUES (?, ?, NULLIF(?, ''), ?, ?)
+		ON CONFLICT (path) DO UPDATE SET project_id = excluded.project_id, sha256 = COALESCE(excluded.sha256, sha256),
+		synced_at = excluded.synced_at, state = excluded.state`, t.path, t.project, r.SHA, now, r.State)
+	return err
+}

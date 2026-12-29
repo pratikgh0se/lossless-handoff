@@ -123,7 +123,8 @@ func nearest(cands []candidate, kind string, tokens []string, vec []float32) *ra
 	return &best
 }
 
-type projectInfo struct{ root, name, md string }
+// mdPath is the path of the md_files row of the project, "" with no row.
+type projectInfo struct{ root, name, md, mdPath string }
 
 func (a *app) projectInfo(id int64) (p projectInfo, err error) {
 	db, err := store.OpenRead(store.Path(a.home, "common"))
@@ -133,6 +134,10 @@ func (a *app) projectInfo(id int64) (p projectInfo, err error) {
 	defer db.Close()
 	err = db.QueryRow("SELECT root, name, COALESCE(md_file, '') FROM projects WHERE id = ?", id).Scan(&p.root, &p.name, &p.md)
 	p.name = owner.Clean(p.name)
+	if err != nil {
+		return p, err
+	}
+	p.mdPath, _, err = mdRow(db, id)
 	return p, err
 }
 
@@ -142,6 +147,42 @@ type mdLine struct {
 	line             int
 }
 
+// unmarkedLines are the lines of the sections of data that have no marker of an
+// entry, each with its line number and its text.
+func unmarkedLines(data string) (out []mdLine) {
+	inside := false
+	for i, line := range strings.Split(data, "\n") {
+		switch {
+		case strings.Contains(line, "plot-armor:begin"):
+			inside = true
+			continue
+		case strings.Contains(line, "plot-armor:end"):
+			inside = false
+		}
+		text := strings.TrimLeft(strings.TrimSpace(line), "-*# ")
+		if inside && text != "" && !strings.Contains(line, "<!-- pa:") {
+			out = append(out, mdLine{line: i + 1, text: text})
+		}
+	}
+	return out
+}
+
+// mdFiles are the files of the text check: the user file and, for a project
+// target, its file of the md_files row, else the files it can have.
+func mdFiles(home string, p projectInfo, common bool) []string {
+	files := []string{filepath.Join(home, "CLAUDE.md")}
+	switch {
+	case common:
+	case p.mdPath != "":
+		files = append(files, p.mdPath)
+	case p.md != "":
+		files = append(files, filepath.Join(p.root, p.md))
+	default:
+		files = append(files, filepath.Join(p.root, "CLAUDE.md"), filepath.Join(p.root, "CLAUDE.local.md"))
+	}
+	return files
+}
+
 // mdLines is the text check of 4.7 on the unmarked lines of the user section
 // and, for a project target, of its section.
 func (a *app) mdLines(in *stored, p projectInfo, common bool) (dup, against *mdLine, err error) {
@@ -149,16 +190,7 @@ func (a *app) mdLines(in *stored, p projectInfo, common bool) (dup, against *mdL
 	if err != nil {
 		return nil, nil, err
 	}
-	files := []string{filepath.Join(home, "CLAUDE.md")}
-	if !common {
-		names := []string{p.md}
-		if p.md == "" {
-			names = []string{"CLAUDE.md", "CLAUDE.local.md"}
-		}
-		for _, n := range names {
-			files = append(files, filepath.Join(p.root, n))
-		}
-	}
+	files := mdFiles(home, p, common)
 	neg := textrules.Negative(in.args.text)
 	ruled := in.args.kind == "rule" || in.args.kind == "decision"
 	for _, f := range files {
@@ -169,21 +201,9 @@ func (a *app) mdLines(in *stored, p projectInfo, common bool) (dup, against *mdL
 		if err != nil {
 			return nil, nil, err
 		}
-		inside := false
-		for i, line := range strings.Split(string(data), "\n") {
-			switch {
-			case strings.Contains(line, "plot-armor:begin"):
-				inside = true
-				continue
-			case strings.Contains(line, "plot-armor:end"):
-				inside = false
-			}
-			text := strings.TrimLeft(strings.TrimSpace(line), "-*# ")
-			if !inside || text == "" || strings.Contains(line, "<!-- pa:") {
-				continue
-			}
-			tokens := textrules.Tokens(text)
-			m := mdLine{file: filepath.Base(f), line: i + 1, text: owner.Clean(text)}
+		for _, u := range unmarkedLines(string(data)) {
+			text, tokens := u.text, textrules.Tokens(u.text)
+			m := mdLine{file: filepath.Base(f), line: u.line, text: owner.Clean(text)}
 			switch {
 			case textrules.Duplicate(in.args.text, in.tokens, text, tokens):
 				if m.flag = "md_duplicate"; dup == nil {

@@ -1,0 +1,230 @@
+package mdsync
+
+import (
+	"bytes"
+	"cmp"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// The states of md_files.
+const (
+	OK          = "ok"
+	MarkersBad  = "markers_bad"
+	WriteFailed = "write_failed"
+)
+
+const (
+	maxSize     = 1 << 20
+	keptBackups = 30
+)
+
+// File is one md file to sync.
+type File struct {
+	Path    string
+	Entries []Entry // the active critical entries of its store, in num order
+	Backups string  // the folder of the backups
+	Key     string  // the project key in a backup name
+	Now     time.Time
+	Pause   time.Duration // a test seam, directly before the last check
+}
+
+// Result is what one sync did.
+type Result struct {
+	State    string // "" when there is nothing to manage
+	SHA      string // of the file, with State OK
+	Wrote    bool
+	Lines    int
+	Restored []string
+	Outside  string // the sha256 of the file outside its section, when written
+	Err      error  // why State is WriteFailed
+}
+
+// Idle reports a file with nothing to manage: its store has no entry and the
+// file has no marker.
+func (f File) Idle() bool {
+	if len(f.Entries) > 0 {
+		return false
+	}
+	if info, err := os.Stat(f.Path); err != nil || !info.Mode().IsRegular() {
+		return true
+	}
+	data, err := os.ReadFile(f.Path)
+	return err == nil && !bytes.Contains(data, []byte("plot-armor:"))
+}
+
+var errChanged = errors.New("the file changed during the sync")
+
+// Sync writes the section of the file. The caller holds the lock of the file.
+func (f File) Sync() Result {
+	r, err := f.try()
+	if errors.Is(err, errChanged) {
+		r, err = f.try()
+	}
+	if err != nil {
+		return Result{State: WriteFailed, Err: err}
+	}
+	return r
+}
+
+// read gives the bytes and the mode of the file; info is nil when it is absent.
+// It refuses a file that a rename must not replace.
+func read(path string) (data []byte, info fs.FileInfo, err error) {
+	info, err = os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	stat, _ := info.Sys().(*syscall.Stat_t)
+	switch {
+	case !info.Mode().IsRegular():
+		return nil, nil, errors.New("not a regular file")
+	case info.Mode().Perm()&0o200 == 0:
+		return nil, nil, errors.New("no write bit for the owner")
+	case stat != nil && stat.Nlink > 1:
+		return nil, nil, errors.New("more than one hard link")
+	case info.Size() > maxSize:
+		return nil, nil, errors.New("over 1 MB")
+	}
+	// A file system that ignores letter case finds the file under another name.
+	names, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return nil, nil, err
+	}
+	if !slices.ContainsFunc(names, func(e fs.DirEntry) bool { return e.Name() == filepath.Base(path) }) {
+		return nil, nil, errors.New("another letter case")
+	}
+	data, err = os.ReadFile(path)
+	return data, info, err
+}
+
+func (f File) try() (Result, error) {
+	old, info, err := read(f.Path)
+	if err != nil {
+		return Result{}, err
+	}
+	b, ok := rebuild(old, f.Entries)
+	if !ok {
+		return Result{State: MarkersBad}, nil
+	}
+	r := Result{State: OK, SHA: fmt.Sprintf("%x", sha256.Sum256(b.data)), Lines: b.lines, Restored: b.restored}
+	if info != nil && bytes.Equal(old, b.data) {
+		return r, nil
+	}
+	r.Wrote, r.Outside = true, fmt.Sprintf("%x", sha256.Sum256(b.outside))
+	return r, f.replace(old, info, b.data)
+}
+
+// replace renames a temp file with data over the file, after a backup of old.
+// The temp file comes first: a folder that takes none gets no backup.
+func (f File) replace(old []byte, info fs.FileInfo, data []byte) error {
+	mode := fs.FileMode(0o644)
+	if info != nil {
+		mode = info.Mode().Perm()
+	}
+	temp, err := os.CreateTemp(filepath.Dir(f.Path), ".pa-md-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name()) // nothing to remove after the rename
+	_, err = temp.Write(data)
+	if err := errors.Join(err, temp.Chmod(mode), temp.Sync(), temp.Close()); err != nil {
+		return err
+	}
+	if info != nil {
+		if err := f.backup(old); err != nil {
+			return err
+		}
+	}
+	time.Sleep(f.Pause)
+	now, nowInfo, err := read(f.Path)
+	if err != nil {
+		return err
+	}
+	if (info == nil) != (nowInfo == nil) || !bytes.Equal(old, now) {
+		return errChanged
+	}
+	return os.Rename(temp.Name(), f.Path)
+}
+
+// backup stores data under a new name and keeps the newest keptBackups of the
+// file.
+func (f File) backup(data []byte) error {
+	if err := os.Mkdir(f.Backups, 0o700); err == nil {
+		if err := os.Chmod(f.Backups, 0o700); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	head := "claude-md-" + f.Key + "-" + filepath.Base(f.Path) + "-"
+	names, err := backupsOf(f.Backups, head)
+	if err != nil {
+		return err
+	}
+	ts := f.Now.Format("20060102T150405Z")
+	next := 1
+	for _, n := range names {
+		if n.ts == ts {
+			next = max(next, n.n+1)
+		}
+	}
+	name := head + ts + ".md"
+	if next > 1 {
+		name = head + ts + "-" + strconv.Itoa(next) + ".md"
+	}
+	out, err := os.OpenFile(filepath.Join(f.Backups, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(data)
+	if err := errors.Join(err, out.Chmod(0o600), out.Sync(), out.Close()); err != nil {
+		os.Remove(out.Name())
+		return err
+	}
+	names = append(names, backupName{name, ts, next})
+	slices.SortFunc(names, func(x, y backupName) int { return cmp.Or(strings.Compare(x.ts, y.ts), cmp.Compare(x.n, y.n)) })
+	for _, n := range names[:max(0, len(names)-keptBackups)] {
+		if err := os.Remove(filepath.Join(f.Backups, n.name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type backupName struct {
+	name, ts string
+	n        int // 1 with no suffix
+}
+
+var backupRest = regexp.MustCompile(`^([0-9]{8}T[0-9]{6}Z)(?:-([0-9]+))?\.md$`)
+
+func backupsOf(dir, head string) (out []backupName, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		rest, ok := strings.CutPrefix(e.Name(), head)
+		if m := backupRest.FindStringSubmatch(rest); ok && m != nil {
+			n, err := strconv.Atoi(cmp.Or(m[2], "1"))
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, backupName{e.Name(), m[1], n})
+		}
+	}
+	return out, nil
+}
