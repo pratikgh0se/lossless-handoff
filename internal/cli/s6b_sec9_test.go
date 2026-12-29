@@ -81,3 +81,23 @@ func TestSEC3_3_BriefCap(t *testing.T) {
 		t.Fatalf("%d lines, last %q, %v", len(got), got[len(got)-1], err)
 	}
 }
+
+// SEC9_5: the constant 60 puts two second places before a first and a fourth one.
+func TestSEC9_5_BriefConstant(t *testing.T) {
+	e := s6bBriefEnv(t)
+	_, stub, _ := embedStub(t)
+	// embedStub sets its own home: set the home of e again.
+	t.Setenv("PA_HOME", e.home)
+	t.Setenv("PA_EMBED_URL", stub.URL)
+	// A shorter text is a better word match. The places of the meaning list: 4, 2, 1, 3.
+	text := "harbour crane"
+	for i, near := range []float32{0.6, 0.8, 0.9, 0.7} {
+		s6bEntry(t, e, i+1, "normal", text, "")
+		s6bExec(t, e.db, fmt.Sprintf("INSERT INTO entry_vecs VALUES ('T-D%d', 'bge-m3', x'%x')", i+1, encodeVec(s6bAxis(near, 0))))
+		text += " beside the old quay"
+	}
+	got := s6bBrief(t, e)
+	if len(got) != 5 || !strings.HasPrefix(got[2], "- T-D2 ") || !strings.HasPrefix(got[3], "- T-D1 ") {
+		t.Fatalf("got %q", got)
+	}
+}

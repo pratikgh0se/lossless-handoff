@@ -3,6 +3,7 @@ package cli
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
@@ -57,7 +58,11 @@ func TestSEC9_6_EmbedEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	start := time.Now()
 	s6bDrain(t)
+	if took := time.Since(start); took > 3*time.Second { // the wait is 1 s
+		t.Errorf("busy: %v", took)
+	}
 	if got := f28Rows(t, store.Path(e.home, "common"), s6bJob)[0]; got["status"] != "queued" || got["attempts"] != int64(0) || got["later"] != int64(1) {
 		t.Fatalf("busy: %v", got)
 	}
@@ -145,5 +150,36 @@ func TestSEC9_6_VectorOfPresentText(t *testing.T) {
 	var left int
 	if err := tx.QueryRow("SELECT COUNT(*) FROM entry_vecs").Scan(&left); err != nil || left != 0 {
 		t.Fatalf("%d vectors of the old line, %v", left, err)
+	}
+}
+
+// SEC9_4: the job masks the whole text of an entry. SEC7_7: a job that lost its
+// row during the call stores nothing.
+func TestSEC9_6_EntriesMaskAndFence(t *testing.T) {
+	e := s5Setup(t, "")
+	t.Setenv("PA_EMBED_URL", "http://127.0.0.1:1")
+	s6bSave(t, e, "Rotate the staging certificate each quarter") // queues the job
+	s6bExec(t, e.db, "UPDATE entries SET status = 'archived' WHERE num = 1")
+	s6bEntry(t, e, 9, "normal", "Paint the dock", "gh"+"p_"+strings.Repeat("A1b2C3d4E5", 3))
+	common := store.Path(e.home, "common")
+	lose := true
+	bodies := meaningStub(t, func(inputs []any) any {
+		if lose {
+			s6bExec(t, common, "UPDATE jobs SET attempts = attempts + 1 WHERE type = 'embed_entries'")
+		}
+		return meaningVecs(len(inputs))
+	})
+	for _, want := range []int{0, 1} {
+		s6bExec(t, common, "UPDATE jobs SET status = 'queued', attempts = 0, lease_until = NULL WHERE type = 'embed_entries'")
+		s6bDrain(t)
+		if got := f28Rows(t, e.db, "SELECT entry_id FROM entry_vecs"); len(got) != want {
+			t.Fatalf("lost row %v: vectors %v", lose, got)
+		}
+		lose = false
+	}
+	for _, body := range *bodies {
+		if got := body["input"].([]any); len(got) != 1 || got[0] != "Paint the dock\n[REDACTED:github]" {
+			t.Errorf("input %q", got)
+		}
 	}
 }

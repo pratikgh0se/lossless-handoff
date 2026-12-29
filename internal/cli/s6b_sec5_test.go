@@ -194,3 +194,33 @@ func TestSECB1_HitsMasked(t *testing.T) {
 		}
 	}
 }
+
+// SEC9_7: a declined chat gives no meaning hit, also after a merge.
+func TestSEC9_7_MeaningDeclined(t *testing.T) {
+	db := s6bIndex(t, []string{"lifting gear must be replaced"}, [][]float32{s6bAxis(1, 0)})
+	q, _ := recall.ParseQuery("crane")
+	for name, want := range map[string]struct {
+		chats recall.Chats
+		hits  int
+	}{
+		"shown":    {recall.Chats{}, 1},
+		"declined": {recall.Chats{Declined: map[string]bool{"c": true}}, 0},
+		"merged":   {recall.Chats{Declined: map[string]bool{"d": true}, Chain: map[string]string{"sid00001": "d"}}, 0},
+	} {
+		hits, _, err := recall.Search(db, []recall.Query{q}, 20, want.chats, recall.Meaning{Vecs: [][]float32{s6bAxis(1, 0)}})
+		if err != nil || len(hits) != want.hits {
+			t.Errorf("%s: %v, %v", name, hits, err)
+		}
+	}
+}
+
+// B.1: the snippet of a hit of the meaning list only.
+func TestSECB1_MeaningHitMasked(t *testing.T) {
+	key := "gh" + "p_" + strings.Repeat("A1b2C3d4E5", 3)
+	db := s6bIndex(t, []string{"lifting gear " + key}, [][]float32{s6bAxis(1, 0)})
+	q, _ := recall.ParseQuery("crane")
+	hits, _, err := recall.Search(db, []recall.Query{q}, 20, recall.Chats{}, recall.Meaning{Vecs: [][]float32{s6bAxis(1, 0)}})
+	if err != nil || len(hits) != 1 || hits[0].Tag != "meaning" || hits[0].Snippet != "lifting gear [REDACTED:github]" {
+		t.Fatalf("%v, %v", hits, err)
+	}
+}
