@@ -60,17 +60,7 @@ func (a *app) indexMeaning(db *sql.DB, j *job) error {
 	if err != nil {
 		return err
 	}
-	err = a.embedChunks(index, chunks, files, fence, deadline)
-	if errors.Is(err, errCallFailed) {
-		reason := embedReason(err)
-		a.logEvent("embed_fail", map[string]any{"job_id": j.id, "reason": reason})
-		// Fenced: a job that lost its row changes nothing, and runJob logs lease_lost.
-		if _, dbErr := db.Exec("UPDATE jobs SET result = ? WHERE id = ? AND status = 'running' AND pid = ? AND attempts = ?",
-			reason, j.id, j.pid, j.attempts); dbErr != nil {
-			return dbErr
-		}
-	}
-	return err
+	return a.callFailed(db, j, a.embedChunks(index, chunks, files, fence, deadline))
 }
 
 // openMeaning opens the index file at path, or gives nil when the job has
