@@ -242,22 +242,8 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		store.ContentHash(s.kind, s.text, s.why, res.Priority, "proposed", hold, 1)); err != nil {
 		return "", err
 	}
-	if s.quote != "" {
-		if err := addSource(exec, id, s.quote, in.sourceID, in.sourceKind, in.verified, now); err != nil {
-			return "", err
-		}
-	}
-	for _, to := range in.depends {
-		if _, err := exec.Exec(`INSERT OR IGNORE INTO links (from_id, to_id, type, created_at, source)
-			VALUES (?, ?, 'depends_on', ?, 'pa_save')`, id, to, now); err != nil {
-			return "", err
-		}
-	}
-	if vec != nil {
-		if _, err := exec.Exec("INSERT INTO entry_vecs (entry_id, model, vec) VALUES (?, ?, ?)",
-			id, a.embedModel(), encodeVec(vec)); err != nil {
-			return "", err
-		}
+	if err := a.entryParts(exec, id, in, vec, now); err != nil {
+		return "", err
 	}
 
 	var con *conflict
@@ -304,15 +290,24 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		return "", err
 	}
 	res.ID = id
-	if con != nil {
-		a.logEvent("conflict_open", map[string]any{"chain": in.chain, "project": in.target.Prefix, "conflict_id": con.ID,
-			"new_id": id, "old_id": old.id, "type": kind, "reason": why, "score": score})
-	}
-	if q != nil {
-		a.logEvent("question", map[string]any{"chain": in.chain, "project": in.target.Prefix, "question_id": q.ID,
-			"entry_id": id, "reasons": q.Reasons})
-	}
+	a.afterStore(in, res, why, score)
 	return "", nil
+}
+
+// afterStore logs what the commit of an entry opened, and queues the repair of a
+// pa save with no vector (4.4).
+func (a *app) afterStore(in *stored, res *saveResult, why string, score float64) {
+	if res.Verifier.Meaning != "on" && in.fence == nil {
+		a.queueEmbed(in.target.ID, in.chain)
+	}
+	if con, ok := res.Conflict.(*conflict); ok {
+		a.logEvent("conflict_open", map[string]any{"chain": in.chain, "project": in.target.Prefix, "conflict_id": con.ID,
+			"new_id": res.ID, "old_id": con.With, "type": con.Type, "reason": why, "score": score})
+	}
+	if q, ok := res.Ask.(*question); ok {
+		a.logEvent("question", map[string]any{"chain": in.chain, "project": in.target.Prefix, "question_id": q.ID,
+			"entry_id": res.ID, "reasons": q.Reasons})
+	}
 }
 
 // duplicateOf tells if c is a duplicate of the save, in any status (4.7).
@@ -416,6 +411,53 @@ func textFlags(in *stored, flags []string, cands []candidate, vec []float32, mdD
 		}
 	}
 	return flags, details, true
+}
+
+// entryParts writes what belongs to the new entry id in other tables: its word
+// index row, its source, its depends_on links and its vector.
+func (a *app) entryParts(exec execer, id string, in *stored, vec []float32, now string) error {
+	if err := indexEntry(exec, id); err != nil {
+		return err
+	}
+	if quote := in.args.quote; quote != "" {
+		if err := addSource(exec, id, quote, in.sourceID, in.sourceKind, in.verified, now); err != nil {
+			return err
+		}
+	}
+	for _, to := range in.depends {
+		if _, err := exec.Exec(`INSERT OR IGNORE INTO links (from_id, to_id, type, created_at, source)
+			VALUES (?, ?, 'depends_on', ?, 'pa_save')`, id, to, now); err != nil {
+			return err
+		}
+	}
+	if vec == nil {
+		return nil
+	}
+	_, err := exec.Exec("INSERT INTO entry_vecs (entry_id, model, vec) VALUES (?, ?, ?)", id, a.embedModel(), encodeVec(vec))
+	return err
+}
+
+// indexEntry writes the entries_fts row of the new entry id in the transaction
+// that inserted it (LLD 4.4). A file with no table gets it, built for all entries.
+func indexEntry(exec execer, id string) error {
+	var tables int
+	if err := exec.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE name = 'entries_fts'").Scan(&tables); err != nil {
+		return err
+	}
+	if tables == 0 {
+		return rebuildFTS(exec) // the build has the new row
+	}
+	_, err := exec.Exec("INSERT INTO entries_fts (rowid, text, why, labels) SELECT rowid, text, why, labels FROM entries WHERE id = ?", id)
+	return err
+}
+
+// rebuildFTS makes a missing entries_fts and builds it again from entries.
+func rebuildFTS(exec execer) error {
+	if _, err := exec.Exec(store.FTSIfMissing); err != nil {
+		return err
+	}
+	_, err := exec.Exec("INSERT INTO entries_fts(entries_fts) VALUES('rebuild')")
+	return err
 }
 
 func insertQuestion(exec execer, q *question, entryID string, conflictID any, chain any, now string) error {

@@ -213,10 +213,10 @@ class Step1(Case):
         self.expired_unbuilt("export")
 
     def test_W2_1E_expired_index_meaning_row_goes_back_and_is_not_claimed(self):
-        self.expired_unbuilt("index_meaning")
+        self.expired_unbuilt("index_meaning", project_id=None)
 
     def test_W2_1E_expired_embed_entries_row_goes_back_and_is_not_claimed(self):
-        self.expired_unbuilt("embed_entries")
+        self.expired_unbuilt("embed_entries", project_id=None)
 
     def unbuilt_fails(self, kind):
         self.session()

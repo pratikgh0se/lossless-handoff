@@ -69,7 +69,8 @@ func TestSEC1_2_HookIndexTriggers(t *testing.T) {
 			s6aTriggers(e)
 			s6aHook(e, "session-start", "SessionStart", map[string]any{"source": "compact"})
 			s6aTriggers(e, `["compact"]`)
-			e.want(e.rows("SELECT type FROM jobs"), map[string]any{"type": "index_words"})
+			e.want(e.rows("SELECT type FROM jobs ORDER BY type"),
+				map[string]any{"type": "index_meaning"}, map[string]any{"type": "index_words"})
 		})
 	}
 }

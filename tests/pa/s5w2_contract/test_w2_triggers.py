@@ -309,7 +309,7 @@ class Step2(Case):
         self.seed_job(500, "scan")
         self.fire("session_end")
         self.assertEqual(json.loads(self.job(500)["trigger"]), ["pre_compact", "session_end"])
-        self.assertEqual(self.dropped_ids(), [None])
+        self.assertEqual(self.dropped_ids(), [None, None])
         self.assertEqual(self.queued_count(), 200)
 
     def two_due(self, total, key_moments):

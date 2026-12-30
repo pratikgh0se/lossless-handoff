@@ -1,8 +1,8 @@
 package cli
 
 // The job runner (LLD 7.7; contract S5-1A to S5-1L and W2-1A to W2-1I). It
-// claims distill, scan, guard_line and index_words jobs: the other job types
-// keep their queued rows.
+// claims distill, scan, guard_line, index_words, index_meaning and embed_entries
+// jobs: the other job types keep their queued rows.
 
 import (
 	"database/sql"
@@ -97,6 +97,10 @@ func (a *app) work(db *sql.DB, j *job) error {
 		return a.guardLine(db, j)
 	case "index_words":
 		return a.indexWords(db, j)
+	case "index_meaning":
+		return a.indexMeaning(db, j)
+	case "embed_entries":
+		return a.embedEntries(db, j)
 	}
 	return nil
 }
@@ -112,13 +116,7 @@ func (a *app) seam(name string, def time.Duration) time.Duration {
 // drain claims and runs jobs one by one until none is claimable or the limit passes.
 func (a *app) drain(db *sql.DB, work func(*sql.DB, *job) error) error {
 	start := time.Now()
-	// The time now; a PA_NOW that is in use moves on with the real time.
-	clock := func() time.Time {
-		if t, _ := paths.Now(a.home); !t.Equal(a.now) {
-			return t
-		}
-		return a.now.Add(time.Since(start))
-	}
+	clock := a.runClock(start)
 	limit, every := a.seam("PA_DRAIN_LIMIT_S", drainLimit), a.seam("PA_JOB_RENEW_S", renewEvery)
 	claimed, why := 0, "empty"
 	// With no model program (the PATH of launchd has none) the distill jobs stay
@@ -166,34 +164,54 @@ func (a *app) drain(db *sql.DB, work func(*sql.DB, *job) error) error {
 	return nil
 }
 
+// runClock gives the time now to a run of jobs that began at start; a PA_NOW that
+// is in use moves on with the real time.
+func (a *app) runClock(start time.Time) func() time.Time {
+	return func() time.Time {
+		if t, _ := paths.Now(a.home); !t.Equal(a.now) {
+			return t
+		}
+		return a.now.Add(time.Since(start))
+	}
+}
+
 // claim returns the expired jobs and claims the next one, in one transaction
 // (BEGIN IMMEDIATE). It gives nil when no job is claimable. slots is the number
 // of distill jobs that may run.
 func (a *app) claim(db *sql.DB, at time.Time, slots int) (*job, error) {
-	now := at.Format(logx.TimeFormat)
 	tx, err := db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err := returnExpired(tx, now); err != nil {
+	if err := returnExpired(tx, at.Format(logx.TimeFormat)); err != nil {
 		return nil, err
 	}
+	j, err := a.claimIn(tx, at, slots, false)
+	if err != nil {
+		return nil, err
+	}
+	return j, tx.Commit()
+}
+
+// claimIn claims the next job in tx, with indexOnly among the index jobs.
+func (a *app) claimIn(tx *sql.Tx, at time.Time, slots int, indexOnly bool) (*job, error) {
 	j := &job{pid: os.Getpid()}
 	// A distill job with a no-answer count goes last, so a part that never gets an
 	// answer does not take the call of another chat.
-	err = tx.QueryRow(`UPDATE jobs SET status = 'running', pid = ?3, attempts = attempts + 1, started_at = ?1, lease_until = ?4
+	err := tx.QueryRow(`UPDATE jobs SET status = 'running', pid = ?3, attempts = attempts + 1, started_at = ?1, lease_until = ?4
 		WHERE id = (SELECT id FROM jobs q WHERE `+claimable+`
+			AND (?5 = 0 OR q.type IN ('index_words', 'index_meaning', 'embed_entries'))
 			ORDER BY IFNULL(q.type = 'distill' AND q.result GLOB 'no_answer:*', 0), not_before IS NULL, unixepoch(not_before, 'subsec'), unixepoch(created_at, 'subsec'), id LIMIT 1)
 		RETURNING id, type, COALESCE(sid, ''), trigger, attempts`,
-		now, slots, j.pid, at.Add(leaseFor).Format(logx.TimeFormat)).Scan(&j.id, &j.typ, &j.sid, &j.trigger, &j.attempts)
+		at.Format(logx.TimeFormat), slots, j.pid, at.Add(leaseFor).Format(logx.TimeFormat), indexOnly).Scan(&j.id, &j.typ, &j.sid, &j.trigger, &j.attempts)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, tx.Commit()
+		return nil, nil
 	} else if err != nil {
 		return nil, err
 	}
 	if j.typ != "distill" {
-		return j, tx.Commit() // no cap and no window
+		return j, nil // no cap and no window
 	}
 	// The cap check comes first (LLD 7.6): at the cap the claim is undone.
 	_, calls, limit, midnight, err := a.capState(tx, at)
@@ -204,12 +222,9 @@ func (a *app) claim(db *sql.DB, at time.Time, slots int) (*job, error) {
 		if err := requeueCapped(tx, j, midnight, true); err != nil {
 			return nil, err
 		}
-		return j, tx.Commit()
+		return j, nil
 	}
-	if err := fixWindow(tx, j); err != nil {
-		return nil, err
-	}
-	return j, tx.Commit()
+	return j, fixWindow(tx, j)
 }
 
 // fixWindow sets the window of a claimed distill job (LLD 7.7, contract R6 and
