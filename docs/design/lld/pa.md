@@ -856,7 +856,7 @@ R-pa-169: When `pa uninstall` runs after a switch, the program shall add the rec
   - Check: `grep -rqE 'func TestR_pa_169(_|\()' internal`
 
 
-R-pa-170: When `pa uninstall --remove-md` or `pa uninstall --purge` runs with no `--confirm`, the program shall ask an `operation` question of its own and return `asked`; with `--confirm` in a chat it shall be refused with `in_chat`; `--remove-md` shall take the markers, the heading and the marked lines out of the md files, shall keep the lines that the owner wrote in a section, and shall change no other byte. (LLD 15.2, 15.3, 12.7)
+R-pa-170: When `pa uninstall --remove-md` or `pa uninstall --purge` runs with no `--confirm`, the program shall ask an `operation` question of its own and return `asked`; with `--confirm` in a chat it shall be refused with `in_chat`; `--remove-md` shall take the markers, the heading and the marked lines out of the md files, shall keep the lines that the owner wrote in a section, and shall change no other byte; `--purge` shall also move each night set to `backups/purged-<ts>/`, which is no night set. (LLD 15.2, 15.3, 12.7)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_170(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_170(_|\()' internal`
 
@@ -937,7 +937,7 @@ R-pa-187: When an md file that `pa save` or a start block reads cannot be read, 
   - Check: `go test ./internal/... -count=1 -run 'R_pa_187(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_187(_|\()' internal`
 
-R-pa-188: When `pa link`, `pa link --decline` or `pa set --project` reads the words of the owner, a match of the name or the prefix of the project shall count only directly after `to` or `into`, for `pa link --decline` also after `from`, for `pa link` and `pa link --decline` also after an action phrase of the command, or directly after another match that counts, where the words `the` and `project` before the match are left out; a project that was registered at or after the time of the message (`owner_inputs.ts`) shall have no name and no prefix for it; a name that is also the name or the prefix of another project shall not count, so the words must hold the prefix; with no match that counts the program shall refuse with `quote_not_owner_command`. (LLD 11.1)
+R-pa-188: When `pa link`, `pa link --decline` or `pa set --project` reads the words of the owner, a match of the name or the prefix of the project shall count only directly after `to` or `into`, for `pa link --decline` also after `from`, for `pa link` and `pa link --decline` also after an action phrase of the command, or directly after another match that counts, where the words `the` and `project` before the match are left out; a project that was registered at or after the time of the message (`owner_inputs.ts`) shall have no name and no prefix for it; a name that is also the name or the prefix of another project shall not count, so the words must hold the prefix; a prefix that is also the name of another project shall not count, so the owner answers the `link` question; a project whose own name equals its own prefix shall keep both; with no match that counts the program shall refuse with `quote_not_owner_command`. (LLD 11.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_188(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_188(_|\()' internal`
 
@@ -957,9 +957,13 @@ R-pa-192: When the night job purges, it shall keep the words of an owner input t
   - Check: `go test ./internal/... -count=1 -run 'R_pa_192(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_192(_|\()' internal`
 
-R-pa-193: When the program makes a store file, it shall write the real time as `made_at` into its `meta`; when a kept night set holds a store file, also the common file, that is not in `stores/`, or that is there with a later `made_at`, the backup step shall make the new set, shall log an error that names the file and the newest set that holds the lost file, and shall remove no old set, and the night job shall purge nothing; when the lost file is back from a copy, the next run shall remove old sets and purge as before. (LLD G.1, 2.1)
+R-pa-193: When the program makes a store file, it shall write the real time as `made_at` into its `meta`; when a kept night set holds a store file, also the common file, that is not in `stores/`, or that has a later `made_at` there than in the set (a file with no row counts as older than each file with a row), the backup step shall make the new set, shall log an error that names the file and the newest set that holds the lost file, and shall remove no old set, and the night job shall purge nothing; when the lost file is back from a copy, or each set that holds it was moved out of `backups/`, the next run shall remove old sets and purge as before; after `--purge` the next night job has no such error. (LLD G.1, 2.1, 15.2)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_193(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_193(_|\()' internal`
+
+R-pa-194: When `pa handoff write` makes or changes a note, the row of its entry in the word index shall hold the new text in the same transaction, so that `pa brief` finds an open note by its new words and not by its old words; a changed text shall also delete the vector of the entry. (LLD 6.2, 4.4)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_194(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_194(_|\()' internal`
 
 ## Test plan
 Each requirement has at least one test with its id in the test name, for example `TestR_pa_3_AuthorCannotClose`. The tests of a work also cover the sections in brackets.
