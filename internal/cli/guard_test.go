@@ -40,6 +40,7 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		"sh -c ''\"pa act\"", "sh -c 'echo ok\npa act'", ";pa act", "\npa act", "PA_HOME=/tmp/x env PA_HOME=$PA_HOME pa act",
 		"PA_HOME=/tmp/x PA_HOME=$PA_HOME pa act",
 		"PA_HOME= pa act", `PA_HOME="" pa hook prompt`, "env PA_HOME= pa act", "PA_HOME= sh -c 'pa act'",
+		`PA_HOME=$PA_HOME A="x PA_HOME=/tmp/y" pa act`, `A="x PA_HOME=/tmp/y" pa act`,
 	}
 	for _, command := range denied {
 		guardWant(t, a, "Bash", map[string]any{"command": command}, "pa_command")
@@ -58,7 +59,8 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 	}
 	for tool, key := range map[string]string{"Write": "content", "Edit": "new_string"} {
 		for text, want := range map[string]string{"#!/bin/sh\nenv -u CLAUDECODE pa act\n": "pa_command",
-			"x\nbash -c 'pa hook prompt'\n": "pa_command", "Run sh -c 'pa act' by hand.\n": ""} {
+			"x\nbash -c 'pa hook prompt'\n": "pa_command", "Run sh -c 'pa act' by hand.\n": "",
+			"The hook (pa hook) runs `pa hook`, not `pa act`.\n": "", "`pa act end D1`": "pa_command"} {
 			guardWant(t, a, tool, map[string]any{"file_path": "/tmp/x.sh", key: text}, want)
 		}
 	}

@@ -28,9 +28,10 @@ var (
 	// A command position is the text start or the place after one of these.
 	commandStart = regexp.MustCompile("[;&|(`\n\r]|^")
 	// Only blanks before the command: a line end is a position of its own.
-	// Group 1 holds the words in front; group 2 is set for a shell with -c.
+	// Group 1 holds the words in front, group 2 the sign after pa hook; group 3
+	// is set for a shell with -c.
 	paCommand = regexp.MustCompile("^[ \t]*((?:(?:" + assignWord + "|" + wrapperWord + ")[ \t]+)*)" + pathPrefix +
-		"(?:(?:pa|plotarmor)\\s+(?:act|hook)(?:[\\s;&|()`<>]|$)|((?:sh|bash|zsh)[ \t]+-c[ \t]+))")
+		"(?:(?:pa|plotarmor)\\s+(?:act|hook)([\\s;&|()`<>]|$)|((?:sh|bash|zsh)[ \t]+-c[ \t]+))")
 	// One shell word, its quoted parts, and an escape inside double quotes.
 	shellWord    = regexp.MustCompile("^(?:'[^']*'|\"(?:\\\\[\\s\\S]|[^\"\\\\])*\"|\\\\[\\s\\S]|[^\\s;&|<>()'\"\\\\])+")
 	shellQuoting = regexp.MustCompile("'[^']*'|\"(?:\\\\[\\s\\S]|[^\"\\\\])*\"|\\\\[\\s\\S]")
@@ -39,7 +40,7 @@ var (
 	// PA_HOME value makes an exception, and a line end ends the command.
 	paMigrateRun = regexp.MustCompile("(?:^|[;&|(`\n\r])[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*\"|'[^'\n]*'|\\$\\([^()\n]*\\)|`[^`\n]*`|[^\\s;&|(`\"'])*[ \t]+)*" +
 		"(?:[^\\s;&|(`\"'<>]*/)?pa[ \t]+migrate(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|[^\\s;&|()`\"'])+)*?[ \t]+run(?:[\\s;&|()`<>]|$)")
-	paHomeWord    = regexp.MustCompile(`(?:^|\s)PA_HOME=("[^"]*"|'[^']*'|\S*)`)
+	assignWords   = regexp.MustCompile(assignWord)
 	pathToken     = regexp.MustCompile(`[^\s'";|&<>()]+`)
 	writeTarget   = regexp.MustCompile(`(?:>(?:>|\|)?\s*|\btee\s+(?:-\S+\s+)*)["']?([^\s'";|&<>()]+)`)
 	decodeToShell = regexp.MustCompile(`(base64\s+(-d|-D|--decode)|xxd\s+-r)\b[^|;&]*\|\s*(env\s+(\S+\s+)*)?(\S*/)?(sh|bash|zsh)\b`)
@@ -123,10 +124,12 @@ func (a *app) guardRule(tool string, input map[string]any) (string, error) {
 	if paMigrateRun.MatchString(command) { // a Bash command only, no written text
 		return "pa_command", nil
 	}
-	for _, text := range []string{command, content} {
-		if rule := g.textRule(text); rule != "" {
-			return rule, nil
-		}
+	if rule := g.textRule(command); rule != "" {
+		return rule, nil
+	}
+	g.written = true
+	if rule := g.textRule(content); rule != "" {
+		return rule, nil
 	}
 	for _, m := range writeTarget.FindAllStringSubmatch(command, -1) {
 		if g.transcript(m[1]) {
@@ -164,6 +167,7 @@ func guardFields(tool string, input map[string]any) (command, file, content stri
 // guardPaths holds the folders that the guard rules name.
 type guardPaths struct {
 	home, claude, user string
+	written            bool // the text is the content of a Write or an Edit
 }
 
 // full writes out the variable or ~ at the start of a path, and resolves "."
@@ -234,12 +238,16 @@ func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
 		}
 		// Another PA_HOME aims the command at another store; the last word counts.
 		away := elsewhere
-		if words := paHomeWord.FindAllStringSubmatch(m[1], -1); words != nil {
-			value := strings.NewReplacer(`"`, "", "'", "").Replace(words[len(words)-1][1])
-			away = value != "" && g.full(value) != g.home // pa reads an empty value as the default
+		for _, word := range assignWords.FindAllString(m[1], -1) {
+			if value, ok := strings.CutPrefix(word, "PA_HOME="); ok {
+				value = strings.NewReplacer(`"`, "", "'", "").Replace(value)
+				away = value != "" && g.full(value) != g.home // pa reads an empty value as the default
+			}
 		}
-		if m[2] == "" {
-			if !away {
+		if m[3] == "" {
+			// Written text can name the bare words: `pa hook`, (pa act).
+			named := g.written && (m[2] == "`" || m[2] == ")")
+			if !away && !named {
 				return true
 			}
 			continue
