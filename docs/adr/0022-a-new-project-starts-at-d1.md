@@ -19,12 +19,12 @@ Status: proposed | Date: 2026-12-31
 ## Outcome
 O1 for the numbers, and one rule for pasted text:
 
-- **R-pa-124:** a project file that no import made has no floor. Its first entry is `D1`. If an import comes later and a number is taken, the ledger line gets a new number above the floor (R-pa-128).
-- **R-pa-182 (new, in the work `s7-moved-follow`):** a free-text answer of a pop-up is tested for pasted text as a typed message is. Text that this test finds proves no rule, answers no question and brings no handoff reminder. The test is best effort: a short pasted text without the fixed line still counts as words of the owner, as in a typed message. The fixed line of a handoff prompt counts also with another letter case or other white space. An answer that is a label of the pop-up never counts as pasted text.
+- **R-pa-124:** a project file that no import made has no floor. Its first entry is `D1`. If an import comes later and a number is taken, the ledger line gets a new number above the floor (R-pa-132).
+- **R-pa-182 (new, in the work `s7-moved-follow`):** a free-text answer of a pop-up is tested for pasted text as a typed message is. Text that this test finds proves no rule and answers no question. A typed message that holds the fixed line brings no handoff reminder. The test is best effort: a short pasted text without the fixed line still counts as words of the owner, as in a typed message. The fixed line of a handoff prompt counts also with another letter case or other white space. An answer that is a label of the pop-up never counts as pasted text.
 
-What the owner notices: new projects start at `D1`, as today. A long text (over 2,000 bytes or over 30 lines) in the free-text field of a pop-up answers no question; the program asks again.
+What the owner notices: new projects start at `D1`, as today. A long text (over 2,000 bytes or over 30 lines) in the free-text field of a pop-up answers no question; the model asks again.
 
-The strongest argument against O1: in the days of capture a new project can get two different entries with the name `D3`, one in 0.25 and one in Plot Armor. After the switch, `D3` from an old chat text then names the entry of Plot Armor, with no warning. This cost is accepted: it needs a new project folder in the days of capture, `import_map` keeps the pair, and O2 removes it only with a rule that depends on the stage and with 1,001 as the first number of these projects.
+The strongest argument against O1: in the days of capture a new project can get two different entries with the name `D3`, one in 0.25 and one in Plot Armor. After the switch, `D3` from an old chat text then names the entry of Plot Armor, with no warning, because the 0.25 line gets the new number. A later work can add a hint for such a number. This cost is accepted: it needs a new project folder in the days of capture, `import_map` keeps the pair, and O2 removes it only with a rule that depends on the stage and with 1,001 as the first number of these projects.
 
 ## Confirmation
 - `zenkai design lint` prints nothing, and each line is in the refs of exactly one work.
