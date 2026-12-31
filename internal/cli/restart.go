@@ -100,8 +100,8 @@ type restartLister struct {
 
 func (a *app) newRestartLister() (*restartLister, error) {
 	rules, err := owner.LoadRules(a.home)
-	if err != nil {
-		return nil, err
+	if err != nil { // the install writes the defaults over a damaged config.json
+		rules = owner.DefaultRules(a.home)
 	}
 	rows, err := a.readQuery(store.Path(a.home, "common"), `SELECT s.sid, s.ended_at, s.interactive, s.cwd, p.name
 		FROM sessions s LEFT JOIN chat_projects c ON c.chain = s.chain AND c.role = 'primary'

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 var defaults = map[string]any{
@@ -115,6 +116,12 @@ func DistillDailyCap(home string) (int, error) { return read[int](home, "distill
 // InteractiveEntrypoints is config.interactive_entrypoints (4.3).
 func InteractiveEntrypoints(home string) ([]string, error) {
 	return read[[]string](home, "interactive_entrypoints")
+}
+
+// DefaultEntrypoints is the default of config.interactive_entrypoints.
+func DefaultEntrypoints() []string {
+	list, _ := defaults["interactive_entrypoints"].([]string)
+	return slices.Clone(list)
 }
 
 // MeaningSearch is config.meaning_search (4.7).

@@ -252,6 +252,22 @@ func TestR_pa_34_InstallSetsTheModeAndUninstallWorks(t *testing.T) {
 	}
 }
 
+func TestR_pa_34_InstallOverADamagedConfig(t *testing.T) {
+	bin := s9Binary(t)
+	for name, text := range map[string]string{"cut short": `{"mode":"live"`, "empty": "", "a list": "[]"} {
+		t.Run(name, func(t *testing.T) {
+			home, claude := s9Env(t)
+			s9Chat(t, claude, "new", time.Minute, s9Said("cli", "hi"))
+			s9Write(t, filepath.Join(home, "config.json"), text)
+			got := s9Pa(t, bin, "install", "--capture")
+			if recent, _ := got["restart_list"].([]any); got["status"] != "applied" || len(recent) != 1 ||
+				s9Config(t, home)["mode"] != "capture" {
+				t.Fatalf("%v", got)
+			}
+		})
+	}
+}
+
 func TestR_pa_137_RefusedWhenLive(t *testing.T) {
 	for name, args := range map[string][]string{"live": nil, "switching": nil, "live dry": {"--dry-run"}} {
 		t.Run(name, func(t *testing.T) {
