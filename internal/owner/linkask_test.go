@@ -129,9 +129,9 @@ func TestR_pa_60_ReadsBackBeforeTheCursor(t *testing.T) {
 	if got := linkScan(t, home, true); len(got) != 1 {
 		t.Fatal(got)
 	}
-	// Uses more than 2 MB before the cursor are not read.
+	// Large records, such as images, hide no use.
 	home = linkHome(t, cwd, append(reads("a", 10, cwd+"/a"), `{"type":"x","pad":"`+strings.Repeat("p", linkBack)+`"}`)...)
-	if got := linkScan(t, home, true); got != nil {
+	if got := linkScan(t, home, true); len(got) != 1 {
 		t.Fatal(got)
 	}
 }

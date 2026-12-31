@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,7 +26,7 @@ const (
 	linkUses    = 20      // the last uses of a chain that count
 	linkCounted = 10      // of them, inside repos, before a question
 	linkShare   = 60      // percent of the counted uses that one repo has
-	linkBack    = 2 << 20 // bytes read before a cursor
+	linkBack    = 2 << 20 // bytes read first before a cursor
 )
 
 // use is one path of a tool use of a main chat.
@@ -88,12 +89,21 @@ func lastUses(db *sql.DB, sessions []session) (out []use, err error) {
 		} else if err != nil {
 			return nil, err
 		}
-		// A line that the start cuts does not parse.
-		err = between(path, max(0, off-linkBack), off, want, func(r transcriptRecord) {
-			out = addUses(out, seen, r, one.cwd)
-		})
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
+		// A large tool result can fill the part before the cursor: read more until
+		// it holds enough uses. A line that the start cuts does not parse.
+		for back := int64(linkBack); ; back *= 4 {
+			var found []use
+			known := maps.Clone(seen)
+			err := between(path, max(0, off-back), off, want, func(r transcriptRecord) {
+				found = addUses(found, known, r, one.cwd)
+			})
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+			if err != nil || len(found) >= linkUses || back >= off {
+				out, seen = append(out, found...), known
+				break
+			}
 		}
 	}
 	slices.SortStableFunc(out, func(a, b use) int { return cmp.Compare(a.ts, b.ts) })
