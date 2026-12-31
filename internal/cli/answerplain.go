@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -136,7 +135,8 @@ func plainNorm(s string) string {
 }
 
 // choosePlain is choose() of 4.11 step 7 for a question with no entry, whose
-// words textrules does not hold: the one option that words name, or "".
+// words textrules does not hold: the one option that words name, or "". Words of
+// a link or linked_full question that name another project name none (step 7e).
 func choosePlain(words string, q *asked) string {
 	w := plainNorm(words)
 	type phrase struct{ text, option string }
@@ -157,15 +157,19 @@ func choosePlain(words string, q *asked) string {
 		}
 	}
 	slices.SortStableFunc(phrases, func(a, b phrase) int { return cmp.Compare(len(b.text), len(a.text)) })
+	left := w // w with each matched phrase as "|", so the places stay
 	option, found := "", map[string]bool{}
 	for _, p := range phrases {
-		word := regexp.MustCompile(`(^|[^a-z0-9])` + regexp.QuoteMeta(p.text) + `($|[^a-z0-9])`)
-		for word.MatchString(w) { // has_word; no phrase matches across a deletion
-			w = word.ReplaceAllString(w, "${1}|${2}")
+		// has_word; no phrase matches across a deletion
+		for at := textrules.Places(left, p.text); len(at) > 0; at = textrules.Places(left, p.text) {
+			left = left[:at[0]] + strings.Repeat("|", len(p.text)) + left[at[0]+len(p.text):]
 			option, found[p.option] = p.option, true
 		}
 	}
-	if len(found) != 1 || option != "Not now" && option != doNotLink && textrules.Negative(w) {
+	if len(found) != 1 || option != "Not now" && option != doNotLink && textrules.Negative(left) {
+		return ""
+	}
+	if namesOtherProject(q, w, left) {
 		return ""
 	}
 	return option

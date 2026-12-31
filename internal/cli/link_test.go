@@ -270,3 +270,20 @@ func TestR_pa_22_LinkAsksOneLinkedFullQuestionAndDeclineRemoves(t *testing.T) {
 		t.Fatal(block)
 	}
 }
+
+func TestR_pa_195_LinkAndDeclineTakeTheLongestName(t *testing.T) {
+	w := newLinkWorld(t)
+	sqlRun(t, w.common, "UPDATE projects SET name = 'scrap' WHERE id = 3")
+	sqlRun(t, w.common, `INSERT INTO projects (id, root, prefix, name, project_key, created_at)
+		VALUES (4, '/x/si', 'SI', 'scrap.it', 'si', '2026-12-01T10:00:00.000Z')`)
+	w.typed(1, "link scrap.it", 0)
+	w.refused("quote_not_owner_command", "CD")
+	w.applied("SI", "linked", "SI") // the refusal used up nothing
+	w.typed(2, "don't link scrap.it", 0)
+	w.refused("quote_not_owner_command", "--decline", "CD")
+	w.askFor("c1", 3, "scrap")
+	w.refused("quote_not_owner_command", "--decline") // the pending question
+	w.applied("SI", "declined", "--decline", "SI")
+	w.typed(3, "link scrap", 0)
+	w.applied("CD", "linked", "CD")
+}

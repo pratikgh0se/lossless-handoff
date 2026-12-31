@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -192,6 +193,139 @@ func TestR_pa_73_AnotherChat(t *testing.T) {
 		t.Fatal(got)
 	}
 	if got := w.roles(); got != "c1:2:primary,c2:3:primary" {
+		t.Fatal(got)
+	}
+}
+
+// nameWorld is newLinkWorld with CD named asked and the projects of
+// others, each "PREFIX name".
+func nameWorld(t *testing.T, asked string, others ...string) *capWorld {
+	w := newLinkWorld(t)
+	sqlRun(t, w.common, "UPDATE projects SET name = ? WHERE id = 3", asked)
+	for _, o := range others {
+		prefix, name, _ := strings.Cut(o, " ")
+		sqlRun(t, w.common, `INSERT INTO projects (root, prefix, name, project_key, created_at)
+			VALUES (?1, ?2, ?3, ?2, 'then')`, "/r/"+prefix, prefix, name)
+	}
+	return w
+}
+
+// typedAnswer types words after the question and wants choice applied, or for
+// refused a refusal that changes nothing.
+func (w *capWorld) typedAnswer(id, text, choice, words string, refused bool) {
+	w.t.Helper()
+	w.say(text)
+	w.input("typed:1", "typed", words, "")
+	roles := w.roles()
+	got := w.answer(id, choice, words)
+	state := w.column("SELECT status AS v FROM questions WHERE id = '" + id + "'")
+	used := w.column("SELECT source_id AS v FROM consumed")
+	switch {
+	case !refused && (got["status"] != "applied" || state != "answered"):
+		w.t.Fatal(got, state)
+	case refused && (got["reason"] != "ambiguous_owner_words" || state != "pending" || used != "" || w.roles() != roles):
+		w.t.Fatal(got, state, used, w.roles())
+	}
+}
+
+type answerCase struct {
+	asked, words string
+	others       []string
+	refused      bool
+}
+
+// otherNames are the cases of both questions; %s is "link" or "unlink".
+var otherNames = []answerCase{
+	{"scrap", "%s scrap.it", []string{"SI scrap.it"}, true},
+	{"scrap", "%s scrap", []string{"SI scrap.it"}, false},
+	{"scrap.it", "%s scrap.it", []string{"SC scrap"}, false},
+	{"scrap.it", "%s scrap", []string{"SC scrap"}, true},
+	{"app", "%s the app", []string{"TA the app"}, true},
+	{"the app", "%s the app", []string{"AP app"}, false},
+	{"the app", "%s app", []string{"AP app"}, true},
+	{"foo", "%s bar", []string{"BA bar"}, true},
+	{"foo", "%s BA", []string{"BA bar"}, true},            // the prefix
+	{"sc.tools", "%s sc.tools", []string{"SC x1"}, false}, // a prefix inside a name
+	{"foo", "%s sc.tools", []string{"SC x1"}, true},
+	{"foo", "%s sc.tools", []string{"TL sc.tools"}, true},
+	{"cd tools", "%s cd tools", []string{"XY cd"}, false}, // a name inside the name
+}
+
+func TestR_pa_196_LinkQuestion(t *testing.T) {
+	cases := []answerCase{
+		{"foo", "yes, go", []string{"GO x1"}, true},
+		{"foo", "yes, link all", nil, false}, // the common file is no project
+		{"foo", "yes", []string{"YY yes", "OO ok"}, false},
+		{"foo", "okay", []string{"OO okay"}, false},
+		{"foo", "link", []string{"LK link"}, false},
+		{"foo", "link foo", []string{"LF link foo"}, false}, // a label
+		{"foo", "link CD", []string{"XY cd"}, false},        // a name inside the prefix
+	}
+	for _, c := range otherNames {
+		c.words = fmt.Sprintf(c.words, "link")
+		cases = append(cases, c)
+	}
+	for _, c := range cases {
+		t.Run(c.asked+"/"+c.words, func(t *testing.T) {
+			w := nameWorld(t, c.asked, c.others...)
+			id, text := w.askFor("c1", 3, c.asked)
+			w.typedAnswer(id, text, "Link "+c.asked, c.words, c.refused)
+		})
+	}
+}
+
+func TestR_pa_196_NoAnswersWithAProjectNamedNo(t *testing.T) {
+	w := nameWorld(t, "foo", "NN no")
+	id, text := w.askFor("c1", 3, "foo")
+	w.typedAnswer(id, text, "Do not link", "no", false)
+}
+
+func TestR_pa_196_LinkedFullQuestion(t *testing.T) {
+	cases := []answerCase{
+		{"foo", "show me the list", []string{"LS list"}, false}, // inside a phrase
+		{"foo", "yes, show me bar", []string{"BA bar"}, true},
+		{"foo", "not now, bar", []string{"BA bar"}, true},
+	}
+	for _, c := range otherNames {
+		c.words = fmt.Sprintf(c.words, "unlink")
+		cases = append(cases, c)
+	}
+	for _, c := range cases {
+		t.Run(c.asked+"/"+c.words, func(t *testing.T) {
+			// The question is of AB, the project with a file that the list reads.
+			w := nameWorld(t, "unrelated", c.others...)
+			sqlRun(t, w.common, "UPDATE projects SET name = ? WHERE id = 2", c.asked)
+			var logged []string
+			w.linkedApp(2, &logged).askLinkedFull("c1", []scoped{{id: 2, prefix: "AB", name: c.asked}},
+				startParts{linked: []projectEntries{{prefix: "AB", entries: make([]startEntry, 3)}}},
+				[]event{{"linked_index_cut", map[string]any{"project": "AB"}}})
+			rows, err := query(w.common, "SELECT id, text FROM questions")
+			if err != nil || len(rows) != 1 {
+				t.Fatal(rows, err, logged)
+			}
+			choice := "Unlink " + c.asked
+			if strings.Contains(c.words, "show me") {
+				choice = "Show me the list"
+			}
+			w.typedAnswer(rows[0]["id"].(string), rows[0]["text"].(string), choice, c.words, c.refused)
+		})
+	}
+}
+
+func TestR_pa_196_APopupLabelGetsNoTest(t *testing.T) {
+	w := nameWorld(t, "foo", "LN link foo", "BA bar")
+	id, text := w.askFor("c1", 3, "foo")
+	if got := w.pickLink(id, text, "foo", "Link foo"); got["status"] != "applied" {
+		t.Fatal(got)
+	}
+}
+
+func TestR_pa_196_AFreeTextOfAPopupIsTested(t *testing.T) {
+	w := nameWorld(t, "foo", "BA bar")
+	id, text := w.askFor("c1", 3, "foo")
+	w.pick(text, []string{"Link foo", "Do not link"}, "link bar")
+	sqlRun(t, w.common, "UPDATE owner_inputs SET labels = '' WHERE kind = 'popup'")
+	if got := w.answer(id, "Link foo", "link bar"); got["reason"] != "ambiguous_owner_words" {
 		t.Fatal(got)
 	}
 }

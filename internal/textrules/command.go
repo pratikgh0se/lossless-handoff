@@ -63,6 +63,9 @@ type Command struct {
 	// prefix that count at the time of the words (R-pa-188).
 	Project string
 	Named   []string
+	// Others are the names and prefixes of the other registered projects. A match
+	// of Named inside a longer match of one of these does not count (11.1).
+	Others []string
 }
 
 const (
@@ -114,7 +117,7 @@ func Quote(words string, c Command) (reason, say string) {
 	if len(strings.Fields(s)) > 40 {
 		return tooLong, typeFirst
 	}
-	c.Named = slices.DeleteFunc(slices.Clone(c.Named), func(n string) bool { return !namesProject(n) })
+	c.Named = slices.DeleteFunc(slices.Clone(c.Named), func(n string) bool { return !NamesProject(n) })
 	names := projectMatches(s, c)
 	found, rest := matchActions(s, covered(len(s), names))
 	own := found[c.Action]
@@ -186,27 +189,44 @@ func onePhrase(a Action, said []string) bool {
 
 // projectMatches are the has_word matches of the project name and prefix that
 // stand where an order holds them, for the commands that name a project.
-func projectMatches(s string, c Command) (found []span) {
+func projectMatches(s string, c Command) []span {
 	if c.Action != Link && c.Action != LinkDecline && c.Action != SetProject {
 		return nil
 	}
-	for _, n := range c.Named {
+	// The longest name wins. A name that another project also has is not in Named,
+	// so a match of Others that holds a match of Named is longer.
+	others := covered(len(s), matches(s, c.Others))
+	found := slices.DeleteFunc(matches(s, c.Named), func(m span) bool { return within(others, m) })
+	return placed(s, c.Action, found)
+}
+
+// matches are the has_word matches of the names in s, which is normalised.
+func matches(s string, names []string) (found []span) {
+	for _, n := range names {
 		item := owner.Norm(n)
-		// A name of marks only is empty here, and no words can name it.
-		for from := 0; item != ""; {
-			i := strings.Index(s[from:], item)
-			if i < 0 {
-				break
-			}
-			start, end := from+i, from+i+len(item)
-			lo := max(start-1, 0)
-			if wordAt(s[lo:min(end+1, len(s))], item) == start-lo {
-				found = append(found, span{start, end})
-			}
-			from = start + 1
+		for _, i := range Places(s, item) {
+			found = append(found, span{i, i + len(item)})
 		}
 	}
-	return placed(s, c.Action, found)
+	return found
+}
+
+// Places are the starts of all has_word matches of item in s. Both are
+// normalised already. An item of marks only is empty then, and has none.
+func Places(s, item string) (starts []int) {
+	for from := 0; item != ""; {
+		i := strings.Index(s[from:], item)
+		if i < 0 {
+			break
+		}
+		start := from + i
+		lo := max(start-1, 0)
+		if wordAt(s[lo:min(start+len(item)+1, len(s))], item) == start-lo {
+			starts = append(starts, start)
+		}
+		from = start + 1
+	}
+	return starts
 }
 
 // placed keeps the matches that count by their place (R-pa-188): after "to" or
@@ -254,10 +274,10 @@ func leads(head string, a Action) bool {
 	})
 }
 
-// namesProject reports that a name or a prefix counts as such (11.1): it holds
+// NamesProject reports that a name or a prefix counts as such (11.1): it holds
 // no list N word and no phrase of the two refusing rows, and it has a word that
 // is no number, entry id, phrase or word of test 3b.
-func namesProject(name string) bool {
+func NamesProject(name string) bool {
 	n := owner.Norm(name)
 	refusing := slices.Concat(actionPhrases[Reject], actionPhrases[LinkDecline])
 	if Negative(n) || slices.ContainsFunc(refusing, func(p string) bool { return wordAt(n, p) >= 0 }) {

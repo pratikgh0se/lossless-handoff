@@ -171,3 +171,56 @@ func TestR_pa_189_AnEntryOutsideTheScopeSetNeedsItsPrefix(t *testing.T) {
 		t.Fatal(reason, err)
 	}
 }
+
+func TestR_pa_195_TheLongestNameWins(t *testing.T) {
+	w := newSeamWorld(t)
+	w.registered("SC", "scrap", before)
+	w.registered("SI", "scrap.it", before)
+	w.registered("AP", "app", before)
+	w.registered("TA", "the app", before)
+	w.checkNames([]nameCase{
+		{"link scrap.it", link, "SC", false},
+		{"link scrap.it", link, "SI", true},
+		{"link scrap", link, "SC", true},
+		{"link scrap", link, "SI", false},
+		{"don't link scrap.it", declineIt, "SC", false},
+		{"don't link scrap.it", declineIt, "SI", true},
+		{"unlink scrap", declineIt, "SC", true},
+		{"move D17 to scrap.it", move, "SC", false},
+		{"move D17 to scrap.it", move, "SI", true},
+		{"link the app", link, "AP", false},
+		{"link the app", link, "TA", true},
+		{"link app", link, "AP", true},
+		{"link app", link, "TA", false},
+	})
+}
+
+// The other project counts with each time of registration, also when its name
+// is no name for an order, and as a prefix inside a name.
+func TestR_pa_195_EachOtherProjectCounts(t *testing.T) {
+	w := newSeamWorld(t)
+	w.registered("SC", "scrap", before)
+	w.registered("LT", "scrap.it", "2026-12-03T10:00:00.000Z")
+	w.registered("NO", "no tool", before)
+	w.registered("TO", "tool", before)
+	w.registered("XX", "sc.tools", before)
+	w.checkNames([]nameCase{
+		{"link scrap.it", link, "SC", false},
+		{"link no tool", link, "TO", false},
+		{"link sc.tools", link, "SC", false}, // a prefix inside a name
+		{"link sc.tools", link, "XX", true},
+		{"link SC", link, "SC", true},
+	})
+}
+
+// `pa set --project` reads the words with the same test. It is in a function of
+// its own: it moves to the work of `pa set`.
+func TestR_pa_195_SetProjectTakesTheLongestName(t *testing.T) {
+	w, cd := cdWorld(t)
+	w.exec(w.common, "UPDATE projects SET name = 'scrap' WHERE id = 3")
+	w.registered("SI", "scrap.it", before)
+	w.refusedMove("quote_not_owner_command", "move D17 to scrap.it", "D17", "--project", "CD")
+	if id := w.moved("move D17 to scrap", w.ab, "AB-D17", "project", "AB", "CD"); w.row(cd, id) == "" {
+		t.Fatal(id)
+	}
+}

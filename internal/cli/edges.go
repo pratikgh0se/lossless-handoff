@@ -89,7 +89,7 @@ func (a *app) quoted(chain, want string, confirmed int) (in owner.Input, paste, 
 
 // ordered runs the tests of the rule on the words of in.
 func (a *app) ordered(in owner.Input, c textrules.Command) (reason, say string, err error) {
-	if c.Named, err = a.namesAt(c.Project, in.TS); err != nil {
+	if c.Named, c.Others, err = a.namesAt(c.Project, in.TS); err != nil {
 		return "", "", err
 	}
 	reason, say = textrules.Quote(in.Words, c)
@@ -99,30 +99,34 @@ func (a *app) ordered(in owner.Input, c textrules.Command) (reason, say string, 
 // namesAt gives the name and the prefix of the project with the prefix project
 // that count in words of the time at (R-pa-188): none for a project that was
 // registered at or after that time, and not one that another project also has.
-func (a *app) namesAt(project, at string) ([]string, error) {
+// others are the names and prefixes of each other registered project, of any
+// time; the common file is no project.
+func (a *app) namesAt(project, at string) (named, others []string, err error) {
 	if project == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
-	rows, err := query(store.Path(a.home, "common"), "SELECT prefix, name, created_at FROM projects")
+	rows, err := query(store.Path(a.home, "common"), "SELECT id, prefix, name, created_at FROM projects")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	i := slices.IndexFunc(rows, func(r map[string]any) bool { return r["prefix"] == project })
 	if i < 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	created, err := time.Parse(time.RFC3339Nano, fmt.Sprint(rows[i]["created_at"]))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	said, err := time.Parse(time.RFC3339Nano, at)
 	if err != nil || !created.Before(said) {
-		return nil, err
+		return nil, nil, err
 	}
-	shown := func(v any) string { return owner.Clean(owner.Printable(fmt.Sprint(v), false)) }
-	name, prefix := shown(rows[i]["name"]), project
+	name, prefix := shownName(rows[i]["name"]), project
 	for _, r := range slices.Delete(slices.Clone(rows), i, i+1) {
-		other := owner.Norm(shown(r["name"]))
+		other := owner.Norm(shownName(r["name"]))
+		if r["id"] != int64(1) {
+			others = append(others, other, fmt.Sprint(r["prefix"]))
+		}
 		if n := owner.Norm(name); n == other || n == owner.Norm(fmt.Sprint(r["prefix"])) {
 			name = ""
 		}
@@ -130,8 +134,12 @@ func (a *app) namesAt(project, at string) ([]string, error) {
 			prefix = ""
 		}
 	}
-	return []string{name, prefix}, nil
+	return []string{name, prefix}, others, nil
 }
+
+// shownName is a stored name of a project as the program shows it. The name is a
+// folder name: it is cleaned as other text that code takes.
+func shownName(v any) string { return owner.Clean(owner.Printable(fmt.Sprint(v), false)) }
 
 // ownerEdge is what the owner sets on one entry. source is the owner source id.
 type ownerEdge struct {
