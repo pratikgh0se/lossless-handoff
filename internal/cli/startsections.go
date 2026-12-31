@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -42,40 +41,14 @@ func (a *app) fileRows(p scoped, q string, args ...any) ([]map[string]any, error
 // waiting gives section 3 and its item: the oldest pending question that the
 // chain sees (4.10), and how many it sees. The section is "" with no such question.
 func (a *app) waiting(chain string, projects []scoped) (section string, item startEntry, count int, err error) {
-	var visible []map[string]any
-	for _, p := range projects {
-		rows, err := a.fileRows(p, `SELECT q.id, q.chain, q.tag, q.text, q.options, q.strict, q.asked_at, c.old_id
-			FROM questions q LEFT JOIN conflicts c ON c.id = q.conflict_id WHERE q.status = 'pending'`)
-		if err != nil {
-			return "", item, 0, err
-		}
-		for _, r := range rows {
-			if r["chain"] != nil && r["chain"] != chain {
-				dead, err := a.deadChain(r["chain"])
-				if err != nil {
-					return "", item, 0, err
-				}
-				if !dead {
-					continue
-				}
-			}
-			open, err := a.isOpen("pending", r["old_id"])
-			if err != nil {
-				return "", item, 0, err
-			}
-			if open {
-				r["project"] = p.id
-				visible = append(visible, r)
-			}
-		}
+	visible, err := a.visibleQuestions(chain, true, projects)
+	if err != nil {
+		return "", item, 0, err
 	}
 	if len(visible) == 0 {
 		return "", item, 0, nil
 	}
-	q := slices.MinFunc(visible, func(x, y map[string]any) int {
-		return cmp.Or(strings.Compare(fmt.Sprint(x["asked_at"]), fmt.Sprint(y["asked_at"])),
-			strings.Compare(fmt.Sprint(x["id"]), fmt.Sprint(y["id"])))
-	})
+	q := visible[0]
 	id, text := fmt.Sprint(q["id"]), fmt.Sprint(q["text"])
 	answer := "pa answer " + id + ` --choice "<option>" --quote "<owner's answer>"`
 	section = fmt.Sprintf("Waiting for the owner (%d). ", len(visible))

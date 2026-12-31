@@ -487,7 +487,7 @@ func (a *app) answer(args []string) error {
 	}
 	// 2: wrong_chain.
 	if q.chain != nil && q.chain != chain {
-		dead, err := a.deadChain(q.chain)
+		dead, err := a.goneChain(q.chain)
 		if err != nil {
 			return err
 		}
