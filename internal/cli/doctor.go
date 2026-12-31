@@ -74,20 +74,21 @@ func (a *app) doctor(args []string) error {
 	return nil
 }
 
-// runChecks runs the 12 checks of P16 and names those that failed.
+// runChecks runs the 12 checks of P16, adds the faults of the switch states and
+// names the checks that failed.
 func (a *app) runChecks() (checks []check, failed []string) {
-	skipped := func(name string) check { return newCheck(name, "skipped", "not_built") }
 	checks = []check{
 		newCheck("binary", "ok", binaryVersion()),
 		a.checkClaude(),
 		a.checkStores(),
 		a.checkHooks(),
 		a.checkSpool(),
-		skipped("ollama"), skipped("pane"), skipped("distiller_flags"), a.checkMD(),
+		a.checkOllama(), newCheck("pane", "not available", ""), a.checkDistillerFlags(), a.checkMD(),
 		a.checkOrigin(),
 		a.checkOwnerSkipped(),
 		a.checkLevelDuplicate(),
 	}
+	checks = append(checks, a.switchFaults()...)
 	failed = []string{}
 	for _, c := range checks {
 		if c["status"] == "fail" {
