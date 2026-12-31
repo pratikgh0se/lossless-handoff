@@ -98,8 +98,9 @@ func TestR_pa_127_SeenLinesAndASecondRunChangeNothing(t *testing.T) {
 	}
 }
 
-func TestR_pa_127_AChangedLineIsCountedAndChangesNothing(t *testing.T) {
+func TestR_pa_127_AChangedLineTheOwnerActedOnIsCountedAndChangesNothing(t *testing.T) {
 	e, path, _ := dSetup(t, s9Line(1, "one"), s9Line(2, "two"))
+	dExec(t, path, "UPDATE entries SET status_source = 'typed:owner' WHERE num = 2") // the owner acted
 	before := s9State(t, path)
 	s9Ledger(t, "r-key", e.root, s9Line(1, "one"), s9Line(2, "two, changed"))
 	code, got, raw := dDelta(t)
