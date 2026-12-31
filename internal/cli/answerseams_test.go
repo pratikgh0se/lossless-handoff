@@ -159,7 +159,7 @@ func (w *seamWorld) count(path, q string) string {
 	return fmt.Sprint(rows[0]["v"])
 }
 
-func TestR_pa_1_LostRaceRunsNoEdit(t *testing.T) {
+func TestR_pa_50_LostRaceRunsNoEdit(t *testing.T) {
 	w := newSeamWorld(t)
 	ran, before := 0, ""
 	w.only(w.moveEdit(&ran, func() { // another process closes the question
@@ -174,7 +174,7 @@ func TestR_pa_1_LostRaceRunsNoEdit(t *testing.T) {
 	}
 }
 
-func TestR_pa_1_EditBeforeTheQuestionFile(t *testing.T) {
+func TestR_pa_50_EditBeforeTheQuestionFile(t *testing.T) {
 	w := newSeamWorld(t)
 	ran := 0
 	w.only(w.moveEdit(&ran, func() {}, nil))
@@ -189,7 +189,7 @@ func TestR_pa_1_EditBeforeTheQuestionFile(t *testing.T) {
 	}
 }
 
-func TestR_pa_1_RefusalOfAHandlerChangesNothing(t *testing.T) {
+func TestR_pa_50_RefusalOfAHandlerChangesNothing(t *testing.T) {
 	refused := func(w *seamWorld, ran *int) levelHandler {
 		return func(*app, *asked, string) (effect, bool, error) { return effect{}, false, refusal("no_project") }
 	}
@@ -212,7 +212,7 @@ func TestR_pa_1_RefusalOfAHandlerChangesNothing(t *testing.T) {
 	}
 }
 
-func TestR_pa_1_PastedQuoteAnswersNoQuestion(t *testing.T) {
+func TestR_pa_49_PastedQuoteAnswersNoQuestion(t *testing.T) {
 	w := newSeamWorld(t)
 	w.assistant(map[string]any{"type": "text", "text": seamFlag})
 	w.input("prompt:pasted", "typed", "yes save it", "", 1)
