@@ -423,7 +423,11 @@ var (
 	talkers = map[string][]string{"echo": nil, "printf": nil, "cat": nil, "grep": nil, "egrep": nil, "fgrep": nil, "rg": nil,
 		"git": {"add", "branch", "commit", "diff", "grep", "log", "notes", "push", "show", "stash", "status", "tag"},
 		"gh":  {"api", "issue", "pr", "release", "repo", "run", "search"}}
-	// These do not run what they read from a pipe, but see filtersOnly for awk.
+	// These can change PA_HOME for the commands after them.
+	setsVariables = []string{"unset", "export", "declare", "typeset", "readonly", "local", "eval", "source", "."}
+	// The command e of sed and the flag e of its command s run a text.
+	sedRuns = regexp.MustCompile(`(?:^|[^A-Za-z-])[gpimIM0-9]*e(?:[;\s}]|$)`)
+	// These do not run what they read from a pipe, but see filtersOnly.
 	filters = []string{"awk", "gawk", "sed", "sort", "uniq", "head", "tail", "wc", "tr", "cut", "jq", "column", "less", "ls", "cd", "pwd",
 		"test", "[", "[[", "true", "false", ":", "date", "sleep", "mkdir", "read", "exit", "for", "case", "esac", "done", "fi", "}"}
 	// The wrapper words, each with its options that take the next word.
@@ -460,8 +464,8 @@ func (g guardPaths) shellRunsPA(text string, elsewhere bool, depth int) bool {
 			elsewhere = elsewhere && away[i] // PA_HOME=... alone also holds for the commands after it
 			continue
 		}
-		if slices.ContainsFunc(body[1:], func(w string) bool { return strings.HasPrefix(w, "PA_HOME") }) {
-			elsewhere = false // unset or export: the commands after it can be on the live store
+		if slices.Contains(setsVariables, body[0]) {
+			elsewhere = false // the commands after it can be on the live store
 		}
 		if g.commandRunsPA(body, away[i], depth) {
 			return true
@@ -529,14 +533,17 @@ func talks(words []string) bool {
 // filtersOnly is true for a command that does not run what it reads from a pipe.
 func filtersOnly(words []string) bool {
 	name := filepath.Base(words[0])
-	return slices.Contains(filters, name) && (!strings.HasSuffix(name, "awk") ||
-		!slices.ContainsFunc(words, func(w string) bool { return strings.Contains(w, "system") || strings.Contains(w, "|") }))
+	return slices.Contains(filters, name) && !slices.ContainsFunc(words[1:], func(w string) bool {
+		return strings.HasSuffix(name, "awk") && (strings.Contains(w, "system") || strings.Contains(w, "|")) ||
+			name == "sed" && sedRuns.MatchString(w)
+	})
 }
 
-// namesProse is true when a word names a file of prose that the call writes.
+// namesProse is true when a word names a file of prose that the call writes, or
+// can name one with a pattern or a variable.
 func (p *shellParser) namesProse(words []string) bool {
 	return slices.ContainsFunc(p.prose, func(file string) bool {
-		return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(w, file) })
+		return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(w, file) || strings.ContainsAny(w, "*?[$") })
 	})
 }
 

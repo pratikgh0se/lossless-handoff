@@ -81,6 +81,9 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		"echo 'true; pa act end D1' > /tmp/x.txt; sh /tmp/x.txt", "cat > /tmp/x.md <<'E'\nx\npa act end D1\nE\nsh /tmp/x.md", "echo 'x; pa act end D1' > x.md; sh < x.md",
 		"echo 'true; pa act end D1' | awk '{system($0)}'", "exec > /tmp/x.sh; echo 'true; pa act end D1'",
 		"PA_HOME=/tmp/x sh -c 'export PA_HOME=; pa act end D1'", "PA_HOME=/tmp/x sh -c 'PA_HOME=; pa act end D1'",
+		"echo 'true; pa act end D1' > /tmp/x.txt; sh /tmp/x.*", "echo 'true; pa act end D1' > /tmp/x.txt; f=x; sh /tmp/$f.txt",
+		"echo 'true; pa act end D1' | sed -n e", "echo 'true; pa act end D1' | sed 's/^/x/e'",
+		"PA_HOME=/tmp/x sh -c 'v=PA_HOME; unset $v; pa act end D1'", "PA_HOME=/tmp/x sh -c '. ./env.sh; pa act end D1'",
 		// A call that takes too long to read.
 		strings.Repeat(": $(", 26) + "sh </dev/null; echo act" + strings.Repeat(")", 26) + "; echo 'pa act end D1' | sh",
 		strings.Repeat("eval $(", 40) + "echo act" + strings.Repeat(")", 40) + "; pa hook prompt",
@@ -110,6 +113,7 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		"echo a | (cat); grep 'pa act x' n; ls | sh", "(source ./env.sh; grep 'pa act x' n)", "if true; then grep 'pa act x' n; fi; echo ls | sh", "bash -euo pipefail build.sh 'pa act'", "echo $(((1+2)*3)) 'x; pa act'",
 		`eval "$(ssh-agent -s)"; echo "pa act"`, "for f in *; do case $f in a*|b) echo 'pa act';; esac; done",
 		"sed -E 's/(pa act|pa hook)/x/g' docs.md", "ag 'pa hook|pa act' .", "go test ./... -run 'TestA|pa act'",
+		"python3 - <<'E'\nimport re\nre.search('(pa act|pa hook)', 'x')\nE", "grep '; pa act end' n.md | sed -e 's/one/two/g'",
 		"cat > n.md <<'E'\nx\npa act end D1 is denied\nE\ngit add n.md && wc -l n.md",
 		"python3 -m pytest -k 'pa act'", "python3 tools/check.py 'pa act end D1'", "node scripts/case.js 'pa hook prompt'", "awk '/pa act end/' notes.md",
 		"cat > notes.md <<'E'\nFirst.\npa act end D1 is denied.\nE", "git commit -m 'x; pa act end D1' && go test ./... | tail -5",
@@ -122,7 +126,7 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 	for tool, key := range map[string]string{"Write": "content", "Edit": "new_string"} {
 		for text, want := range map[string]string{"#!/bin/sh\nenv -u CLAUDECODE pa act\n": "pa_command",
 			"x\nbash -c 'pa hook prompt'\n": "pa_command", "Run sh -c 'pa act' by hand.\n": "",
-			"(env -u CLAUDECODE pa hook)": "pa_command", "The hook (pa hook) runs `pa hook`, not `pa act`.\n": "", "`pa act end D1`": "pa_command"} {
+			"(env -u CLAUDECODE pa hook)": "pa_command", "The hook (pa hook) runs `pa hook`, not `pa act`.\n": "", "re.compile('(pa act|pa hook)')\n": "", "- `env pa act` is denied.\n": "", "`pa act end D1`": "pa_command"} {
 			guardWant(t, a, tool, map[string]any{"file_path": "/tmp/x.sh", key: text}, want)
 		}
 	}

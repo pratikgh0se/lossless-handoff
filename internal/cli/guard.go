@@ -264,13 +264,10 @@ func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
 			}
 		}
 		if m[3] == "" {
-			// In a word, only a blank after act tells a command from a pattern: (pa act|pa hook).
-			if inWord && strings.TrimSpace(m[2]) == m[2] {
-				continue
-			}
-			// Written text can name the bare words.
-			named := g.written && depth == 0 && m[1] == "" && (m[2] == "\x60" || m[2] == ")")
-			if !away && !named {
+			// With a sign after them, the bare words are a name or a pattern, such as
+			// (pa act|pa hook), and so is `env pa act`. In one word of a command also their end says no more.
+			pattern := (inWord || m[1] == "" && m[2] != "" || m[2] == "\x60") && strings.TrimSpace(m[2]) == m[2]
+			if !away && !pattern {
 				return true
 			}
 			continue
