@@ -121,6 +121,8 @@ func (a *app) setPriority(o ownerOrder, to string) (map[string]any, error) {
 		return nil, refusal("no_change")
 	case e.priority == to:
 		return result("applied", to), a.useInput(o)
+	case e.activeCritical():
+		return asked(a.askStrict(e, []string{leaveReason, to}, o.chain))
 	case to != "critical":
 		next, err := a.questionAfter(e, to)
 		if err != nil {
@@ -202,13 +204,8 @@ func (a *app) setPlace(o ownerOrder, field, to string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	old, _, _ := strings.Cut(o.id, "-")
-	if field == "scope" {
-		old = "project"
-		if o.path == store.Path(a.home, "common") {
-			old = "all"
-		}
-	}
+	common := o.path == store.Path(a.home, "common")
+	old := placeOf(o.id, field, common)
 	out := map[string]any{"status": "applied", "id": o.id, "field": field, "old": old, "new": to}
 	asked := func(q *question, err error) (map[string]any, error) {
 		out["status"], out["new"], out["ask"] = "asked", old, q
@@ -230,9 +227,24 @@ func (a *app) setPlace(o ownerOrder, field, to string) (map[string]any, error) {
 		return asked(a.askAll(e, o.chain))
 	case to == "ALL":
 		return nil, usageError("usage: pa set <id> --scope all moves an entry to all projects")
+	case common && e.activeCritical():
+		return asked(a.askLeaveMove(o, e, field, to))
 	}
 	out["new_id"], err = a.moveByOrder(o, e, field, to)
 	return out, err
+}
+
+// placeOf is the present value of field for the entry id: its prefix, or for the
+// scope "all" or "project".
+func placeOf(id, field string, common bool) string {
+	switch {
+	case field != "scope":
+		prefix, _, _ := strings.Cut(id, "-")
+		return prefix
+	case common:
+		return "all"
+	}
+	return "project"
 }
 
 // askAll gives the strict question that moves the project entry e to all
@@ -292,7 +304,7 @@ func priorityEdit(id, to string, next afterChange) editFunc {
 		case to == "critical" && !mdSafe(text, why):
 			return refusal("md_unsafe_text")
 		case to != "critical" && status == "active" && priority == "critical":
-			return refusal("level_move_not_built") // needs leave_critical (3.2)
+			return refusal("not_allowed") // only the leave_critical answer does that (3.2)
 		}
 		if next.free && hold == 1 {
 			hold = 0

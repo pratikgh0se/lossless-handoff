@@ -268,7 +268,7 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		}
 		asked.add(own)
 		p := questionParts{id: id, name: info.name, md: info.mdName(), text: s.text, why: s.why, quote: s.quote, verified: in.verified,
-			conflict: con, also: also}
+			conflict: con, also: replaceable(also, cands, res.Priority)}
 		for _, f := range flags {
 			p.flags = append(p.flags, cmp.Or(details[f], f))
 		}
@@ -323,6 +323,17 @@ func (in *stored) questionChain() any {
 		return nil
 	}
 	return in.chain
+}
+
+// replaceable is the "Also replaces" list of an entry with priority: an active
+// critical entry stays in its project unless the new one is critical (4.7).
+func replaceable(also []string, cands []candidate, priority string) []string {
+	if priority == "critical" {
+		return also
+	}
+	return slices.DeleteFunc(slices.Clone(also), func(id string) bool {
+		return slices.ContainsFunc(cands, func(c candidate) bool { return c.id == id && c.priority == "critical" })
+	})
 }
 
 // dropLine drops a distiller line that matches only rejected or archived entries,

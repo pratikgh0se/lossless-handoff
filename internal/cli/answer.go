@@ -22,11 +22,12 @@ import (
 	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
 )
 
-// strictOptions make an entry critical or put it into the common file, or are
-// the options of a review question (4.11). replacesMarked adds "Use new".
+// strictOptions make an entry critical or put it into the common file, take a
+// critical one out of its level, or are the options of a review question (4.11).
+// replacesMarked and replacesCritical add "Use new".
 var strictOptions = []string{"Save as critical", "Save for all projects", "All projects, critical",
 	"All projects, important", "Only this project, critical", "Critical", "Important", "Normal", "End",
-	"All projects", "Proceed"}
+	"All projects", "Proceed", changeIt}
 
 var (
 	conflictRef = regexp.MustCompile(`^(?:([A-Z][A-Z0-9]*)-)?(C[0-9]+)$`)
@@ -286,7 +287,7 @@ func (a *app) builtEffect(q *asked, option string) (e effect, built bool, err er
 	common := q.path == store.Path(a.home, "common")
 	e = effect{status: q.state, priority: q.priority}
 	switch option {
-	case "Save as critical", "All projects, critical", "Only this project, critical":
+	case "Save as critical", "All projects, critical", "Only this project, critical", changeIt:
 		return e, false, nil
 	case "Only this project":
 		e.status = "active"
@@ -346,6 +347,9 @@ func keepNew(q *asked, e effect, option string, common bool) effect {
 // reask builds the question for the reasons that stay after a conflict answer,
 // from the stored entry. It reads other files, so it runs before the lock.
 func (a *app) reask(q *asked, reasons []string, chain string) (*question, error) {
+	if reasons[0] == leaveReason {
+		return a.leaveQuestion(q, reasons)
+	}
 	p, err := a.storedParts(q, slices.Contains(reasons, "flag"))
 	if err != nil {
 		return nil, err
@@ -432,6 +436,7 @@ func (a *app) storedParts(q *asked, flagged bool) (p questionParts, err error) {
 func (a *app) othersOf(q *asked, tokens []string) (cands []candidate, vec []float32, also []string, err error) {
 	commonPath := store.Path(a.home, "common")
 	common := q.path == commonPath
+	var dups []candidate // the entries of also
 	for _, path := range a.files {
 		if !common && path != q.path && path != commonPath {
 			continue
@@ -447,14 +452,14 @@ func (a *app) othersOf(q *asked, tokens []string) (cands []candidate, vec []floa
 			case c.id == q.oldID: // the conflict is answered
 			case common && path != q.path && c.status == "active" && c.kind == q.kind &&
 				textrules.Duplicate(q.body, tokens, c.text, c.tokens):
-				also = append(also, c.id)
+				also, dups = append(also, c.id), append(dups, c)
 			default:
 				cands = append(cands, c)
 			}
 		}
 	}
 	slices.Sort(also)
-	return cands, vec, also, nil
+	return cands, vec, replaceable(also, dups, q.priority), nil
 }
 
 // answer binds the owner's words to one option (4.11) and applies it (4.12).
@@ -603,6 +608,20 @@ func (a *app) ownerInput(sourceID string) (in owner.Input, err error) {
 	return in, err
 }
 
+// strictChoice reports a choice that only a pop-up answer applies (4.11).
+func (a *app) strictChoice(q *asked, choice string) (bool, error) {
+	if slices.ContainsFunc(strictOptions, func(o string) bool { return strings.EqualFold(o, choice) }) {
+		return true, nil
+	}
+	if !strings.EqualFold(choice, "Use new") {
+		return false, nil
+	}
+	if marked, err := a.replacesMarked(q); err != nil || marked {
+		return marked, err
+	}
+	return a.replacesCritical(q)
+}
+
 // boundOption is steps 4 to 8 of 4.11: the option that the owner input in gives,
 // which must be choice.
 func (a *app) boundOption(q *asked, chain, choice string, in owner.Input) (string, error) {
@@ -616,11 +635,9 @@ func (a *app) boundOption(q *asked, chain, choice string, in owner.Input) (strin
 		return "", refusal("quote_used")
 	}
 	// 5: question_not_shown.
-	strict := slices.ContainsFunc(strictOptions, func(o string) bool { return strings.EqualFold(o, choice) })
-	if !strict && strings.EqualFold(choice, "Use new") {
-		if strict, err = a.replacesMarked(q); err != nil {
-			return "", err
-		}
+	strict, err := a.strictChoice(q, choice)
+	if err != nil {
+		return "", err
 	}
 	seen, bound, err := a.shown(q, chain, in, strict)
 	if err != nil {
@@ -640,7 +657,7 @@ func (a *app) boundOption(q *asked, chain, choice string, in owner.Input) (strin
 	var numbered bool
 	switch len(labels) {
 	case 0:
-		if q.plain() {
+		if q.plain() || firstReason(q) == leaveReason { // labels only (4.11)
 			option = choosePlain(in.Words, q)
 		} else {
 			option, numbered = textrules.Choose(in.Words, q.options, q.num)

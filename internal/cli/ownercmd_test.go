@@ -142,9 +142,12 @@ func TestR_pa_106_ACriticalEntryStaysWithoutAPopup(t *testing.T) {
 	w := endWorld(t)
 	w.exec(w.ab, "UPDATE entries SET priority = 'critical' WHERE id = 'AB-D17'")
 	w.input("prompt:e", "typed", "end D17", "", 0)
-	w.refused("level_move_not_built", "end", "D17", "--quote", "end D17")
-	if s := w.used(); s != "0 " {
-		t.Fatal(s)
+	code, got, errs := w.pa("end", "D17", "--quote", "end D17")
+	if code != 0 || got["status"] != "asked" || got["from"] != "active" || got["to"] != "active" || got["ask"] == nil {
+		t.Fatal(code, got, errs)
+	}
+	if s := w.statusOf(w.ab, "AB-D17"); s != "active critical -" || w.used() != "0 " || len(statusLines(t)) != 0 {
+		t.Fatal(s, w.used())
 	}
 }
 

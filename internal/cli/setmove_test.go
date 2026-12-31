@@ -161,7 +161,6 @@ func TestR_pa_119_AnEntryOfTheCommonFileMovesIntoTheProject(t *testing.T) {
 
 func TestR_pa_119_NothingMoves(t *testing.T) {
 	cases := []struct{ name, change, reason string }{
-		{"critical", "UPDATE entries SET priority = 'critical' WHERE id = 'ALL-D30'", "level_move_not_built"},
 		{"archived", "UPDATE entries SET status = 'archived' WHERE id = 'ALL-D30'", "not_active"},
 	}
 	for _, c := range cases {
@@ -224,11 +223,8 @@ func TestR_pa_120_TheTargetRefusesTheMove(t *testing.T) {
 
 func TestR_pa_120_AnActiveCriticalEntryDoesNotMove(t *testing.T) {
 	w, _ := cdWorld(t)
-	w.targetEntry(w.common, 30, "active", "prefer short names")
 	w.exec(w.ab, "UPDATE entries SET priority = 'critical' WHERE id = 'AB-D17'")
-	w.exec(w.common, "UPDATE entries SET priority = 'critical' WHERE id = 'ALL-D30'")
 	w.refusedMove("demote_first", "move D17 to CD", "D17", "--project", "CD")
-	w.refusedMove("level_move_not_built", "move ALL-D30 to CD", "ALL-D30", "--project", "CD")
 }
 
 // held makes AB-D17 proposed and held with a pending question of reasons.

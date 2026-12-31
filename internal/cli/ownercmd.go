@@ -257,6 +257,17 @@ func (a *app) end(args []string) error {
 		status := rows[0]["status"]
 		return a.printJSON(map[string]any{"status": "asked", "id": o.id, "from": status, "to": status, "ask": q})
 	}
+	e, _, err := a.decidedEntry(o)
+	if err != nil {
+		return err
+	}
+	if e.activeCritical() { // the pop-up answer ends it (3.2)
+		q, err := a.askStrict(e, []string{leaveReason, leaveEnd}, o.chain)
+		if err != nil {
+			return err
+		}
+		return a.printJSON(map[string]any{"status": "asked", "id": o.id, "from": e.state, "to": e.state, "ask": q})
+	}
 	err = a.consume(o, endEdit(o.id))
 	var no refusal
 	if errors.As(err, &no) {
@@ -268,8 +279,8 @@ func (a *app) end(args []string) error {
 	return a.printJSON(map[string]any{"status": "applied", "id": o.id, "from": "active", "to": "archived"})
 }
 
-// endEdit archives the active entry id. A critical one needs the pop-up of
-// leave_critical (3.2), which is not built.
+// endEdit archives the active entry id. A critical one ends only by its
+// leave_critical answer (3.2).
 func endEdit(id string) editFunc {
 	return func(tx *sql.Tx, w write) error {
 		var status, priority string
@@ -280,7 +291,7 @@ func endEdit(id string) editFunc {
 		case status != "active":
 			return refusal("not_active")
 		case priority == "critical":
-			return refusal("level_move_not_built")
+			return refusal("not_allowed")
 		}
 		return w.retire(tx, id)
 	}

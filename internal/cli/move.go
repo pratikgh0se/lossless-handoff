@@ -138,22 +138,16 @@ func (a *app) openTarget(path, from string, arg any) (p store.Project, err error
 
 // moveByOrder moves the entry e for `pa set` and gives the new id: the copy in
 // the target file, then the archive of the old entry, in one claim (10.3, 2.1).
-// An active critical entry does not move without its pop-up answer.
+// An active critical entry of a project does not move (10.3); setPlace asks for
+// one of the common file.
 func (a *app) moveByOrder(o ownerOrder, e *asked, field, to string) (string, error) {
-	switch {
-	case e.state != "active" || e.priority != "critical":
-	case o.path == store.Path(a.home, "common"):
-		return "", refusal("level_move_not_built") // needs leave_critical (3.2)
-	default:
+	if e.activeCritical() {
 		return "", refusal("demote_first")
 	}
 	if err := a.noOpenConflict(e); err != nil {
 		return "", err
 	}
-	from, arg := "projects p WHERE p.prefix = ?", to
-	if field == "scope" {
-		from, arg = "chat_projects c JOIN projects p ON p.id = c.project_id WHERE c.role = 'primary' AND c.chain = ?", o.chain
-	}
+	from, arg := moveFrom(o, field, to)
 	p, err := a.openTarget(store.Path(a.home, "common"), from, arg)
 	if err == refusal("no_project") {
 		return "", usageError("no_project: " + field + " " + echo(to)) // exit code 2 (G.1)
@@ -200,6 +194,15 @@ func (a *app) moveByOrder(o ownerOrder, e *asked, field, to string) (string, err
 			"entry_id": newID, "reasons": next.Reasons})
 	}
 	return newID, nil
+}
+
+// moveFrom is the rest of the query that gives the target project of a `pa set`
+// move: the one with the prefix to, or the primary project of the chat.
+func moveFrom(o ownerOrder, field, to string) (from string, arg any) {
+	if field == "scope" {
+		return "chat_projects c JOIN projects p ON p.id = c.project_id WHERE c.role = 'primary' AND c.chain = ?", o.chain
+	}
+	return "projects p WHERE p.prefix = ?", to
 }
 
 // askMoved gives the new entry q of a move the hold and the question of the
