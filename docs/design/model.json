@@ -10,17 +10,36 @@
  "edges": [],
  "works": [
   {
-   "id": "s7-caps-plain",
-   "title": "Shared: the 3 level caps, the loader and answers of a question with no entry, and the seams in answer.go",
+   "id": "s7-answer-seams",
+   "title": "Refuse a pasted quote in an answer; one list of file edits; an answer that came too late changes nothing",
    "refs": [
-    "R-pa-1"
+    "R-pa-49",
+    "R-pa-50"
+   ],
+   "files": [
+    "internal/cli/answer.go"
+   ],
+   "needs": []
+  },
+  {
+   "id": "s7-caps-plain",
+   "title": "Shared: the 3 level caps, and the loader and the answers of a question with no entry",
+   "refs": [
+    "R-pa-1",
+    "R-pa-51",
+    "R-pa-52",
+    "R-pa-53",
+    "R-pa-54"
    ],
    "files": [
     "internal/cli/answer.go",
     "internal/cli/answerplain.go",
     "internal/cli/levels.go"
    ],
-   "needs": []
+   "needs": [
+    "s7-answer-seams"
+   ],
+   "why": "Last part. R-pa-1 is proved here."
   },
   {
    "id": "s7-md-after",
@@ -40,7 +59,11 @@
    "id": "s7-handoff-close",
    "title": "pa handoff done and --withdraw, and the search row of a note",
    "refs": [
-    "R-pa-3"
+    "R-pa-3",
+    "R-pa-55",
+    "R-pa-56",
+    "R-pa-57",
+    "R-pa-58"
    ],
    "files": [
     "internal/cli/handoff.go",
@@ -52,7 +75,8 @@
    "id": "s7-prompt-rules",
    "title": "The pasted handoff prompt is pasted text and starts no reminder; an open chat only counts a note older than 7 days",
    "refs": [
-    "R-pa-4"
+    "R-pa-4",
+    "R-pa-59"
    ],
    "files": [
     "internal/owner/record.go",
@@ -65,7 +89,9 @@
    "id": "s7-link-ask",
    "title": "The link count in the scan and the link question",
    "refs": [
-    "R-pa-5"
+    "R-pa-5",
+    "R-pa-60",
+    "R-pa-61"
    ],
    "files": [
     "internal/owner/linkask.go",
@@ -78,7 +104,8 @@
    "id": "s7-level-sweep",
    "title": "The nightly level sweep",
    "refs": [
-    "R-pa-6"
+    "R-pa-6",
+    "R-pa-62"
    ],
    "files": [
     "internal/cli/sweep.go",
@@ -90,7 +117,8 @@
    "id": "s7-critical-question",
    "title": "The critical question names CLAUDE.local.md and offers critical only for md-safe text",
    "refs": [
-    "R-pa-7"
+    "R-pa-7",
+    "R-pa-63"
    ],
    "files": [
     "internal/cli/question.go",
@@ -107,26 +135,49 @@
    "needs": []
   },
   {
-   "id": "s7-move",
-   "title": "The move of one entry by an answer: Only this project, Save for all projects, All projects, important",
+   "id": "s7-move-core",
+   "title": "The move of one entry from the common file into a project file by the answer `Only this project`; the crash rule of a move",
    "refs": [
-    "R-pa-8"
+    "R-pa-64",
+    "R-pa-65",
+    "R-pa-66"
    ],
    "files": [
-    "internal/cli/move.go",
     "internal/store/move.go",
+    "internal/cli/move.go",
     "tests/pa/contract/test_s7_answer.py"
    ],
    "needs": [
+    "s7-answer-seams"
+   ],
+   "why": "The copy, the archive with `moved_to` and the crash rule are the risk of a move. One direction proves them. It changes the approved test `test_s7d_only_this_project_is_refused`."
+  },
+  {
+   "id": "s7-move",
+   "title": "The move of one entry into the common file by an answer (Save for all projects, All projects, important); the refusals of a move",
+   "refs": [
+    "R-pa-8",
+    "R-pa-67",
+    "R-pa-68",
+    "R-pa-69"
+   ],
+   "files": [
+    "internal/cli/move.go",
+    "internal/store/move.go"
+   ],
+   "needs": [
+    "s7-move-core",
     "s7-caps-plain"
    ],
-   "why": "s7-caps-plain: its code or its version of a shared file comes first"
+   "why": "Last part. R-pa-8 is proved here for both directions: the tests of part 1 stay, and this part adds the move into the common file."
   },
   {
    "id": "s7-moved-follow",
    "title": "Readers and answers follow moved_to; one bad claim stops no other recovery",
    "refs": [
-    "R-pa-9"
+    "R-pa-9",
+    "R-pa-70",
+    "R-pa-71"
    ],
    "files": [
     "internal/cli/answer.go",
@@ -139,13 +190,15 @@
     "s7-caps-plain",
     "s7-critical-question"
    ],
-   "why": "s7-caps-plain, s7-critical-question: its code or its version of a shared file comes first"
+   "why": "Two lines more: what `pa show` prints, and the rules of a conflict whose old entry moved."
   },
   {
    "id": "s7-link-answer",
    "title": "The answers Link {name} and Do not link",
    "refs": [
-    "R-pa-10"
+    "R-pa-10",
+    "R-pa-72",
+    "R-pa-73"
    ],
    "files": [
     "internal/cli/linkanswer.go"
@@ -154,13 +207,34 @@
     "s7-caps-plain",
     "s7-link-ask"
    ],
-   "why": "s7-caps-plain, s7-link-ask: its code or its version of a shared file comes first"
+   "why": "Two lines more: the role and the log line of a link, and the typed words."
+  },
+  {
+   "id": "s7-md-sync-limits",
+   "title": "md sync: the 1 MB limit, the count of the owner's lines in the log, and an old temp file",
+   "refs": [
+    "R-pa-74",
+    "R-pa-75",
+    "R-pa-76",
+    "R-pa-77"
+   ],
+   "files": [
+    "internal/mdsync/file.go",
+    "internal/cli/mdsync.go"
+   ],
+   "needs": [
+    "s7-md-after"
+   ],
+   "why": "The 3 points that s7-md-after had to drop (asked by the audits run-15 and run-16). Start from `git diff c80d5f2 f2555e6 -- internal/mdsync internal/cli/mdsync.go` of the branch s7-md-after."
   },
   {
    "id": "s7-md-health",
-   "title": "pa doctor md check, and the 2 md gaps (a tracked CLAUDE.local.md, the stricter @ rule)",
+   "title": "pa doctor md check, and the 2 md gaps (a CLAUDE.local.md that git does not ignore, the stricter @ rule)",
    "refs": [
-    "R-pa-11"
+    "R-pa-11",
+    "R-pa-78",
+    "R-pa-79",
+    "R-pa-80"
    ],
    "files": [
     "internal/cli/doctor.go",
@@ -171,15 +245,17 @@
     "tests/pa/examples/test_s4i_4_example.py"
    ],
    "needs": [
-    "s7-md-after"
+    "s7-md-sync-limits"
    ],
-   "why": "s7-md-after: its code or its version of a shared file comes first"
+   "why": "Last part. R-pa-11 is proved here as before; the 3 new lines name the results of the private test, the 3 safe forms of `@`, and the doctor check."
   },
   {
-   "id": "s7-critical",
-   "title": "The 3 critical answers, the md caps at an answer, and the old question that names another file",
+   "id": "s7-critical-project",
+   "title": "The answer `Save as critical`: the md cap of a project, the md line, and the old question that names another file",
    "refs": [
-    "R-pa-12"
+    "R-pa-81",
+    "R-pa-82",
+    "R-pa-83"
    ],
    "files": [
     "internal/cli/critical.go",
@@ -189,18 +265,37 @@
    ],
    "needs": [
     "s7-caps-plain",
-    "s7-move",
     "s7-md-after",
     "s7-critical-question",
-    "s8-import-mark"
+    "s8-import-mark",
+    "s7-move-core"
    ],
-   "why": "s7-caps-plain, s7-move, s7-md-after, s7-critical-question, s8-import-mark: its code or its version of a shared file comes first"
+   "why": "One of the 3 critical options needs no move, so it can be proved alone. It changes the approved tests `test_s7e_save_as_critical_is_refused` and `test_IF3_E_new_entry_save_as_critical_refused`. It needs s7-move-core only for the order of `test_s7_answer.py`."
+  },
+  {
+   "id": "s7-critical",
+   "title": "The answers `All projects, critical` and `Only this project, critical`, and the md cap of the user file",
+   "refs": [
+    "R-pa-12",
+    "R-pa-84"
+   ],
+   "files": [
+    "internal/cli/critical.go",
+    "tests/pa/contract/test_s7_answer.py"
+   ],
+   "needs": [
+    "s7-critical-project",
+    "s7-move"
+   ],
+   "why": "Last part. R-pa-12 is proved here for all 3 options: `Save as critical` is in the tree from part 1, and this part adds the 2 options that need a move or the user file. It changes the approved tests `test_s7e_all_projects_critical_is_refused` and `test_s7e_only_this_project_critical_is_refused`."
   },
   {
    "id": "s7-merge",
    "title": "The merge: Save for all projects with Also replaces",
    "refs": [
-    "R-pa-13"
+    "R-pa-13",
+    "R-pa-85",
+    "R-pa-86"
    ],
    "files": [
     "internal/cli/move.go",
@@ -211,13 +306,14 @@
     "s7-move",
     "s7-critical"
    ],
-   "why": "s7-move, s7-critical: its code or its version of a shared file comes first"
+   "why": "Two lines more: which listed entries are archived, the crash rule, and the 2 other options that merge."
   },
   {
    "id": "s7-full-block",
    "title": "The question that offers to end or lower entries when the start block is full",
    "refs": [
-    "R-pa-14"
+    "R-pa-14",
+    "R-pa-87"
    ],
    "files": [
     "internal/cli/fullblock.go",
@@ -226,7 +322,7 @@
    "needs": [
     "s7-caps-plain"
    ],
-   "why": "s7-caps-plain: its code or its version of a shared file comes first"
+   "why": "One line more: the text, the options and the answers of the `demote` question."
   },
   {
    "id": "s8-import-mark",
@@ -246,7 +342,9 @@
    "id": "s8-guard",
    "title": "Guard: wrapped calls of pa act and pa hook, and the /pa command file",
    "refs": [
-    "R-pa-16"
+    "R-pa-16",
+    "R-pa-88",
+    "R-pa-89"
    ],
    "files": [
     "internal/cli/guard.go"
@@ -257,7 +355,10 @@
    "id": "s8-rule",
    "title": "The command-quote rule as one function: id_in, action table, list N, \"?\" and length",
    "refs": [
-    "R-pa-17"
+    "R-pa-17",
+    "R-pa-90",
+    "R-pa-91",
+    "R-pa-92"
    ],
    "files": [
     "internal/textrules/command.go"
@@ -268,7 +369,8 @@
    "id": "s8-door",
    "title": "Each command registers itself; a start path that writes nothing",
    "refs": [
-    "R-pa-18"
+    "R-pa-18",
+    "R-pa-93"
    ],
    "files": [
     "internal/cli/cli.go",
@@ -277,30 +379,47 @@
    "needs": [
     "s7-md-after"
    ],
-   "why": "s7-md-after: its code or its version of a shared file comes first"
+   "why": "One line more: the usage text changes when each command registers itself."
   },
   {
-   "id": "s8-edges",
-   "title": "One writer of an owner edge; the lookup of owner words, also with no quote",
+   "id": "s8-edge-writer",
+   "title": "One writer of an owner edge: the change, its source and its log line in one transaction",
    "refs": [
-    "R-pa-19"
+    "R-pa-94"
    ],
    "files": [
     "internal/cli/edges.go",
-    "internal/cli/answer.go",
-    "internal/owner/newest.go"
+    "internal/cli/answer.go"
    ],
    "needs": [
-    "s8-rule",
     "s7-moved-follow"
    ],
-   "why": "s8-rule: the lookup returns the words that the rule tests; answer.go takes id_in from it; s7-moved-follow: its code or its version of a shared file comes first"
+   "why": "The writer can be proved alone on the answers that exist. The lookup with no quote follows in the last part."
+  },
+  {
+   "id": "s8-edges",
+   "title": "The lookup of owner words, also with no quote",
+   "refs": [
+    "R-pa-19",
+    "R-pa-95"
+   ],
+   "files": [
+    "internal/owner/newest.go",
+    "internal/cli/edges.go",
+    "internal/cli/answer.go"
+   ],
+   "needs": [
+    "s8-edge-writer",
+    "s8-rule"
+   ],
+   "why": "Last part. R-pa-19 is proved here: the one transaction is in the tree from part 1, and this part adds the message for a command with no `--quote`."
   },
   {
    "id": "s8-visible",
    "title": "One rule for the questions that are shown (f24)",
    "refs": [
-    "R-pa-20"
+    "R-pa-20",
+    "R-pa-96"
    ],
    "files": [
     "internal/cli/visible.go",
@@ -310,13 +429,16 @@
    "needs": [
     "s7-prompt-rules"
    ],
-   "why": "s7-prompt-rules: its code or its version of a shared file comes first"
+   "why": "One line more: the rule that decides which chat sees a question."
   },
   {
    "id": "s8-review-question",
    "title": "The strict review question for one imported entry, and its answer",
    "refs": [
-    "R-pa-21"
+    "R-pa-21",
+    "R-pa-97",
+    "R-pa-98",
+    "R-pa-99"
    ],
    "files": [
     "internal/cli/question.go",
@@ -327,32 +449,53 @@
     "s7-critical",
     "s7-moved-follow"
    ],
-   "why": "s8-edges: both write answer.go; the answer uses the edge writer; s7-critical, s7-moved-follow: its code or its version of a shared file comes first"
+   "why": "Three lines more: the text and the strictness of the question, the effect of each option, and the strict `Use new` for an imported old entry (audit run-17)."
+  },
+  {
+   "id": "s8-linked-full",
+   "title": "The `linked_full` question: its maker in the start block, and its answers",
+   "refs": [
+    "R-pa-100",
+    "R-pa-101"
+   ],
+   "files": [
+    "internal/cli/linkedfull.go",
+    "internal/cli/startsections.go",
+    "internal/cli/startfit.go",
+    "internal/cli/answerplain.go"
+   ],
+   "needs": [
+    "s8-visible",
+    "s7-link-answer",
+    "s7-full-block"
+   ],
+   "why": "The question needs no `pa link` command: a second `Link {name}` answer gives a linked project. So it can be proved alone."
   },
   {
    "id": "s8-link",
-   "title": "pa link, pa link --decline, and the linked_full question",
+   "title": "pa link and pa link --decline",
    "refs": [
-    "R-pa-22"
+    "R-pa-22",
+    "R-pa-102",
+    "R-pa-103"
    ],
    "files": [
-    "internal/cli/link.go",
-    "internal/cli/startsections.go",
-    "internal/cli/answerplain.go"
+    "internal/cli/link.go"
    ],
    "needs": [
     "s8-door",
     "s8-edges",
-    "s8-visible",
-    "s7-link-answer"
+    "s8-linked-full"
    ],
-   "why": "s8-door: command name; s8-edges: the lookup of owner words; s8-visible: both write startsections.go; s7-link-answer: its code or its version of a shared file comes first"
+   "why": "Last part. R-pa-22 is proved here: the `linked_full` question is in the tree from part 1, and this part adds the 2 commands."
   },
   {
    "id": "s8-statusline",
    "title": "pa statusline: one line, no write",
    "refs": [
-    "R-pa-23"
+    "R-pa-23",
+    "R-pa-104",
+    "R-pa-105"
    ],
    "files": [
     "internal/cli/statusline.go"
@@ -361,13 +504,15 @@
     "s8-door",
     "s8-visible"
    ],
-   "why": "s8-door: command name and the start path that writes nothing; s8-visible: it counts the questions that this chat can see"
+   "why": "Two lines more: the exact line and its counts, and the 2 fixed texts for an error."
   },
   {
-   "id": "s8-status-commands",
-   "title": "pa confirm, reject, end, restore; /pa end D17 end to end",
+   "id": "s8-end",
+   "title": "pa end, the frame of the owner commands, and /pa end D17 end to end",
    "refs": [
-    "R-pa-24"
+    "R-pa-106",
+    "R-pa-107",
+    "R-pa-108"
    ],
    "files": [
     "internal/cli/ownercmd.go"
@@ -377,13 +522,48 @@
     "s8-edges",
     "s8-review-question"
    ],
-   "why": "s8-door: command names; s8-edges: the lookup and the edge writer; s8-review-question: an imported entry asks this question"
+   "why": "One command proves the frame (the rule, the lookup, the claim, the edge) end to end. The other 3 commands then are small."
+  },
+  {
+   "id": "s8-restore",
+   "title": "pa restore",
+   "refs": [
+    "R-pa-109",
+    "R-pa-110"
+   ],
+   "files": [
+    "internal/cli/ownerrestore.go",
+    "internal/cli/ownercmd.go"
+   ],
+   "needs": [
+    "s8-end"
+   ],
+   "why": "`pa restore` has its own refusals and the cap check. It uses the frame of s8-end."
+  },
+  {
+   "id": "s8-status-commands",
+   "title": "pa confirm and pa reject",
+   "refs": [
+    "R-pa-24",
+    "R-pa-111",
+    "R-pa-112"
+   ],
+   "files": [
+    "internal/cli/ownerconfirm.go",
+    "internal/cli/ownercmd.go"
+   ],
+   "needs": [
+    "s8-restore"
+   ],
+   "why": "Last part. R-pa-24 names 4 commands: `end` and `restore` are in the tree from parts 1 and 2, and this part adds `confirm` and `reject`, so its tests run all 4."
   },
   {
    "id": "s8-done",
    "title": "pa done, pa handoff done by the owner, and pa handoff with no word",
    "refs": [
-    "R-pa-25"
+    "R-pa-25",
+    "R-pa-113",
+    "R-pa-114"
    ],
    "files": [
     "internal/cli/done.go",
@@ -394,29 +574,46 @@
     "s8-edges",
     "s7-handoff-close"
    ],
-   "why": "s8-door: command name; s8-edges: the lookup and the edge writer; s7-handoff-close: its code or its version of a shared file comes first"
+   "why": "Two lines more: `pa done` is an act of the model with its own refusals (R-pa-25 names only the owner), and the bare `pa handoff`."
+  },
+  {
+   "id": "s8-set-frame",
+   "title": "pa set --priority important and normal; the frame of pa set",
+   "refs": [
+    "R-pa-115",
+    "R-pa-116"
+   ],
+   "files": [
+    "internal/cli/set.go"
+   ],
+   "needs": [
+    "s8-status-commands",
+    "s8-review-question"
+   ],
+   "why": "The frame of `pa set` and the 2 priorities that need no pop-up can be proved alone."
   },
   {
    "id": "s8-set-priority",
-   "title": "pa set --priority",
+   "title": "pa set --priority critical",
    "refs": [
-    "R-pa-26"
+    "R-pa-26",
+    "R-pa-117"
    ],
    "files": [
     "internal/cli/set.go",
     "internal/cli/question.go"
    ],
    "needs": [
-    "s8-status-commands",
-    "s8-review-question"
+    "s8-set-frame"
    ],
-   "why": "s8-status-commands: the same command frame; s8-review-question: both write question.go"
+   "why": "Last part. R-pa-26 is proved here: the change after the cap check is in the tree from part 1, and this part adds the pop-up for critical."
   },
   {
-   "id": "s8-set-move",
-   "title": "pa set --scope and --project",
+   "id": "s8-set-scope",
+   "title": "pa set --scope all and --scope project",
    "refs": [
-    "R-pa-27"
+    "R-pa-118",
+    "R-pa-119"
    ],
    "files": [
     "internal/cli/set.go",
@@ -426,13 +623,32 @@
     "s8-set-priority",
     "s7-merge"
    ],
-   "why": "s8-set-priority: both write set.go; s7-merge: its code or its version of a shared file comes first"
+   "why": "The 2 moves between the common file and a project can be proved alone. The move to another project follows."
+  },
+  {
+   "id": "s8-set-move",
+   "title": "pa set --project",
+   "refs": [
+    "R-pa-27",
+    "R-pa-120"
+   ],
+   "files": [
+    "internal/cli/set.go",
+    "internal/cli/move.go"
+   ],
+   "needs": [
+    "s8-set-scope"
+   ],
+   "why": "Last part. R-pa-27 is proved here: `--scope` is in the tree from part 1, and this part adds `--project`."
   },
   {
    "id": "s8-leave-critical",
    "title": "A pop-up before a critical rule leaves its level",
    "refs": [
-    "R-pa-28"
+    "R-pa-28",
+    "R-pa-121",
+    "R-pa-122",
+    "R-pa-123"
    ],
    "files": [
     "internal/cli/question.go",
@@ -444,7 +660,7 @@
    "needs": [
     "s8-set-move"
    ],
-   "why": "s8-set-move: both write set.go"
+   "why": "Three lines more: the text of the question, the effect of the answer, and the strict `Use new` on a critical old entry."
   },
   {
    "id": "s9-place-binary",
@@ -459,42 +675,91 @@
    "needs": []
   },
   {
-   "id": "s9-import-floor",
-   "title": "Before the first import: free numbers, seen lines, one project for all worktrees",
+   "id": "s9-number-floor",
+   "title": "The number floor of a project file that no import made",
    "refs": [
-    "R-pa-30"
+    "R-pa-124"
    ],
    "files": [
-    "internal/cli/migraterun.go",
-    "internal/cli/migrateroot.go",
     "internal/store/ids.go",
     "internal/store/store.go"
    ],
    "needs": []
   },
   {
-   "id": "s9-import-delta",
-   "title": "pa migrate run --delta: late lines and changed lines",
+   "id": "s9-import-floor",
+   "title": "Before the first import: the floor from the ledgers, seen lines, one project for all worktrees",
    "refs": [
-    "R-pa-31"
+    "R-pa-30",
+    "R-pa-125",
+    "R-pa-126"
+   ],
+   "files": [
+    "internal/cli/migraterun.go",
+    "internal/cli/migrateroot.go",
+    "internal/store/ids.go"
+   ],
+   "needs": [
+    "s9-number-floor"
+   ],
+   "why": "Last part. R-pa-30 is proved here: the import sets the floor from its ledgers and puts the ledger of a worktree into the project of its repo."
+  },
+  {
+   "id": "s9-delta-new",
+   "title": "pa migrate run --delta: the command, its refusals, and lines that are new",
+   "refs": [
+    "R-pa-127",
+    "R-pa-128"
    ],
    "files": [
     "internal/cli/migratedelta.go",
     "internal/cli/migraterun.go",
-    "internal/cli/migrate.go",
+    "internal/cli/migrate.go"
+   ],
+   "needs": [
+    "s9-import-floor"
+   ],
+   "why": "The command and the easy case (a new line) can be proved alone. The changed lines follow."
+  },
+  {
+   "id": "s9-delta-changed",
+   "title": "pa migrate run --delta: changed lines of entries that the owner did not act on",
+   "refs": [
+    "R-pa-129",
+    "R-pa-130"
+   ],
+   "files": [
+    "internal/cli/migratedelta.go"
+   ],
+   "needs": [
+    "s9-delta-new"
+   ],
+   "why": "The cases with no owner act need no question, so they can be proved alone."
+  },
+  {
+   "id": "s9-import-delta",
+   "title": "pa migrate run --delta: changed lines of entries that the owner acted on, and the review answer",
+   "refs": [
+    "R-pa-31",
+    "R-pa-131"
+   ],
+   "files": [
+    "internal/cli/migratedelta.go",
     "internal/cli/deltaanswer.go"
    ],
    "needs": [
-    "s9-import-floor",
+    "s9-delta-changed",
     "s8-review-question"
    ],
-   "why": "s9-import-floor, s8-review-question: its code or its version of a shared file comes first"
+   "why": "Last part. R-pa-31 is proved here: the new and the changed lines are in the tree from parts 1 and 2, and this part adds the `review` question and its answer."
   },
   {
    "id": "s9-import-ledgers",
    "title": "New 0.25 ledgers after the first import: list, import or leave out",
    "refs": [
-    "R-pa-32"
+    "R-pa-32",
+    "R-pa-132",
+    "R-pa-133"
    ],
    "files": [
     "internal/cli/migratedelta.go",
@@ -504,13 +769,15 @@
    "needs": [
     "s9-import-delta"
    ],
-   "why": "s9-import-delta: its code or its version of a shared file comes first"
+   "why": "Two lines more: the leave-out flag and `plan_stale`, and what the owner sees while a ledger is open."
   },
   {
    "id": "s9-stop-jobs",
    "title": "No distiller call in capture mode; a drain uses its own environment",
    "refs": [
-    "R-pa-33"
+    "R-pa-33",
+    "R-pa-134",
+    "R-pa-135"
    ],
    "files": [
     "internal/cli/job.go",
@@ -519,45 +786,91 @@
    "needs": []
   },
   {
-   "id": "s9-install-safety",
-   "title": "Mode, restart list, and an uninstall that opens no store file",
+   "id": "s9-uninstall-safe",
+   "title": "An uninstall that opens no store file and always writes the mode capture",
    "refs": [
-    "R-pa-34"
+    "R-pa-136"
    ],
    "files": [
-    "internal/cli/install.go",
     "internal/cli/uninstall.go",
-    "internal/cli/restart.go",
-    "internal/config/config.go",
-    "internal/cli/cli.go"
+    "internal/cli/cli.go",
+    "internal/config/config.go"
    ],
    "needs": [
     "s8-door"
    ],
-   "why": "s8-door: its code or its version of a shared file comes first"
+   "why": "The way back must work before the first live step. It shares no logic with the install part."
   },
   {
-   "id": "s9-nightly-keep",
-   "title": "The night job works: no flag, backup, purges, question clean-up, gate 2 start",
+   "id": "s9-install-safety",
+   "title": "pa install --capture: the mode, `already_live`, and the restart list",
    "refs": [
-    "R-pa-35"
+    "R-pa-34",
+    "R-pa-137",
+    "R-pa-138"
    ],
    "files": [
-    "internal/cli/nightly.go",
-    "internal/cli/nightbackup.go",
-    "internal/cli/nightclean.go"
+    "internal/cli/install.go",
+    "internal/cli/restart.go",
+    "internal/config/config.go"
+   ],
+   "needs": [
+    "s9-uninstall-safe"
+   ],
+   "why": "Last part. R-pa-34 is proved here: the uninstall on a damaged store file is in the tree from part 1, and this part sets the mode and lists the chats."
+  },
+  {
+   "id": "s9-nightly-run",
+   "title": "The night job runs with no flag, and one failed step stops no other step",
+   "refs": [
+    "R-pa-139"
+   ],
+   "files": [
+    "internal/cli/nightly.go"
    ],
    "needs": [
     "s7-level-sweep",
     "s7-moved-follow"
    ],
-   "why": "s7-level-sweep, s7-moved-follow: its code or its version of a shared file comes first"
+   "why": "Today the launchd job stops each night with exit code 2 (fault X1). This small part repairs that first."
   },
   {
-   "id": "s9-doctor-live",
-   "title": "Doctor: distiller flags, Ollama, week limit, lost mode, two systems at once",
+   "id": "s9-nightly-backup",
+   "title": "The night backup of the store files, and the purges after it",
    "refs": [
-    "R-pa-36"
+    "R-pa-140"
+   ],
+   "files": [
+    "internal/cli/nightbackup.go",
+    "internal/cli/nightly.go"
+   ],
+   "needs": [
+    "s9-nightly-run"
+   ],
+   "why": "The backup and the purges that depend on it are one unit that can be proved alone."
+  },
+  {
+   "id": "s9-nightly-keep",
+   "title": "The night job: the order of the steps, the question clean-up, the start of the gate 2 checker",
+   "refs": [
+    "R-pa-35",
+    "R-pa-141",
+    "R-pa-142"
+   ],
+   "files": [
+    "internal/cli/nightclean.go",
+    "internal/cli/nightly.go"
+   ],
+   "needs": [
+    "s9-nightly-backup"
+   ],
+   "why": "Last part. R-pa-35 is proved here: each step is in the tree, so one run shows the order and the purge after the backup."
+  },
+  {
+   "id": "s9-doctor-checks",
+   "title": "Doctor: the checks for Ollama, the distiller flags, the week limit and the pane",
+   "refs": [
+    "R-pa-143"
    ],
    "files": [
     "internal/cli/doctor.go",
@@ -566,31 +879,49 @@
    "needs": [
     "s7-md-health"
    ],
-   "why": "s7-md-health: its code or its version of a shared file comes first"
+   "why": "These checks read no install state. They can be proved alone."
+  },
+  {
+   "id": "s9-doctor-live",
+   "title": "Doctor: a lost mode, an open switch, two systems at once",
+   "refs": [
+    "R-pa-36",
+    "R-pa-144"
+   ],
+   "files": [
+    "internal/cli/doctor.go",
+    "internal/cli/doctorlive.go"
+   ],
+   "needs": [
+    "s9-doctor-checks"
+   ],
+   "why": "Last part. R-pa-36 is proved here as before."
   },
   {
    "id": "s9-hook-safety",
-   "title": "No lost words, no 10 s wait, and one line when the mode is lost (f31, f30, f25)",
+   "title": "No lost words and no 10 s wait when a store file is locked (f31, f30, f25)",
    "refs": [
-    "R-pa-37"
+    "R-pa-37",
+    "R-pa-147",
+    "R-pa-148"
    ],
    "files": [
     "internal/cli/cli.go",
     "internal/cli/hook.go",
-    "internal/cli/hookrecord.go",
-    "internal/cli/start.go",
-    "internal/cli/modeguard.go"
+    "internal/cli/hookrecord.go"
    ],
    "needs": [
     "s9-install-safety"
    ],
-   "why": "s9-install-safety: its code or its version of a shared file comes first"
+   "why": "One line more: the wait times, the spool file and its replay."
   },
   {
    "id": "s9-operation",
    "title": "The operation question and its one-time use",
    "refs": [
-    "R-pa-38"
+    "R-pa-38",
+    "R-pa-149",
+    "R-pa-150"
    ],
    "files": [
     "internal/cli/operation.go",
@@ -602,49 +933,100 @@
     "s8-set-priority",
     "s8-leave-critical"
    ],
-   "why": "s8-link, s8-set-priority, s8-leave-critical: its code or its version of a shared file comes first"
+   "why": "Two lines more: the question itself, and the test of `--confirm`."
   },
   {
-   "id": "s9-nightly-view",
-   "title": "The read-only view and the delivery check",
+   "id": "s9-delivery-check",
+   "title": "The delivery check of the night job",
    "refs": [
-    "R-pa-39"
+    "R-pa-151"
    ],
    "files": [
-    "internal/cli/view.go",
     "internal/cli/deliverycheck.go",
     "internal/cli/nightly.go"
    ],
    "needs": [
     "s9-nightly-keep"
    ],
-   "why": "s9-nightly-keep: its code or its version of a shared file comes first"
+   "why": "The check reads receipts and transcripts and shares no code with the view."
   },
   {
-   "id": "s9-review",
-   "title": "pa migrate review: batches, answers, projects in use",
+   "id": "s9-nightly-view",
+   "title": "The read-only view of each project",
    "refs": [
-    "R-pa-40"
+    "R-pa-39",
+    "R-pa-152"
+   ],
+   "files": [
+    "internal/cli/view.go",
+    "internal/cli/nightly.go"
+   ],
+   "needs": [
+    "s9-delivery-check"
+   ],
+   "why": "Last part. R-pa-39 is proved here: the delivery check is in the tree from part 1, and this part writes the views."
+  },
+  {
+   "id": "s9-active-projects",
+   "title": "The active projects of the plan: also chats from before the capture install",
+   "refs": [
+    "R-pa-153"
+   ],
+   "files": [
+    "internal/cli/activeproject.go",
+    "internal/cli/migrateplan.go"
+   ],
+   "needs": [
+    "s9-import-ledgers"
+   ],
+   "why": "Fault X4: a project of last week can look not active. `pa migrate plan` shows the result, so the rule can be proved alone."
+  },
+  {
+   "id": "s9-review-batch",
+   "title": "pa migrate review: one batch of at most 10 questions",
+   "refs": [
+    "R-pa-154",
+    "R-pa-155"
    ],
    "files": [
     "internal/cli/review.go",
-    "internal/cli/answer.go",
-    "internal/cli/question.go",
-    "internal/cli/migraterun.go"
+    "internal/cli/migraterun.go",
+    "internal/cli/question.go"
    ],
    "needs": [
+    "s9-active-projects",
     "s9-operation",
     "s9-import-delta",
     "s8-import-mark",
     "s8-review-question"
    ],
-   "why": "s9-operation, s9-import-delta, s8-import-mark, s8-review-question: its code or its version of a shared file comes first"
+   "why": "The batch (which questions, in which order, in which JSON) can be proved alone with the review question of S8."
+  },
+  {
+   "id": "s9-review",
+   "title": "pa migrate review: the `review_level` question and its answer",
+   "refs": [
+    "R-pa-40",
+    "R-pa-156"
+   ],
+   "files": [
+    "internal/cli/review.go",
+    "internal/cli/answer.go",
+    "internal/cli/question.go"
+   ],
+   "needs": [
+    "s9-review-batch"
+   ],
+   "why": "Last part. R-pa-40 is proved here: the batch is in the tree from part 2, and this part adds the `review_level` question."
   },
   {
    "id": "s9-review-rest",
    "title": "Keep the others of a project with one answer; switch_ready",
    "refs": [
-    "R-pa-41"
+    "R-pa-41",
+    "R-pa-157",
+    "R-pa-158",
+    "R-pa-159"
    ],
    "files": [
     "internal/cli/reviewrest.go",
@@ -656,13 +1038,14 @@
     "s9-review",
     "s9-import-ledgers"
    ],
-   "why": "s9-review, s9-import-ledgers: its code or its version of a shared file comes first"
+   "why": "Three lines more: the question and its refusal, the answer on a changed set, and the status output with `switch_ready`."
   },
   {
-   "id": "s9-switch",
-   "title": "pa install --switch: checks, delta, the order of the writes, dry run",
+   "id": "s9-switch-ask",
+   "title": "pa install --switch with no --confirm: the question, and the dry run",
    "refs": [
-    "R-pa-42"
+    "R-pa-160",
+    "R-pa-161"
    ],
    "files": [
     "internal/cli/switch.go",
@@ -670,36 +1053,101 @@
    ],
    "needs": [
     "s9-install-safety",
-    "s9-review-rest",
+    "s9-review-rest"
+   ],
+   "why": "The question and the dry run write nothing on the Mac. They can be proved alone."
+  },
+  {
+   "id": "s9-switch-run",
+   "title": "pa install --switch --confirm: the checks, the delta, the backups, the record, live mode",
+   "refs": [
+    "R-pa-162",
+    "R-pa-163",
+    "R-pa-164"
+   ],
+   "files": [
+    "internal/cli/switch.go"
+   ],
+   "needs": [
+    "s9-switch-ask",
+    "s9-doctor-live"
+   ],
+   "why": "Steps (a) to (e) of LLD 15.2. A run of this part ends in the state `switching`, which the design defines (both systems give rules). The last part adds steps (f) to (h)."
+  },
+  {
+   "id": "s9-switch",
+   "title": "pa install --switch: the write of settings.json, md sync, the state live",
+   "refs": [
+    "R-pa-42",
+    "R-pa-165",
+    "R-pa-166"
+   ],
+   "files": [
+    "internal/cli/switch.go",
+    "internal/cli/install.go"
+   ],
+   "needs": [
+    "s9-switch-run",
     "s9-nightly-view",
-    "s9-doctor-live",
     "s8-statusline"
    ],
-   "why": "s9-install-safety, s9-review-rest, s9-nightly-view, s9-doctor-live, s8-statusline: its code or its version of a shared file comes first"
+   "why": "Last part. R-pa-42 is proved here: only now the 0.25 hooks go, so one run shows each check before a change and live mode before the removal."
+  },
+  {
+   "id": "s9-mode-line",
+   "title": "The one line in the start block when the mode is lost or the switch is not finished",
+   "refs": [
+    "R-pa-145",
+    "R-pa-146"
+   ],
+   "files": [
+    "internal/cli/start.go",
+    "internal/cli/modeguard.go"
+   ],
+   "needs": [
+    "s9-install-safety"
+   ],
+   "why": "R-pa-37 does not name these lines. They read only `install.json` and `config.json`, so they can be proved alone."
   },
   {
    "id": "s9-switch-resume",
-   "title": "Finish a killed switch, and repair a lost mode",
+   "title": "Finish a killed switch",
    "refs": [
-    "R-pa-43"
+    "R-pa-43",
+    "R-pa-167"
    ],
    "files": [
     "internal/cli/switchresume.go",
-    "internal/cli/switch.go",
-    "internal/cli/modeguard.go"
+    "internal/cli/switch.go"
    ],
    "needs": [
     "s9-switch",
     "s9-hook-safety",
-    "s9-doctor-live"
+    "s9-doctor-live",
+    "s9-mode-line"
    ],
-   "why": "s9-switch, s9-hook-safety, s9-doctor-live: its code or its version of a shared file comes first"
+   "why": "One line more: the 2 cases of a kill and the refusal in a chat. The repair of a lost mode is its own work."
+  },
+  {
+   "id": "s9-uninstall-back",
+   "title": "pa uninstall after a switch: the 0.25 entries and the status line come back",
+   "refs": [
+    "R-pa-169"
+   ],
+   "files": [
+    "internal/cli/uninstall.go"
+   ],
+   "needs": [
+    "s9-switch-resume"
+   ],
+   "why": "The way back with no flag changes only `settings.json`, the mode and the command file. It can be proved alone."
   },
   {
    "id": "s9-uninstall-live",
-   "title": "pa uninstall after a switch, --remove-md, --purge",
+   "title": "pa uninstall --remove-md and --purge",
    "refs": [
-    "R-pa-44"
+    "R-pa-44",
+    "R-pa-170"
    ],
    "files": [
     "internal/cli/uninstall.go",
@@ -707,15 +1155,17 @@
     "internal/mdsync/remove.go"
    ],
    "needs": [
-    "s9-switch-resume"
+    "s9-uninstall-back"
    ],
-   "why": "s9-switch-resume: its code or its version of a shared file comes first"
+   "why": "Last part. R-pa-44 is proved here: the removal of the hooks is in the tree from part 1, and this part adds the 2 flags."
   },
   {
    "id": "s9-usage-alert",
    "title": "The week-1 usage alert and its status line part",
    "refs": [
-    "R-pa-45"
+    "R-pa-45",
+    "R-pa-171",
+    "R-pa-172"
    ],
    "files": [
     "internal/cli/usagealert.go",
@@ -727,31 +1177,64 @@
     "s9-stop-jobs",
     "s8-statusline"
    ],
-   "why": "s9-switch-resume, s9-stop-jobs, s8-statusline: its code or its version of a shared file comes first"
+   "why": "Two lines more: the question, the status line part and the log line; and the answer and the end of the first week."
   },
   {
-   "id": "s9-rollback",
-   "title": "pa migrate rollback: add lines under the 0.25 lock, then uninstall",
+   "id": "s9-rollback-lines",
+   "title": "pa migrate rollback with no --confirm: the lines of each ledger and the question",
    "refs": [
-    "R-pa-46"
+    "R-pa-173",
+    "R-pa-174"
    ],
    "files": [
-    "internal/cli/rollback.go",
     "internal/cli/rollbackledger.go",
-    "internal/cli/migraterun.go"
+    "internal/cli/rollback.go"
    ],
    "needs": [
     "s9-uninstall-live",
     "s9-review-rest",
     "s9-import-delta"
    ],
-   "why": "s9-uninstall-live, s9-review-rest, s9-import-delta: its code or its version of a shared file comes first"
+   "why": "The question lists the number of lines for each ledger, so the rules that make the lines can be proved with no write to a ledger."
+  },
+  {
+   "id": "s9-rollback-write",
+   "title": "pa migrate rollback --confirm: the write of the ledger lines",
+   "refs": [
+    "R-pa-175",
+    "R-pa-176"
+   ],
+   "files": [
+    "internal/cli/rollback.go",
+    "internal/cli/rollbackledger.go"
+   ],
+   "needs": [
+    "s9-rollback-lines"
+   ],
+   "why": "The write under the lock of 0.25, with its record, its backup and its numbers. A run of this part ends before the uninstall, and Plot Armor stays live."
+  },
+  {
+   "id": "s9-rollback",
+   "title": "pa migrate rollback: the uninstall, the second pass, the latch, --purge",
+   "refs": [
+    "R-pa-46",
+    "R-pa-177"
+   ],
+   "files": [
+    "internal/cli/rollback.go",
+    "internal/cli/migraterun.go"
+   ],
+   "needs": [
+    "s9-rollback-write"
+   ],
+   "why": "Last part. R-pa-46 is proved here on the whole run: both passes only add lines under the lock of 0.25."
   },
   {
    "id": "s9-rollback-resume",
    "title": "Rollback --resume and --cancel",
    "refs": [
-    "R-pa-47"
+    "R-pa-47",
+    "R-pa-178"
    ],
    "files": [
     "internal/cli/rollback.go",
@@ -760,11 +1243,44 @@
    "needs": [
     "s9-rollback"
    ],
-   "why": "s9-rollback: its code or its version of a shared file comes first"
+   "why": "One line more: the time limit of the answer, the refusal in a chat, and what `--cancel` prints and deletes."
+  },
+  {
+   "id": "s9-mode-repair",
+   "title": "Repair a lost mode with pa install --switch",
+   "refs": [
+    "R-pa-168"
+   ],
+   "files": [
+    "internal/cli/moderepair.go",
+    "internal/cli/modeguard.go",
+    "internal/cli/switch.go"
+   ],
+   "needs": [
+    "s9-switch-resume"
+   ],
+   "why": "R-pa-43 does not name the repair. It reads only `install.json`, `config.json` and the backups, so it can be proved alone."
+  },
+  {
+   "id": "s9-rehearsal-switch",
+   "title": "Rehearsal of the switch on copies, with a kill between each two steps",
+   "refs": [
+    "R-pa-179"
+   ],
+   "files": [
+    "tools/pa/rehearsal.py",
+    "tools/pa/test_rehearsal_switch.py"
+   ],
+   "needs": [
+    "s9-mode-repair",
+    "s9-place-binary",
+    "s9-hook-safety"
+   ],
+   "why": "The frame of the script (copies, kills, invariants) and the switch can be proved before the rollback exists."
   },
   {
    "id": "s9-rehearsal",
-   "title": "Rehearsal of the switch and each way back, on copies, in live mode",
+   "title": "Rehearsal of each way back, on copies, in live mode",
    "refs": [
     "R-pa-48"
    ],
@@ -773,12 +1289,13 @@
     "tools/pa/test_rehearsal.py"
    ],
    "needs": [
+    "s9-rehearsal-switch",
     "s9-rollback-resume",
     "s9-usage-alert",
     "s9-place-binary",
     "s9-hook-safety"
    ],
-   "why": "s9-rollback-resume, s9-usage-alert, s9-place-binary, s9-hook-safety: its code or its version of a shared file comes first"
+   "why": "Last part. R-pa-48 is proved here: the switch is in the script from part 1, and this part adds each way back."
   }
  ]
 }
