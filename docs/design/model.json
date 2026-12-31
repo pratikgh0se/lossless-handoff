@@ -198,7 +198,9 @@
     "internal/cli/show.go",
     "internal/store/recover.go",
     "internal/owner/record.go",
-    "internal/cli/prompt.go"
+    "internal/cli/prompt.go",
+    "internal/cli/save.go",
+    "internal/store/move.go"
    ],
    "needs": [
     "s7-caps-plain",
@@ -253,7 +255,8 @@
     "R-pa-11",
     "R-pa-78",
     "R-pa-79",
-    "R-pa-80"
+    "R-pa-80",
+    "R-pa-187"
    ],
    "files": [
     "internal/cli/doctor.go",
@@ -261,7 +264,10 @@
     "internal/cli/mdsync.go",
     "internal/mdsync/section.go",
     "tests/pa/s4_contract/test_i4_doctor.py",
-    "tests/pa/examples/test_s4i_4_example.py"
+    "tests/pa/examples/test_s4i_4_example.py",
+    "internal/cli/candidates.go",
+    "internal/cli/startsections.go",
+    "internal/mdsync/file.go"
    ],
    "needs": [
     "s7-md-sync-limits"
@@ -325,7 +331,8 @@
    ],
    "files": [
     "internal/cli/fullblock.go",
-    "internal/cli/startfit.go"
+    "internal/cli/startfit.go",
+    "internal/cli/start.go"
    ],
    "needs": [
     "s7-caps-plain"
@@ -430,12 +437,14 @@
    "title": "The lookup of owner words, also with no quote",
    "refs": [
     "R-pa-19",
-    "R-pa-95"
+    "R-pa-95",
+    "R-pa-184"
    ],
    "files": [
     "internal/owner/newest.go",
     "internal/cli/edges.go",
-    "internal/cli/answer.go"
+    "internal/cli/answer.go",
+    "internal/textrules/command.go"
    ],
    "needs": [
     "s8-edge-writer",
@@ -642,7 +651,8 @@
     "R-pa-27",
     "R-pa-118",
     "R-pa-119",
-    "R-pa-120"
+    "R-pa-120",
+    "R-pa-183"
    ],
    "files": [
     "internal/cli/set.go",
@@ -817,7 +827,8 @@
    "refs": [
     "R-pa-34",
     "R-pa-137",
-    "R-pa-138"
+    "R-pa-138",
+    "R-pa-185"
    ],
    "files": [
     "internal/cli/install.go",
@@ -871,16 +882,19 @@
    "refs": [
     "R-pa-36",
     "R-pa-143",
-    "R-pa-144"
+    "R-pa-144",
+    "R-pa-186"
    ],
    "files": [
     "internal/cli/doctor.go",
-    "internal/cli/doctorlive.go"
+    "internal/cli/doctorlive.go",
+    "internal/cli/sweep.go"
    ],
    "needs": [
-    "s7-md-health"
+    "s7-md-health",
+    "s7-level-sweep"
    ],
-   "why": "Joined again: the whole work is estimated at 400 lines. They can be proved alone.",
+   "why": "Joined again: the whole work is estimated at 400 lines. They can be proved alone. The count of pairs reads the log lines of the level sweep.",
    "est": 400
   },
   {
