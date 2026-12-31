@@ -112,6 +112,13 @@ func TestR_pa_95_ALaterMessageWithNoRow(t *testing.T) {
 	}
 }
 
+func TestR_pa_95_AQuestionRightAfterTheOrder(t *testing.T) {
+	home := setup(t, 1, said("p1", "00", `"end D17"`), said("p2", "02", `"end D17?"`))
+	if in, refused := newest(t, Scanner{Home: home}); refused == "" && in.Words != "end D17?" {
+		t.Fatal(in, refused)
+	}
+}
+
 func TestR_pa_95_AMessageOfAnotherSessionOfTheChat(t *testing.T) {
 	home := setup(t, 1, said("p1", "00", message))
 	other := home + "/projects/p/t.jsonl"

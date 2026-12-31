@@ -23,6 +23,9 @@ func (a *app) typedOrder(chain string, c textrules.Command) (in owner.Input, rea
 	if err == nil && reason == "" {
 		reason, say = textrules.Quote(in.Words, c)
 	}
+	if reason != "" {
+		in = owner.Input{} // refused words order nothing
+	}
 	return in, reason, say, err
 }
 

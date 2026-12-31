@@ -142,6 +142,7 @@ func laterMessage(files map[string]int64, row typedRow) (later bool, err error) 
 			return false, err
 		}
 	}
-	same := words != "" && textSHA(words) == row.TextSHA && at.Sub(last).Abs() <= dedupWindow
+	// The words as typed: TextSHA is equal for "end D17" and "end D17?".
+	same := words != "" && words == row.Words && at.Sub(last).Abs() <= dedupWindow
 	return !same && last.After(at.Add(-dedupWindow)), nil
 }
