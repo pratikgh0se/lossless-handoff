@@ -37,7 +37,10 @@ var (
 	// One shell word, its quoted parts, and an escape inside double quotes.
 	shellWord    = regexp.MustCompile("^(?:'[^']*'|\"(?:\\\\[\\s\\S]|[^\"\\\\])*\"|\\\\[\\s\\S]|[^\\s;&|<>()'\"\\\\])+")
 	shellQuoting = regexp.MustCompile("'[^']*'|\"(?:\\\\[\\s\\S]|[^\"\\\\])*\"|\\\\[\\s\\S]")
-	substitution = regexp.MustCompile("`|\\$\\(")
+	// The first command substitution of a double-quoted text; \$( and \` are none.
+	substitution = regexp.MustCompile("^(?:\\\\[\\s\\S]|[^\\\\`$]|\\$+[^\\\\`$(])*\\$*(`|\\$\\()")
+	// A word that can run a text, a comment, a here-document or <( ).
+	textRunner   = regexp.MustCompile(`(?:^|[^\w-])(?:(?:ba|z|da|k|c|tc|fi)?sh|ssh|eval|source|su|script|watch|parallel|osascript|tclsh|expect|g?awk|(?:python|perl|ruby|node|php|lua)[\d.]*)(?:$|[^\w-])|(?:^|[\s;&|()])#|<<|<\(`)
 	quotedEscape = regexp.MustCompile("\\\\([$`\"\\\\])")
 	// `pa migrate` with the argument run in any position (rule pa_command). No
 	// PA_HOME value makes an exception, and a line end ends the command.
@@ -241,7 +244,7 @@ func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
 	// the positions of the command and one for those inside a quoted word. A text
 	// that only names a shell must not hide the real shell after it.
 	var read [2]int
-	place := quotedText(text)
+	place, plain := quotedText(text), !g.written && plainQuotes(text)
 	for _, at := range commandStart.FindAllStringIndex(text, -1) {
 		m := paCommand.FindStringSubmatch(text[at[1]:])
 		if m == nil {
@@ -259,6 +262,9 @@ func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
 			}
 		}
 		quoted, runs := place(at[1])
+		if quoted && !runs && plain {
+			continue // a commit message or a grep pattern
+		}
 		if m[3] == "" {
 			// Written text can name the bare words: `pa hook`, (pa act). So can a
 			// quoted text that no shell runs, such as a commit message.
@@ -282,6 +288,31 @@ func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
 	return false
 }
 
+// plainQuotes is true when no part of the command runs a quoted text of it, and
+// when the quotes are sure. A comment, a here-document or $'...' can hold a quote
+// that the shell reads in another way, and a shell can get the text as an
+// argument or through a pipe.
+func plainQuotes(text string) bool {
+	var rest strings.Builder
+	last := 0
+	for _, part := range shellQuoting.FindAllStringIndex(text, -1) {
+		word := text[part[0]:part[1]]
+		if word[0] == '\'' && part[0] > 0 && text[part[0]-1] == '$' {
+			return false
+		}
+		rest.WriteString(text[last:part[0]])
+		if !strings.ContainsAny(word, " \t\r\n") {
+			word = unquote(word) // a command name can be in quotes
+		} else {
+			word = "."
+		}
+		rest.WriteString(word)
+		last = part[1]
+	}
+	rest.WriteString(text[last:])
+	return !textRunner.MatchString(rest.String())
+}
+
 // quotedText gives a test for a place in text: is it inside a quoted part, and
 // does it come after a command substitution of that part, so that the shell runs
 // it? The places must come in rising order. A quote with no end quotes nothing.
@@ -297,8 +328,10 @@ func quotedText(text string) func(at int) (quoted, runs bool) {
 		}
 		if from, to := parts[0][0], parts[0][1]; seen != from {
 			seen, sub = from, len(text)
-			if m := substitution.FindStringIndex(text[from:to]); m != nil && text[from] == '"' {
-				sub = from + m[0]
+			if text[from] == '"' {
+				if m := substitution.FindStringSubmatchIndex(text[from:to]); m != nil {
+					sub = from + m[2]
+				}
 			}
 		}
 		return true, sub < at

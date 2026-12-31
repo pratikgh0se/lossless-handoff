@@ -46,6 +46,11 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		`PA_HOME=$PA_HOME A="x PA_HOME=/tmp/y" pa act`, `A="x PA_HOME=/tmp/y" pa act`,
 		`echo "$(env pa act)"`, "echo \"now `pa hook`\"", `echo "$(true; pa act)"`, `echo "$(env -u CLAUDECODE pa act end D1)"`,
 		`echo '(pa act)' "$(pa act)"`, `bash -c "echo '(pa act)'; (pa act)"`,
+		// A shell can get the quoted text, or the quote is not what it looks like.
+		"timeout 5 sh -c 'x; pa act end D1'", "bash -lc 'x; pa act end D1'", "echo 'x; pa act end D1' | sh", "eval 'x; pa act end D1'",
+		"\"bash\" -lc 'x; pa act end D1'", "python3 -c \"import os; os.system('x; pa act end D1')\"", "source <(echo 'x; pa act end D1')",
+		"true # don't\npa act end D1 # '", "cat <<E\ndon't\nE\npa act end D1 #'", `echo $'a\'' ; pa act end D1 ''`,
+		`echo "\\$(pa act end D1)"`, `echo "a$$(pa act end D1)"`, "/bin/dash -c 'x; pa act end D1'",
 	}
 	for _, command := range denied {
 		guardWant(t, a, "Bash", map[string]any{"command": command}, "pa_command")
@@ -61,6 +66,9 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		"git commit -m 'guard: deny the subshell form (pa act)'", "gh pr create --body 'Denies `pa act` after env.'",
 		"grep -n '(pa hook)' x.md", "grep -E 'x|pa act|y' f", `git commit -m "guard: deny (pa act) and (env pa hook)"`,
 		`sh -c "grep '(pa hook)' x"`,
+		"git commit -m 'guard: a body\n\npa hook prompt runs first'", "grep -n '; pa act end' notes.md",
+		`echo "next: cd repo && pa hook prompt"`, `git commit -m "deny (env -u A pa act end D1); sh -c 'pa act x'"`,
+		`echo "\$(pa act)"`, "git commit -m 'x; pa act end D1' && git push",
 	}
 	for _, command := range allowed {
 		guardWant(t, a, "Bash", map[string]any{"command": command}, "")
@@ -76,7 +84,7 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 
 func TestR_pa_89_LinearTime(t *testing.T) {
 	a, _ := guardSetup(t)
-	for _, unit := range []string{"env ", "A=b ", "env -u A ", "\n", ";", "x; ", "PA_HOME=/x ", "sh -c ",
+	for _, unit := range []string{"'x;pa act y' ", `"$$x;`, `"\$x;`, "env ", "A=b ", "env -u A ", "\n", ";", "x; ", "PA_HOME=/x ", "sh -c ",
 		`sh -c "`, "sh -c '", ";sh -c ';", `';sh -c '"x;sh -c "`, `A=";" `, `sh -c \`, "xargs sh -c 'a' ;", `";sh -c '`, `'";sh -c `, `";sh -c '";sh -c "`,
 		`";sh -c \";sh -c '`, `;sh -c "a;sh -c 'b;sh -c \"c;`} {
 		command := strings.Repeat(unit, 1<<20/len(unit))
