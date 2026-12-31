@@ -254,7 +254,7 @@ func (a *app) printJSON(v any) error {
 // commands maps each command name of `pa` to its function.
 func (a *app) commands() map[string]func([]string) error {
 	return map[string]func([]string) error{"list": a.list, "show": a.show, "nightly": a.nightly, "hook": a.hook, "save": a.save, "ask": a.ask,
-		"answer": a.answer, "migrate": a.migrateCmd, "changes": a.changes,
+		"answer": a.answer, "link": a.link, "migrate": a.migrateCmd, "changes": a.changes,
 		"install": a.install, "uninstall": a.uninstall, "doctor": a.doctor,
 		"job": a.job, "handoff": a.handoff, "done": a.done, "recall": a.recall, "search": a.recall, "open": a.open, "brief": a.brief,
 		"statusline": a.statusline,
