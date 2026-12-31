@@ -45,39 +45,48 @@ type deltaOutput struct {
 // migrate_done does not stop it. A ledger with no import is imported only when
 // the plan sha is given.
 func (a *app) migrateDelta(sha string) error {
-	runs, records, err := a.finishedRuns()
+	out, err := a.runDelta(sha)
 	if err != nil {
 		return err
 	}
+	return a.printJSON(out)
+}
+
+// runDelta is the delta without its output; only a refusal prints.
+func (a *app) runDelta(sha string) (out deltaOutput, err error) {
+	runs, records, err := a.finishedRuns()
+	if err != nil {
+		return out, err
+	}
 	if runs == 0 {
-		return a.refuse("wrong_stage", nil)
+		return out, a.refuse("wrong_stage", nil)
 	}
 	from, err := resolveFrom("")
 	if err != nil {
-		return err
+		return out, err
 	}
 	prefixes, err := importedLedgers(records)
 	if err != nil {
-		return err
+		return out, err
 	}
 	order, missing, unimported, err := a.deltaOrder(sha, from, prefixes)
 	if err != nil {
-		return err
+		return out, err
 	}
 	var backups map[string]any
 	if len(unimported) > 0 {
 		if backups, err = a.runBackups(filepath.Dir(from)); err != nil {
-			return err
+			return out, err
 		}
 	}
-	out := deltaOutput{Status: "applied", Ledgers: []ledgerResult{}, NewRules: []string{},
+	out = deltaOutput{Status: "applied", Ledgers: []ledgerResult{}, NewRules: []string{},
 		NumberTaken: []deltaLine{}, Gone: []deltaLine{}}
 	var first []ledgerResult // the ledgers that got their first import
 	for _, in := range append(order, missing...) {
 		isNew := prefixes[in.planned.Key] == ""
 		res, err := a.deltaLedger(in, isNew, &out)
 		if err != nil {
-			return err
+			return out, err
 		}
 		out.Ledgers = append(out.Ledgers, res)
 		if isNew && res.Status == "imported" {
@@ -86,11 +95,11 @@ func (a *app) migrateDelta(sha string) error {
 	}
 	if len(first) > 0 {
 		if err := a.recordRun(sha, from, backups, first); err != nil {
-			return err
+			return out, err
 		}
 	}
 	a.logLedgers(out.Ledgers)
-	return a.printJSON(out)
+	return out, nil
 }
 
 // deltaOrder reads the ledgers of a delta before the first write: order holds

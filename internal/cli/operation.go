@@ -69,9 +69,41 @@ func (a *app) confirmOperation(qid, op string) error {
 	return nil
 }
 
+// operationAnswer is the test of an answer, with no write: qid has an applied
+// `Proceed` answer for op that is not used and is less than confirmFor old at
+// the time at. source is the key under which the answer is used up.
+func operationAnswer(db interface {
+	QueryRow(string, ...any) *sql.Row
+}, qid, op string, at time.Time) (source string, ok bool, err error) {
+	var given, answered string
+	err = db.QueryRow(`SELECT q.answer_source, i.ts, q.answered_at FROM questions q
+		JOIN owner_inputs i ON i.source_id = q.answer_source
+		WHERE q.id = ? AND q.reasons = '["operation"]' AND q.op = ? AND q.status = 'answered' AND q.answer = ?
+		AND NOT EXISTS (SELECT 1 FROM consumed c WHERE c.source_id = q.answer_source AND c.command = 'op'
+		AND c.target = q.op)`, qid, op, proceed).Scan(&source, &given, &answered)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	for _, ts := range []string{given, answered} { // the pick of the owner and its use as the answer
+		when, err := time.Parse(time.RFC3339, ts)
+		if err != nil {
+			return "", false, err
+		}
+		if age := at.Sub(when); age < 0 || age >= confirmFor {
+			return "", false, nil
+		}
+	}
+	return source, true, nil
+}
+
 // consumeOperation checks the answer and uses it up in one immediate
-// transaction, so of two runs at the same moment only one goes on.
-func (a *app) consumeOperation(qid, op string) (bool, error) {
+// transaction, so of two runs at the same moment only one goes on. A run that
+// tested the answer before gives the time of that test as asOf; its age counts
+// then.
+func (a *app) consumeOperation(qid, op string, asOf ...time.Time) (bool, error) {
 	db, err := store.OpenWrite(store.Path(a.home, "common"))
 	if err != nil {
 		return false, err
@@ -82,26 +114,10 @@ func (a *app) consumeOperation(qid, op string) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
-	var source, answered, given string
-	err = tx.QueryRow(`SELECT q.answer_source, q.answered_at, i.ts FROM questions q
-		JOIN owner_inputs i ON i.source_id = q.answer_source
-		WHERE q.id = ? AND q.reasons = '["operation"]' AND q.op = ? AND q.status = 'answered' AND q.answer = ?`,
-		qid, op, proceed).Scan(&source, &answered, &given)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
+	now := a.clock() // read after the lock (F10-5)
+	source, ok, err := operationAnswer(tx, qid, op, append(asOf, now)[0])
+	if err != nil || !ok {
 		return false, err
-	}
-	now := a.clock()                               // read after the lock (F10-5)
-	for _, ts := range []string{given, answered} { // the pick of the owner and its use as the answer
-		at, err := time.Parse(time.RFC3339, ts)
-		if err != nil {
-			return false, err
-		}
-		if age := now.Sub(at); age < 0 || age >= confirmFor {
-			return false, nil
-		}
 	}
 	res, err := tx.Exec(`INSERT OR IGNORE INTO consumed (source_id, command, target, ts, state, claim)
 		VALUES (?, 'op', ?, ?, 'done', ?)`, source, op, now.Format(logx.TimeFormat), store.NewULID(now))

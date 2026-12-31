@@ -214,8 +214,8 @@ func TestR_pa_161_SettingsText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.removed != 5 || p.statusLine != statusSet || p.after != canonical(tree) {
-		t.Fatalf("removed %d, %s:\n%s", p.removed, p.statusLine, p.after)
+	if len(p.removed) != 5 || p.statusLine != statusSet || p.after != canonical(tree) {
+		t.Fatalf("removed %d, %s:\n%s", len(p.removed), p.statusLine, p.after)
 	}
 	foreign := `{"statusLine": {"type": "command", "command": "their-line"}}`
 	p, err = switchSettings([]byte(foreign), "/x/pa")
@@ -317,7 +317,7 @@ func TestR_pa_161_ConfirmInAChatIsRefused(t *testing.T) {
 		}
 	}
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-	if code, out := f28Pa("install", "--switch", "--confirm", "01JX"); code != exitRefused || !strings.Contains(out, `"not_built"`) {
+	if code, out := f28Pa("install", "--switch", "--confirm", "01JX"); code != exitRefused || !strings.Contains(out, `"op_not_confirmed"`) {
 		t.Fatalf("terminal: exit %d %s", code, out)
 	}
 }

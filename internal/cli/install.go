@@ -484,6 +484,11 @@ func (a *app) finishInstall(out map[string]any, added int) error {
 
 // backupSettings copies the old settings.json to backups/settings-<ts>.json.
 func (a *app) backupSettings(data []byte) (string, error) {
+	return a.backupFile("settings", data)
+}
+
+// backupFile writes data to a new file backups/<name>-<ts>.json.
+func (a *app) backupFile(name string, data []byte) (string, error) {
 	dir := filepath.Join(a.home, "backups")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -492,12 +497,12 @@ func (a *app) backupSettings(data []byte) (string, error) {
 		return "", err
 	}
 	ts := a.now.Format("20060102T150405Z")
-	path := filepath.Join(dir, "settings-"+ts+".json")
+	path := filepath.Join(dir, name+"-"+ts+".json")
 	for n := 2; ; n++ {
 		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 			break
 		}
-		path = filepath.Join(dir, "settings-"+ts+"-"+strconv.Itoa(n)+".json")
+		path = filepath.Join(dir, name+"-"+ts+"-"+strconv.Itoa(n)+".json")
 	}
 	return path, writeNew(path, data)
 }
