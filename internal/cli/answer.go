@@ -22,9 +22,11 @@ import (
 	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
 )
 
-// strictOptions make an entry critical or put it into the common file (4.11).
+// strictOptions make an entry critical or put it into the common file, or are
+// the options of a review question (4.11). replacesMarked adds "Use new".
 var strictOptions = []string{"Save as critical", "Save for all projects", "All projects, critical",
-	"All projects, important", "Only this project, critical", "Critical", "All projects", "Proceed"}
+	"All projects, important", "Only this project, critical", "Critical", "Important", "Normal", "End",
+	"All projects", "Proceed"}
 
 var (
 	conflictRef = regexp.MustCompile(`^(?:([A-Z][A-Z0-9]*)-)?(C[0-9]+)$`)
@@ -265,6 +267,9 @@ var levelEffects = map[string]levelHandler{}
 
 // effectOf gives the effect of an option.
 func (a *app) effectOf(q *asked, option string) (effect, bool, error) {
+	if firstReason(q) == "review" {
+		return reviewEffect(q, option)
+	}
 	e, built, err := a.builtEffect(q, option)
 	if h := levelEffects[option]; h != nil && !built && err == nil {
 		return h(a, q, option)
@@ -546,6 +551,11 @@ func (a *app) answer(args []string) error {
 	}
 	// 5: question_not_shown.
 	strict := slices.ContainsFunc(strictOptions, func(o string) bool { return strings.EqualFold(o, *choice) })
+	if !strict && strings.EqualFold(*choice, "Use new") {
+		if strict, err = a.replacesMarked(q); err != nil {
+			return err
+		}
+	}
 	seen, bound, err := a.shown(q, chain, in, strict)
 	if err != nil {
 		return err
