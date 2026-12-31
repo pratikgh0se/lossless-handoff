@@ -202,7 +202,7 @@
     "s7-critical-question",
     "s7-move-core"
    ],
-   "why": "Two lines more: what `pa show` prints, and the rules of a conflict whose old entry moved.",
+   "why": "Three lines more: what `pa show` prints, the new id in the answer of a move, and the rules of a conflict whose old entry moved.",
    "est": 340
   },
   {

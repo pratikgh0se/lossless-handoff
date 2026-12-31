@@ -29,14 +29,17 @@ Two rules of the design do not hold in practice.
 ## Outcome
 O2.
 
-- **Test 3b of LLD 11.1**, line R-pa-180, in the new small work `s8-rule-strict`. The first work that uses the rule (`s8-edges`) needs it. All required test cases of 11.1 keep their result.
-- **R-pa-18** now asks for "writes nothing" only from `pa statusline`. `pa list`, `pa show` and `pa ask` start no recovery and apply no waiting hook records, as they do today. The two helper files that SQLite makes do not count.
+- **Test 3b of LLD 11.1**, line R-pa-180, in the new small work `s8-rule-strict`. The first work that uses the rule (`s8-edges`) needs it. All required test cases of 11.1 that exist today keep their result, and new ones are added for the table and for the forms that pass (`Please end D17.`, `no, don't save D31`). The own tests of `s8-rule` that this rule makes refused (`D17 is important`, `reject D17, not needed`, `no link EA, never` and the 4 length cases with filler words) change in `s8-rule-strict`.
+- **`no` alone is no `reject`.** `no, D17` is refused, because it is the start of `no, D17 is right`. The owner types `reject D17`.
+- **R-pa-18** now asks for "writes nothing" only from `pa statusline`. `pa list`, `pa show` and `pa ask` start no recovery and apply no waiting hook records, as they do today. They make a missing store and repair a file mode. The two helper files that SQLite makes do not count. R-pa-23 and LLD 2.1 say the same.
 - **The answer of a move** gives the new id (`new_id`, R-pa-181), as `pa set` does. Without it the chat does not learn the new id.
 - **Four lines get the words of the LLD** (R-pa-53, 54, 64 and 67). No behaviour changes.
 
 What the owner notices: `end D17, it duplicates D12` and `end D17 and D18` are refused. The program says: type the command alone, for example `end D17`.
 
 The strongest argument against: people give a reason with an order, and each such message now needs a second try. The answer: the refusal names the exact form, the pop-up path stays, and a wrong order can remove a rule without a notice at the right moment.
+
+What can still count as an order with no such intention: a message of only these small words, for example `ok, D17` (confirm) or `the end. now D17` (end). This is accepted, because the message names the entry and holds nothing that says otherwise.
 
 Not taken: a way to take back a `reject` before S10 (a new edge in the status rules; it can come later), and the same strict test for typed answers to a question that was shown (LLD 4.11 already limits them to the options of that question).
 
