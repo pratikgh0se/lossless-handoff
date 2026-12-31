@@ -76,6 +76,9 @@ type Scanner struct {
 	Whole bool
 	// Fence is set for each scan of a job and checks its row in each write.
 	Fence func(*sql.Tx) error
+	// Ask makes the link question of a chain for a project (10.2). Only a scan
+	// with Whole calls it.
+	Ask func(tx *sql.Tx, chain string, p store.Project) error
 }
 
 // found is what one read of a transcript gave.
@@ -226,6 +229,9 @@ func (s Scanner) Scan(chain string) error {
 		if err := s.scan(db, rules, chain, one, limit); err != nil {
 			return err
 		}
+	}
+	if s.Whole && s.Ask != nil {
+		return s.linkAsk(db, chain, sessions)
 	}
 	return nil
 }
@@ -611,7 +617,8 @@ func write(tx *sql.Tx, chain, sid string, records []transcriptRecord, asked map[
 				// The record is the source: it replaces what the hook wrote.
 				if _, err := tx.Exec(insert+` ON CONFLICT (source_id) DO UPDATE SET words = excluded.words,
 					question = excluded.question, labels = excluded.labels, text_sha = excluded.text_sha,
-					confirmed = 1 WHERE chain = excluded.chain`, named(row)...); err != nil {
+					paste_suspect = MAX(paste_suspect, excluded.paste_suspect), confirmed = 1
+						WHERE chain = excluded.chain`, named(row)...); err != nil {
 					return err
 				}
 			}
