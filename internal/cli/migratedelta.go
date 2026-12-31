@@ -33,7 +33,7 @@ type deltaOutput struct {
 	Ledgers     []ledgerResult `json:"ledgers"`
 	NewRules    []string       `json:"new_rules"`
 	NumberTaken []deltaLine    `json:"number_taken"`
-	Changed     []deltaLine    `json:"changed"` // a known line with another hash: nothing is done
+	Changed     int            `json:"changed"` // the count of known lines with another hash: nothing is done
 	Gone        []deltaLine    `json:"gone"`
 }
 
@@ -57,7 +57,7 @@ func (a *app) migrateDelta(fromFlag string) error {
 		return err
 	}
 	out := deltaOutput{Status: "applied", Ledgers: []ledgerResult{}, NewRules: []string{},
-		NumberTaken: []deltaLine{}, Changed: []deltaLine{}, Gone: []deltaLine{}}
+		NumberTaken: []deltaLine{}, Gone: []deltaLine{}}
 	// A ledger whose file is gone is read as one with no line.
 	var present plan
 	var missing []ledgerImport
@@ -210,8 +210,7 @@ func compareLines(db *sql.DB, key string, fresh *ledger, out *deltaOutput) (adde
 		if !ok {
 			added = append(added, line)
 		} else if sha != lineSHA(owner.Mask(line.raw)) {
-			i := slices.IndexFunc(known, func(l deltaLine) bool { return l.OldID == old })
-			out.Changed = append(out.Changed, known[i])
+			out.Changed++
 		}
 	}
 	for _, l := range known {

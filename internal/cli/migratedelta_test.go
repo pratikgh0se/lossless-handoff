@@ -87,7 +87,7 @@ func TestR_pa_127_SeenLinesAndASecondRunChangeNothing(t *testing.T) {
 			dAppend(t, "r-key", s9Line(3, "three"))
 		}
 		code, got, raw := dDelta(t) // the latch migrate_done is set
-		if code != 0 || got.Status != "applied" || got.Ledgers[0].Imported != added || len(got.Changed)+len(got.Gone) != 0 {
+		if code != 0 || got.Status != "applied" || got.Ledgers[0].Imported != added || got.Changed+len(got.Gone) != 0 {
 			t.Fatalf("delta: exit %d %s", code, raw)
 		}
 		after := s9State(t, path)
@@ -98,13 +98,12 @@ func TestR_pa_127_SeenLinesAndASecondRunChangeNothing(t *testing.T) {
 	}
 }
 
-func TestR_pa_127_AChangedLineIsListedAndChangesNothing(t *testing.T) {
-	e, path, prefix := dSetup(t, s9Line(1, "one"), s9Line(2, "two"))
+func TestR_pa_127_AChangedLineIsCountedAndChangesNothing(t *testing.T) {
+	e, path, _ := dSetup(t, s9Line(1, "one"), s9Line(2, "two"))
 	before := s9State(t, path)
 	s9Ledger(t, "r-key", e.root, s9Line(1, "one"), s9Line(2, "two, changed"))
 	code, got, raw := dDelta(t)
-	want := []deltaLine{{"r-key", "D2", prefix + "-D2"}}
-	if code != 0 || got.Ledgers[0].Imported != 0 || !reflect.DeepEqual(got.Changed, want) {
+	if code != 0 || got.Ledgers[0].Imported != 0 || got.Changed != 1 {
 		t.Fatalf("delta: exit %d %s", code, raw)
 	}
 	if after := s9State(t, path); !reflect.DeepEqual(before, after) {
