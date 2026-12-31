@@ -358,61 +358,159 @@ func (a *app) applyChanged(tx *sql.Tx, proj store.Project, c changedLine, row en
 	if err != nil || left {
 		return made, left, nil, err
 	}
-	released, err := a.releaseHeld(tx, proj, old.id, at)
+	released, err := a.releaseHeld(tx, proj, old.id, successor(old, made), at)
 	if err == nil {
 		err = seeLine(tx, c, row.raw, raw)
 	}
 	return made, false, append(logs, released...), err
 }
 
+// successor is made when its write archived old, else no entry: an old entry
+// with an owner act, or an ended one, was not archived.
+func successor(old mappedEntry, made entryRow) entryRow {
+	if old.acted || old.status != "active" && old.status != "proposed" {
+		return entryRow{}
+	}
+	return made
+}
+
 // releaseHeld is 4.10 Moot and 3.1 for each entry whose conflict with old was
 // closed by the archive of old: its question becomes moot, then it gets a new
-// question for the reasons that stay, else its hold ends. logs writes the events
-// after the commit.
-func (a *app) releaseHeld(tx *sql.Tx, proj store.Project, old, at string) (logs []func(), err error) {
-	rows, err := store.Rows(tx, `SELECT q.id, c.close_source FROM questions q JOIN conflicts c ON c.id = q.conflict_id
-		WHERE q.status = 'pending' AND c.status = 'moot' AND c.old_id = ?`, old)
+// question, else its hold ends. next is the entry that takes the place of old,
+// or no entry. A held entry that contradicts it gets a new conflict (12.5).
+// logs writes the events after the commit.
+func (a *app) releaseHeld(tx *sql.Tx, proj store.Project, old string, next entryRow, at string) (logs []func(), err error) {
+	// A held distiller entry can wait with no question (4.8).
+	rows, err := store.Rows(tx, `SELECT q.id, c.close_source, c.new_id, e.text FROM conflicts c
+		JOIN entries e ON e.id = c.new_id LEFT JOIN questions q ON q.conflict_id = c.id AND q.status = 'pending'
+		WHERE c.status = 'moot' AND c.old_id = ?1
+		AND (q.id IS NOT NULL OR c.closed_at = ?2 AND e.status = 'proposed' AND e.hold = 1)`, old, at)
 	if err != nil {
 		return nil, err
 	}
+	next = testedAgainst(proj, next)
 	for _, r := range rows {
-		if _, err := tx.Exec("UPDATE questions SET status = 'moot', answered_at = ?, answer_source = ? WHERE id = ?",
-			at, r["close_source"], r["id"]); err != nil {
-			return nil, err
+		var q *asked
+		if r["id"] != nil {
+			if q, err = a.mootHeld(tx, proj, r, at); err != nil {
+				return nil, err
+			}
+			if q.state != "proposed" || q.hold != 1 {
+				continue
+			}
 		}
-		q, err := readQuestion(store.Path(a.home, proj.Key), r["id"])
+		con, opened, err := openHeld(tx, proj, q, r, next, at)
 		if err != nil {
 			return nil, err
 		}
-		if q.state != "proposed" || q.hold != 1 {
-			continue
+		if con != nil {
+			logs = append(logs, func() { a.logEvent("conflict_open", opened) })
 		}
-		var flags []string
-		if slices.Contains(q.reasons, "flag") {
-			flags = []string{"flag"}
+		if q == nil {
+			continue // deferredQuestions asks later
 		}
-		event, fields := "status", map[string]any{"chain": q.chain, "project": proj.Prefix, "id": q.entryID,
-			"field": "hold", "from": 1, "to": 0, "actor": "code", "source": "code"}
-		common := q.path == store.Path(a.home, "common")
-		if reasons := openReasons(false, q.priority, common, flags); len(reasons) > 0 {
-			chain, _ := q.chain.(string)
-			next, err := a.reask(q, reasons, chain)
-			if err != nil {
-				return nil, err
-			}
-			if err := insertQuestion(tx, next, q.entryID, nil, q.chain, at); err != nil {
-				return nil, err
-			}
-			event, fields = "question", map[string]any{"chain": q.chain, "project": proj.Prefix,
-				"question_id": next.ID, "entry_id": q.entryID, "reasons": next.Reasons}
-		} else if _, err := tx.Exec(`UPDATE entries SET hold = 0, changed_at = ?, changed_chain = 'migration',
-			status_source = 'code', content_hash = ? WHERE id = ?`, at,
-			store.ContentHash(q.kind, q.body, q.why, q.priority, q.state, 0, q.rev), q.entryID); err != nil {
+		event, fields, err := a.askHeld(tx, proj, q, con, at)
+		if err != nil {
 			return nil, err
 		}
 		logs = append(logs, func() { a.logEvent(event, fields) })
 	}
 	return logs, nil
+}
+
+// testedAgainst is next, when the held entries of the file of proj are compared
+// with it: a rule or decision that is active or proposed. A held entry of the
+// common file is not tested: its all question stays (12.5).
+func testedAgainst(proj store.Project, next entryRow) entryRow {
+	if proj.Key == "common" || next.kind != "rule" && next.kind != "decision" ||
+		next.status != "active" && next.status != "proposed" {
+		return entryRow{}
+	}
+	return next
+}
+
+// mootHeld makes the question of a closed conflict moot and reads it.
+func (a *app) mootHeld(tx *sql.Tx, proj store.Project, r map[string]any, at string) (*asked, error) {
+	if _, err := tx.Exec("UPDATE questions SET status = 'moot', answered_at = ?, answer_source = ? WHERE id = ?",
+		at, r["close_source"], r["id"]); err != nil {
+		return nil, err
+	}
+	return readQuestion(store.Path(a.home, proj.Key), r["id"])
+}
+
+// openHeld runs the detected test of 4.6 between the held entry of r, as the new
+// side, and next. On a hit it stores the conflict; opened is its log line.
+func openHeld(tx *sql.Tx, proj store.Project, q *asked, r map[string]any, next entryRow, at string) (
+	con *conflict, opened map[string]any, err error) {
+	if next.id == "" {
+		return nil, nil, nil
+	}
+	held := fmt.Sprint(r["text"])
+	mine, theirs := textrules.Tokens(held), textrules.Tokens(next.text)
+	why := textrules.Contradiction(mine, textrules.Negative(held), theirs, textrules.Negative(next.text))
+	if why == "" {
+		return nil, nil, nil
+	}
+	var n int64
+	if err := tx.QueryRow("SELECT COALESCE(MAX(CAST(substr(id, 2) AS INTEGER)), 0) + 1 FROM conflicts").Scan(&n); err != nil {
+		return nil, nil, err
+	}
+	con = &conflict{ID: fmt.Sprintf("C%d", n), With: next.id, Type: "contradiction",
+		OldText: owner.Deliver(next.text), OldWhy: owner.Deliver(next.why)}
+	score := textrules.Jaccard(mine, theirs)
+	if _, err := tx.Exec(`INSERT INTO conflicts (id, new_id, old_id, type, score, reason, status, opened_at)
+		VALUES (?, ?, ?, ?, ?, ?, 'open', ?)`, con.ID, r["new_id"], next.id, con.Type, score, why, at); err != nil {
+		return nil, nil, err
+	}
+	var chain any
+	if q != nil {
+		chain = q.chain
+	}
+	return con, map[string]any{"chain": chain, "project": proj.Prefix, "conflict_id": con.ID,
+		"new_id": r["new_id"], "old_id": next.id, "type": con.Type, "reason": why, "score": score}, nil
+}
+
+// askHeld asks the held entry of the moot question q for con and the reasons
+// that stay, else it ends its hold. It gives the log event of what it did.
+func (a *app) askHeld(tx *sql.Tx, proj store.Project, q *asked, con *conflict, at string) (
+	event string, fields map[string]any, err error) {
+	var flags []string
+	if slices.Contains(q.reasons, "flag") {
+		flags = []string{"flag"}
+	}
+	common := q.path == store.Path(a.home, "common")
+	reasons := openReasons(con != nil, q.priority, common, flags)
+	if len(reasons) == 0 {
+		_, err = tx.Exec(`UPDATE entries SET hold = 0, changed_at = ?, changed_chain = 'migration',
+			status_source = 'code', content_hash = ? WHERE id = ?`, at,
+			store.ContentHash(q.kind, q.body, q.why, q.priority, q.state, 0, q.rev), q.entryID)
+		return "status", map[string]any{"chain": q.chain, "project": proj.Prefix, "id": q.entryID,
+			"field": "hold", "from": 1, "to": 0, "actor": "code", "source": "code"}, err
+	}
+	p, err := a.storedParts(q, len(flags) > 0)
+	if err != nil {
+		return "", nil, err
+	}
+	var conflictID any
+	if con != nil {
+		p.conflict, conflictID = con, con.ID
+	}
+	taken, err := a.askedBefore("")
+	if err != nil {
+		return "", nil, err
+	}
+	own, err := questionsOf(tx) // with those of this transaction
+	if err != nil {
+		return "", nil, err
+	}
+	taken.add(own)
+	next := &question{ID: store.ULIDAfter(a.now, taken.newest), Tag: newTag(taken.tags), Reasons: reasons}
+	next.Text, next.Options, next.Strict = p.build(reasons, next.Tag)
+	if err := insertQuestion(tx, next, q.entryID, conflictID, q.chain, at); err != nil {
+		return "", nil, err
+	}
+	return "question", map[string]any{"chain": q.chain, "project": proj.Prefix,
+		"question_id": next.ID, "entry_id": q.entryID, "reasons": next.Reasons}, nil
 }
 
 // formOf is the 12.3 form that an import status_source stands for.

@@ -147,6 +147,8 @@ func (a *app) archiveReplaced(q *asked, eff *effect) error {
 			files[path] = append(files[path], e.id)
 		}
 	}
+	// The answer keeps the new entry, so it is active when the others are archived.
+	kept := entryRow{id: q.entryID, kind: q.kind, text: q.body, why: q.why, status: "active"}
 	var logs []func()
 	eff.done = func(write) {
 		for _, log := range logs {
@@ -158,21 +160,22 @@ func (a *app) archiveReplaced(q *asked, eff *effect) error {
 			if err := asked(tx, w); err != nil {
 				return err
 			}
-			return a.archive(tx, w, own, &logs)
+			return a.archive(tx, w, own, kept, &logs)
 		}
 		delete(files, q.path)
 	}
 	for _, path := range slices.Sorted(maps.Keys(files)) {
 		eff.after = append(eff.after, target{path, func(tx *sql.Tx, w write) error {
-			return a.archive(tx, w, files[path], &logs)
+			return a.archive(tx, w, files[path], kept, &logs)
 		}})
 	}
 	return nil
 }
 
 // archive archives each open entry of ids by the answer and frees the held saves
-// that waited on a conflict with it. logs gets the events to write later.
-func (a *app) archive(tx *sql.Tx, w write, ids []string, logs *[]func()) error {
+// that waited on a conflict with it. next is the entry that the answer keeps.
+// logs gets the events to write later.
+func (a *app) archive(tx *sql.Tx, w write, ids []string, next entryRow, logs *[]func()) error {
 	for _, id := range ids {
 		rows, err := store.Rows(tx, "SELECT priority FROM entries WHERE id = ? AND status IN ('active', 'proposed')", id)
 		if err != nil {
@@ -196,7 +199,7 @@ func (a *app) archive(tx *sql.Tx, w write, ids []string, logs *[]func()) error {
 		if err != nil {
 			return err
 		}
-		released, err := a.releaseHeld(tx, proj, id, at)
+		released, err := a.releaseHeld(tx, proj, id, next, at)
 		if err != nil {
 			return err
 		}

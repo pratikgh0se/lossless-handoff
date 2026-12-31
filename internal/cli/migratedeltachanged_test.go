@@ -265,7 +265,7 @@ func dHeld(t *testing.T, path, prefix, num, old, priority, reasons string) {
 }
 
 func TestR_pa_130_AHeldSaveOfAClosedConflictIsReleasedOrAskedAgain(t *testing.T) {
-	for name, line := range map[string]string{"archive": dSup, "replace": "- D1 [2026-11-01] [rule] use port 2 | why: w"} {
+	for name, line := range map[string]string{"archive": dSup, "replace": "- D1 [2026-11-01] [rule] keep logs short | why: w"} {
 		t.Run(name, func(t *testing.T) {
 			e, path, prefix := dSetup(t, dRule, "- D2 [2026-11-01] [rule] use port 7 | why: w")
 			dHeld(t, path, prefix, "500", "1", "important", `["conflict"]`)
@@ -333,4 +333,112 @@ func TestR_pa_127_AKeyThatIsNoFolderNameIsRefused(t *testing.T) {
 			t.Fatalf("delta %s: exit %d %s", key, code, out)
 		}
 	}
+}
+
+const (
+	dHit  = "- D1 [2026-11-01] [rule] use port 2 | why: w"
+	dMiss = "- D1 [2026-11-01] [rule] keep logs short | why: w"
+)
+
+// dHeldState lists "num status hold" of the held saves, their pending questions
+// and the conflicts of the file.
+func dHeldState(t *testing.T, path string) (entries, pending, conflicts []string) {
+	t.Helper()
+	list := func(q string) (out []string) {
+		for _, r := range f28Rows(t, path, q) {
+			out = append(out, r["s"].(string))
+		}
+		return out
+	}
+	return list("SELECT num || ' ' || status || ' ' || hold AS s FROM entries WHERE num BETWEEN 500 AND 502 ORDER BY num"),
+		daPending(t, path),
+		list(`SELECT e.num || ' ' || c.status || ' ' || o.num AS s FROM conflicts c JOIN entries e ON e.id = c.new_id
+			JOIN entries o ON o.id = c.old_id ORDER BY e.num, c.status`)
+}
+
+// dWantNew checks the new conflict question of the held save num.
+func dWantNew(t *testing.T, path, num, newID, chain string) {
+	t.Helper()
+	q := f28Rows(t, path, `SELECT q.id, q.tag, q.text, q.options, q.conflict_id, COALESCE(q.chain, '') AS chain,
+		c.old_id, c.type, c.reason FROM questions q JOIN conflicts c ON c.id = q.conflict_id
+		JOIN entries e ON e.id = q.entry_id WHERE q.status = 'pending' AND e.num = `+num)
+	if len(q) != 1 || q[0]["old_id"] != newID || q[0]["chain"] != chain || q[0]["type"] != "contradiction" ||
+		q[0]["reason"] != "polarity" || q[0]["options"] != `["Use new","Keep old","Keep both"]` ||
+		q[0]["conflict_id"] == "C"+num || !strings.Contains(q[0]["text"].(string), "conflicts with "+newID+`. Old: "use port 2"`) ||
+		!strings.Contains(q[0]["text"].(string), "[q:"+q[0]["tag"].(string)+"]") {
+		t.Fatalf("question %v", q)
+	}
+}
+
+func TestR_pa_197_AHeldSaveThatContradictsTheNewEntryGetsANewConflict(t *testing.T) {
+	e, path, prefix := dSetup(t, dRule)
+	dHeld(t, path, prefix, "500", "1", "important", `["conflict"]`)
+	dHeld(t, path, prefix, "501", "1", "important", `["conflict","flag"]`)
+	dChange(t, e, path, dHit)
+	entries, pending, conflicts := dHeldState(t, path)
+	id := daNew(t, path)
+	num := strings.TrimPrefix(id, prefix+"-D")
+	if !slices.Equal(entries, []string{"500 proposed 1", "501 proposed 1"}) ||
+		!slices.Equal(pending, []string{`500 ["conflict"]`, `501 ["conflict","flag"]`}) ||
+		!slices.Equal(conflicts, []string{"500 moot 1", "500 open " + num, "501 moot 1", "501 open " + num}) {
+		t.Fatalf("entries %v, pending %v, conflicts %v", entries, pending, conflicts)
+	}
+	dWantNew(t, path, "500", id, "c")
+	dWantNew(t, path, "501", id, "c")
+	ids := f28Rows(t, path, "SELECT COUNT(DISTINCT id) AS n, COUNT(DISTINCT tag) AS m FROM questions")
+	if ids[0]["n"] != int64(4) || ids[0]["m"] != int64(4) {
+		t.Fatalf("ids %v", ids)
+	}
+}
+
+func TestR_pa_197_WithNoHitTheReasonsThatStayApply(t *testing.T) {
+	for name, line := range map[string]string{"rule": dMiss,
+		"task":       "- D1 [2026-11-01] [task] use port 2 | why: w",
+		"superseded": dSup} {
+		t.Run(name, func(t *testing.T) {
+			e, path, prefix := dSetup(t, dRule)
+			dHeld(t, path, prefix, "500", "1", "important", `["conflict"]`)
+			dHeld(t, path, prefix, "501", "1", "important", `["conflict","flag"]`)
+			dChange(t, e, path, line)
+			entries, pending, conflicts := dHeldState(t, path)
+			if !slices.Equal(entries, []string{"500 proposed 0", "501 proposed 1"}) ||
+				!slices.Equal(pending, []string{`501 ["flag"]`}) ||
+				!slices.Equal(conflicts, []string{"500 moot 1", "501 moot 1"}) {
+				t.Fatalf("entries %v, pending %v, conflicts %v", entries, pending, conflicts)
+			}
+		})
+	}
+}
+
+func TestR_pa_197_AHeldSaveWithNoQuestionGetsTheConflictOnly(t *testing.T) {
+	e, path, prefix := dSetup(t, dRule)
+	dHeld(t, path, prefix, "500", "1", "important", `["conflict"]`)
+	dExec(t, path, "DELETE FROM questions")
+	dChange(t, e, path, dHit)
+	entries, pending, conflicts := dHeldState(t, path)
+	num := strings.TrimPrefix(daNew(t, path), prefix+"-D")
+	if !slices.Equal(entries, []string{"500 proposed 1"}) || len(pending) != 0 ||
+		!slices.Equal(conflicts, []string{"500 moot 1", "500 open " + num}) {
+		t.Fatalf("entries %v, pending %v, conflicts %v", entries, pending, conflicts)
+	}
+}
+
+func TestR_pa_197_AKillLeavesNoHalfState(t *testing.T) {
+	e, path, prefix := dSetup(t, dRule)
+	dHeld(t, path, prefix, "500", "1", "important", `["conflict"]`)
+	dExec(t, path, "CREATE TRIGGER kill BEFORE INSERT ON conflicts BEGIN SELECT RAISE(ABORT, 'kill'); END")
+	before := s9State(t, path)
+	_, _, conflicts := dHeldState(t, path)
+	s9Ledger(t, "r-key", e.root, dHit)
+	if code, out := f28Pa("migrate", "run", "--delta"); code == 0 {
+		t.Fatalf("delta: %s", out)
+	}
+	_, pending, after := dHeldState(t, path)
+	if !reflect.DeepEqual(before[1:], s9State(t, path)[1:]) || !slices.Equal(conflicts, after) ||
+		!slices.Equal(pending, []string{`500 ["conflict"]`}) {
+		t.Fatalf("half state: pending %v, conflicts %v", pending, after)
+	}
+	dExec(t, path, "DROP TRIGGER kill")
+	dChange(t, e, path, dHit)
+	dWantNew(t, path, "500", daNew(t, path), "c")
 }

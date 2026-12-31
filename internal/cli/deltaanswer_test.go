@@ -132,7 +132,7 @@ func TestR_pa_31_AHeldSaveOfTheArchivedOldEntryIsReleasedOrAskedAgain(t *testing
 	dAsk(t, w.ab, "Q1", "1", "review", "answered")
 	dHeld(t, w.ab, prefix, "500", "1", "important", `["conflict"]`)
 	dHeld(t, w.ab, prefix, "501", "1", "critical", `["conflict","critical"]`)
-	dChange(t, e, w.ab, daChanged)
+	dChange(t, e, w.ab, dMiss) // no held save contradicts it
 	daAnswer(w, daNew(t, w.ab), "Normal")
 	rows := f28Rows(t, w.ab, "SELECT num, status, hold FROM entries WHERE num IN (500, 501) ORDER BY num")
 	if rows[0]["hold"] != int64(0) || rows[0]["status"] != "proposed" || rows[1]["hold"] != int64(1) {
@@ -382,5 +382,70 @@ func TestR_pa_198_OldTextsThatDoNotFitAreNamedByID(t *testing.T) {
 	if len(got) > strictMax || !strings.Contains(got, `It replaces AB-D1: "`+long+`".`) ||
 		!strings.HasSuffix(got, " It also replaces AB-D3. [q:0123abcd]") {
 		t.Fatalf("%d bytes: %s", len(got), got)
+	}
+}
+
+// daHeld has an acted D1 with a held save against it, changes the line to line
+// and answers the review question of the new entry with pick.
+func daHeld(t *testing.T, line, pick, reasons string) (w *seamWorld, prefix, id string) {
+	t.Helper()
+	w, e, prefix := daWorld(t, dRule)
+	dAsk(t, w.ab, "Q1", "1", "review", "answered")
+	dHeld(t, w.ab, prefix, "500", "1", "important", reasons)
+	dChange(t, e, w.ab, line)
+	// The old entry stays until the answer, and so does the question.
+	if _, _, c := dHeldState(t, w.ab); !slices.Equal(c, []string{"500 open 1"}) {
+		t.Fatalf("conflicts %v", c)
+	}
+	id = daNew(t, w.ab)
+	daAnswer(w, id, pick)
+	return w, prefix, id
+}
+
+func TestR_pa_197_TheReviewAnswerComparesTheHeldSaveWithTheNewEntry(t *testing.T) {
+	for pick, want := range map[string][]string{"Use new": {"500 active 0", "archived"}, "Keep old": {"500 rejected 0", "active"}} {
+		t.Run(pick, func(t *testing.T) {
+			w, _, id := daHeld(t, dHit, "Normal", `["conflict"]`)
+			dWantNew(t, w.ab, "500", id, "c")
+			q := f28Rows(t, w.ab, "SELECT id, text FROM questions WHERE status = 'pending'")
+			// The pop-up of the helper has one id: forget the first one.
+			w.exec(w.common, "DELETE FROM owner_inputs")
+			w.exec(w.common, "DELETE FROM consumed")
+			if err := os.Truncate(w.path, 0); err != nil {
+				t.Fatal(err)
+			}
+			text := q[0]["text"].(string)
+			w.showPick(text, []string{"Use new", "Keep old", "Keep both"}, pick)
+			if got := w.answer(q[0]["id"].(string), pick, pick); got["status"] != "applied" {
+				t.Fatal(got)
+			}
+			entries, pending, _ := dHeldState(t, w.ab)
+			if !slices.Equal(entries, want[:1]) || len(pending) != 0 || !strings.HasPrefix(daStatus(t, w.ab, id), want[1]+" ") {
+				t.Fatalf("held %v, new %s, pending %v", entries, daStatus(t, w.ab, id), pending)
+			}
+		})
+	}
+}
+
+func TestR_pa_197_TheReviewAnswerWithNoHitReleasesTheHeldSave(t *testing.T) {
+	for reasons, want := range map[string][]string{
+		`["conflict"]`: {"500 proposed 0"}, `["conflict","flag"]`: {"500 proposed 1", `500 ["flag"]`},
+	} {
+		t.Run(reasons, func(t *testing.T) {
+			w, _, _ := daHeld(t, dMiss, "Normal", reasons)
+			entries, pending, conflicts := dHeldState(t, w.ab)
+			if got := append(entries, pending...); !slices.Equal(got, want) || !slices.Equal(conflicts, []string{"500 moot 1"}) {
+				t.Fatalf("held %v, conflicts %v", got, conflicts)
+			}
+		})
+	}
+}
+
+func TestR_pa_197_TheAnswerEndLeavesTheHeldSaveAsItIs(t *testing.T) {
+	w, _, _ := daHeld(t, dHit, "End", `["conflict"]`)
+	entries, pending, conflicts := dHeldState(t, w.ab)
+	if !slices.Equal(entries, []string{"500 proposed 1"}) || !slices.Equal(pending, []string{`500 ["conflict"]`}) ||
+		!slices.Equal(conflicts, []string{"500 open 1"}) {
+		t.Fatalf("entries %v, pending %v, conflicts %v", entries, pending, conflicts)
 	}
 }
