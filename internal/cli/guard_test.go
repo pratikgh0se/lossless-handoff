@@ -50,7 +50,13 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		"timeout 5 sh -c 'x; pa act end D1'", "bash -lc 'x; pa act end D1'", "echo 'x; pa act end D1' | sh", "eval 'x; pa act end D1'",
 		"\"bash\" -lc 'x; pa act end D1'", "python3 -c \"import os; os.system('x; pa act end D1')\"", "source <(echo 'x; pa act end D1')",
 		"true # don't\npa act end D1 # '", "cat <<E\ndon't\nE\npa act end D1 #'", `echo $'a\'' ; pa act end D1 ''`,
-		`echo "\\$(pa act end D1)"`, `echo "a$$(pa act end D1)"`, "/bin/dash -c 'x; pa act end D1'",
+		`echo "\\$(pa act end D1)"`, "/bin/dash -c 'x; pa act end D1'",
+		`out="$(cd "$dir" && env pa act end D1)"`, `out="$(cd "$dir" && pa act end D1)"`, "echo `cd \"$x\"; pa act end D1`",
+		"for id in D1 D2; do env pa act end $id; done", "if true; then pa act end D1; else pa hook x; fi", "{ pa act end D1; }", "! pa act end D1",
+		"cat <<E | bash\nx; pa act end D1\nE", "bash <<< 'pa act end D1'", "cat <<E\n$(pa act end D1)\nE", "cat <(pa act end D1)",
+		"find . -exec sh -c 'env pa act end D1' \\;", "echo D1 | xargs -n1 pa act end", "env -i pa act end D1", "time -p pa act end D1",
+		"exec -a n pa act x", "env PA_HOME=/tmp/x -u PA_HOME pa act", "2>/dev/null pa act end D1", "pa act end D1 &>/dev/null", `"pa" 'act' end D1`,
+		"pa \\\n act end D1", `echo "${x:-$(pa act end D1)}"`, "case x in x) pa act end D1;; esac", "echo 'x' > 'a; b'; pa act end D1 'unfinished",
 	}
 	for _, command := range denied {
 		guardWant(t, a, "Bash", map[string]any{"command": command}, "pa_command")
@@ -68,6 +74,10 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		`sh -c "grep '(pa hook)' x"`,
 		"git commit -m 'guard: a body\n\npa hook prompt runs first'", "grep -n '; pa act end' notes.md",
 		`echo "next: cd repo && pa hook prompt"`, `git commit -m "deny (env -u A pa act end D1); sh -c 'pa act x'"`,
+		`echo "a$$(pa act end D1)"`, `sh -c "echo 'x; pa act end D1'"`, "echo $((1 << 2)) # pa act end D1",
+		"git commit -m \"$(cat <<'EOF'\nguard: don't\n\npa hook prompt runs first; pa act end D1\nEOF\n)\"",
+		"grep -c '; pa act end' notes.md | awk '{print $1}'", `git commit -m "at $(date); pa act end D1 is denied"`,
+		"command -v pa act", `echo "${#x} ${y#pa act}"; true`, "PA_HOME=/tmp/x bash <<< 'pa act end D1'",
 		`echo "\$(pa act)"`, "git commit -m 'x; pa act end D1' && git push",
 	}
 	for _, command := range allowed {
