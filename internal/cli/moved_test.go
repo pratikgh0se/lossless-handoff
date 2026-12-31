@@ -200,6 +200,21 @@ func TestR_pa_70_ShowPrintsTheOldAndTheNewID(t *testing.T) {
 	}
 }
 
+func TestR_pa_70_ALoopShowsTheEntryAndLogsAnError(t *testing.T) {
+	w := newSeamWorld(t)
+	w.targetEntry(w.ab, 7, "active", "use tabs")
+	w.movedOld(w.common, "ALL-D3", "AB-D7")
+	w.movedOld(w.ab, "AB-D7", "ALL-D3")
+	out, code := run("show", "ALL-D3")
+	if code != 0 || strings.Contains(out, "->") || !strings.Contains(out, "\nid: ALL-D3\n") {
+		t.Fatal(code, out)
+	}
+	log, err := os.ReadFile(filepath.Join(os.Getenv("PA_HOME"), "logs", "events.jsonl"))
+	if err != nil || !strings.Contains(string(log), "successor loop") {
+		t.Fatal(err, string(log))
+	}
+}
+
 func TestR_pa_70_AtMostTenHops(t *testing.T) {
 	w := newSeamWorld(t)
 	for n := 10; n <= 22; n++ {
