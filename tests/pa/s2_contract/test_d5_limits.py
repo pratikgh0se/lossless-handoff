@@ -36,13 +36,13 @@ class Limits(Case):
 
 
     def no_questions(self):
-        """T9: a cut creates no question but those of a full block and a cut index (R-pa-87, R-pa-34)."""
+        """T9: a cut creates no question, in any store file, but the one of the full block in the file of the project (R-pa-87)."""
         folder = os.path.join(self.home, "stores")
         for name in os.listdir(folder):
             if name.endswith(".db"):
-                self.assertEqual(self.sql(os.path.join(folder, name),
-                                          "SELECT * FROM questions WHERE reasons NOT LIKE '[\"demote\"%' "
-                                          "AND reasons NOT LIKE '[\"linked_full\"%'"), [])
+                path = os.path.join(folder, name)
+                found = [r["reasons"] for r in self.sql(path, "SELECT reasons FROM questions")]
+                self.assertEqual(found, ['["demote"]'] if os.path.samefile(path, self.p.path) else [], name)
 
     def demote_asked(self, proj):
         """The question of the full block got its answer before, so no new one comes (R-pa-87)."""
