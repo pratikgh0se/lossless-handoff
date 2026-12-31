@@ -70,10 +70,10 @@ func (a *app) migrateDelta() error {
 			missing = append(missing, ledgerImport{planned: l, fresh: &ledger{}})
 		} else if err != nil {
 			return err
-		} else if info.Mode().IsRegular() { // a read of a pipe blocks
-			present.Ledgers = append(present.Ledgers, l)
+		} else if !info.Mode().IsRegular() { // a read of a pipe blocks
+			return fmt.Errorf("the ledger %s is no regular file", filepath.Join(from, key, "decisions.md"))
 		} else {
-			out.Ledgers = append(out.Ledgers, ledgerResult{Key: key, Prefix: l.Prefix, Status: "not_a_file"})
+			present.Ledgers = append(present.Ledgers, l)
 		}
 	}
 	// Every ledger is read before the first write.
