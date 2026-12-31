@@ -13,6 +13,10 @@ import (
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 )
 
+// WaitingLink is the source of the replaces link from the new entry of a changed
+// 0.25 line to an entry that the owner acted on (12.5).
+const WaitingLink = "migration:delta"
+
 // staleAfter is the age a claim must have before recovery looks at it (2.1).
 const staleAfter = 30 * time.Second
 
@@ -80,6 +84,9 @@ func finishEdges(home string, files, claims []string, applied map[string]bool,
 	for _, claim := range claims {
 		if applied[claim] {
 			err := finishArchive(home, files, claim)
+			if err == nil {
+				err = finishReplaced(home, files, claim, logEvent)
+			}
 			if err == nil {
 				err = finishMove(home, files, claim, logEvent)
 			}
@@ -164,6 +171,99 @@ func finishArchive(home string, files []string, claim string) error {
 		}
 	}
 	return nil
+}
+
+// finishReplaced archives each entry that a review answer of claim replaced and
+// that is still live: the answer keeps the new entry of a changed line, and its
+// waiting links name them (12.5). The answered question is the mark that the
+// first write left. It is no move: the old entry gets no moved_to.
+func finishReplaced(home string, files []string, claim string, logEvent func(string, map[string]any)) error {
+	for _, path := range files {
+		rows, err := fileRows(path, `SELECT l.to_id, e.changed_chain, q.answer_source, a.ts FROM applied a
+			JOIN questions q ON q.answered_at = a.ts AND q.status = 'answered' AND q.reasons LIKE '["review"%'
+				AND q.answer IN ('Critical', 'Important', 'Normal')
+			JOIN entries e ON e.id = q.entry_id
+			JOIN links l ON l.from_id = e.id AND l.type = 'replaces' AND l.source = ?
+			WHERE a.claim = ?`, WaitingLink, claim)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			id, err := entryAt(files, fmt.Sprint(r["to_id"]), r["ts"])
+			if err != nil {
+				return err
+			}
+			target, err := fileOf(home, id)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains(files, target) {
+				continue
+			}
+			from := ""
+			if err := writeIn(home, target, func(tx *sql.Tx, now time.Time) (err error) {
+				from, err = archiveAnswered(tx, edge{id, nil, r["changed_chain"], r["answer_source"],
+					now.Format(logx.TimeFormat)})
+				return err
+			}); err != nil {
+				return err
+			}
+			if from != "" {
+				project, _, _ := strings.Cut(id, "-")
+				logEvent("status", map[string]any{"chain": r["changed_chain"], "project": project, "id": id,
+					"field": "status", "from": from, "to": "archived", "actor": "owner", "source": r["answer_source"]})
+			}
+		}
+	}
+	return nil
+}
+
+// archiveAnswered archives the replaced entry e.old as the answer does, and
+// gives the status that it had, or "" for one that is not live. Its questions and
+// conflicts become moot, and so does the question of each save that waited on a
+// conflict with it: the caller asks again or ends the hold (4.10 Moot).
+func archiveAnswered(tx *sql.Tx, e edge) (from string, err error) {
+	err = tx.QueryRow("SELECT status FROM entries WHERE id = ? AND status IN ('active', 'proposed')", e.old).Scan(&from)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err == nil {
+		_, err = archiveEdge(tx, e)
+	}
+	if err != nil {
+		return "", err
+	}
+	for _, q := range []string{
+		`UPDATE questions SET status = 'moot', answered_at = ?1, answer_source = ?2
+			WHERE entry_id = ?3 AND status = 'pending'`,
+		`UPDATE conflicts SET status = 'moot', closed_at = ?1, close_source = ?2
+			WHERE status = 'open' AND (new_id = ?3 OR old_id = ?3)`,
+		`UPDATE questions SET status = 'moot', answered_at = ?1, answer_source = ?2 WHERE status = 'pending'
+			AND conflict_id IN (SELECT id FROM conflicts WHERE status = 'moot' AND old_id = ?3)`,
+	} {
+		if _, err := tx.Exec(q, e.at, e.source, e.old); err != nil {
+			return "", err
+		}
+	}
+	return from, nil
+}
+
+// entryAt is the entry that stood for id at the time at: it follows the moves and
+// each replaces link of that time or before, but no link of the import.
+func entryAt(files []string, id string, at any) (string, error) {
+	all := inFiles(files)
+	for range MaxHops {
+		next, err := all(`SELECT from_id AS id, created_at FROM links WHERE type = 'replaces'
+			AND source NOT GLOB 'migration*' AND to_id = ?1 AND created_at <= ?2
+			UNION ALL SELECT moved_to, '' FROM entries WHERE id = ?1 AND moved_to IS NOT NULL`, id, at)
+		if err != nil || len(next) == 0 {
+			return id, err
+		}
+		id = fmt.Sprint(slices.MaxFunc(next, func(x, y map[string]any) int {
+			return strings.Compare(fmt.Sprint(x["created_at"]), fmt.Sprint(y["created_at"]))
+		})["id"])
+	}
+	return id, nil
 }
 
 // fileOf is the store file of the prefix of an entry id, or "" for a prefix

@@ -23,6 +23,26 @@ func replacedBy(db store.Querier, id string) (out []string, err error) {
 	return out, err
 }
 
+// replacedNow lists the open entries that an answer that keeps the entry id
+// would archive now, in the order of their ids. An entry can have moved since.
+func (a *app) replacedNow(db store.Querier, id string) (out []mappedEntry, err error) {
+	ids, err := replacedBy(db, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, old := range ids {
+		e, err := a.mappedOf(store.Project{}, old)
+		if err != nil {
+			return nil, err
+		}
+		if e.status == "active" || e.status == "proposed" {
+			out = append(out, e)
+		}
+	}
+	slices.SortFunc(out, func(x, y mappedEntry) int { return strings.Compare(x.id, y.id) })
+	return slices.CompactFunc(out, func(x, y mappedEntry) bool { return x.id == y.id }), nil
+}
+
 // pathOf is the store file of the entry id, or "" for an unknown prefix.
 func (a *app) pathOf(id string) (string, error) {
 	prefix, _, _ := strings.Cut(id, "-")
@@ -94,25 +114,31 @@ func (a *app) askEnded(tx *sql.Tx, proj store.Project, old mappedEntry) (logs []
 }
 
 // archiveReplaced adds to a review answer that keeps the new entry of a changed
-// line the archive of each entry that it replaces.
+// line the archive of each entry that it replaces. When the question does not
+// name the entries of now, nothing is applied and a new one asks (R-pa-198).
 func (a *app) archiveReplaced(q *asked, eff *effect) error {
-	ids, err := func() ([]string, error) {
+	old, err := func() ([]mappedEntry, error) {
 		db, err := store.OpenRead(q.path)
 		if err != nil {
 			return nil, err
 		}
 		defer db.Close()
-		return replacedBy(db, q.entryID)
+		return a.replacedNow(db, q.entryID)
 	}()
 	if err != nil {
 		return err
 	}
-	files := map[string][]string{}
-	for _, id := range ids {
-		e, err := a.mappedOf(store.Project{}, id) // it can have moved since
+	if len(old) > 0 && q.text != popupText(reviewBody(q.entryID, q.kind, q.body, q.why, q.tag, old)) {
+		next, err := a.newReview(q.entryID, q.kind, q.body, q.why, old)
 		if err != nil {
 			return err
 		}
+		next.Options, next.Reasons = q.options, q.reasons
+		*eff = a.askInstead(q, next)
+		return nil
+	}
+	files := map[string][]string{}
+	for _, e := range old {
 		path, err := a.pathOf(e.id)
 		if err != nil {
 			return err

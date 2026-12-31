@@ -55,11 +55,7 @@ func (a *app) addReview(tx *sql.Tx, id string, chain any, acted bool) (q *questi
 	if q, err = pendingQuestion(tx, id); err != nil || q != nil {
 		return q, false, err
 	}
-	taken, err := a.askedBefore("")
-	if err != nil {
-		return nil, false, err
-	}
-	q, err = reviewQuestion(tx, id, store.ULIDAfter(a.now, taken.newest), newTag(taken.tags), acted)
+	q, err = a.reviewQuestion(tx, id, acted)
 	if err != nil || q == nil {
 		return nil, false, err
 	}
@@ -80,7 +76,7 @@ func (a *app) logReview(q *question, id string, chain any) {
 // reviewQuestion builds the review question of a marked entry, or of any open
 // one with acted, else nil. The text is stored as the pop-up shows it, so that
 // the answer can equal it.
-func reviewQuestion(tx *sql.Tx, id, qid, tag string, acted bool) (*question, error) {
+func (a *app) reviewQuestion(tx *sql.Tx, id string, acted bool) (*question, error) {
 	var kind, text, why string
 	var marked bool
 	err := tx.QueryRow("SELECT kind, text, why, "+unreviewedCol+
@@ -91,13 +87,50 @@ func reviewQuestion(tx *sql.Tx, id, qid, tag string, acted bool) (*question, err
 	if err != nil {
 		return nil, err
 	}
-	options := []string{"Critical", "Important", "Normal", "End"}
-	if !mdSafe(text, why) {
-		options = options[1:]
+	old, err := a.replacedNow(tx, id)
+	if err != nil {
+		return nil, err
 	}
-	body := fmt.Sprintf(`Review %s (%s): "%s" (why: %s) [q:%s]`, id, kind, unlabel(text), unlabel(why), tag)
-	return &question{ID: qid, Tag: tag, Text: popupText(body), Options: options,
-		Reasons: []string{"review"}, Strict: true}, nil
+	q, err := a.newReview(id, kind, text, why, old)
+	if err != nil {
+		return nil, err
+	}
+	q.Options = []string{"Critical", "Important", "Normal", "End"}
+	if !mdSafe(text, why) {
+		q.Options = q.Options[1:]
+	}
+	return q, nil
+}
+
+// newReview is a review question with a new id and tag, and no options yet.
+func (a *app) newReview(id, kind, text, why string, old []mappedEntry) (*question, error) {
+	taken, err := a.askedBefore("")
+	if err != nil {
+		return nil, err
+	}
+	tag := newTag(taken.tags)
+	return &question{ID: store.ULIDAfter(a.now, taken.newest), Tag: tag,
+		Text: popupText(reviewBody(id, kind, text, why, tag, old)), Reasons: []string{"review"}, Strict: true}, nil
+}
+
+// reviewBody is the text of a review question. It names each entry of old, which
+// the answer that keeps the entry archives. When all their texts do not fit in a
+// strict question, the last ones are named by id only: no text is cut.
+func reviewBody(id, kind, text, why, tag string, old []mappedEntry) string {
+	for full := len(old); ; full-- {
+		body := fmt.Sprintf(`Review %s (%s): "%s" (why: %s)`, id, kind, unlabel(text), unlabel(why))
+		for i, e := range old {
+			if i < full {
+				body += fmt.Sprintf(` It replaces %s: "%s".`, e.id, unlabel(e.text))
+			} else {
+				body += fmt.Sprintf(` It also replaces %s.`, e.id)
+			}
+		}
+		body += " [q:" + tag + "]"
+		if full == 0 || len(popupText(body)) <= strictMax {
+			return body
+		}
+	}
 }
 
 // reviewEffect is the effect of an answer to a review question (4.12). The

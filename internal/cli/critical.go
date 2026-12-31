@@ -55,11 +55,17 @@ func (a *app) askAgain(q *asked) (effect, bool, error) {
 	if err != nil {
 		return effect{}, false, err
 	}
+	return a.askInstead(q, next), true, nil
+}
+
+// askInstead is the effect that applies no option: the question of q becomes
+// moot and next takes its place.
+func (a *app) askInstead(q *asked, next *question) effect {
 	return effect{status: q.state, next: next, out: map[string]any{"status": "asked"},
 		write: func(tx *sql.Tx, w write) error {
 			if _, err := tx.Exec("UPDATE questions SET status = 'moot', answer = NULL WHERE id = ?", q.id); err != nil {
 				return err
 			}
 			return insertQuestion(tx, next, q.entryID, nil, q.chain, w.now)
-		}}, true, nil
+		}}
 }

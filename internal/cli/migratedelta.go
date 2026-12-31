@@ -393,7 +393,8 @@ func (a *app) releaseHeld(tx *sql.Tx, proj store.Project, old, at string) (logs 
 		}
 		event, fields := "status", map[string]any{"chain": q.chain, "project": proj.Prefix, "id": q.entryID,
 			"field": "hold", "from": 1, "to": 0, "actor": "code", "source": "code"}
-		if reasons := openReasons(false, q.priority, false, flags); len(reasons) > 0 {
+		common := q.path == store.Path(a.home, "common")
+		if reasons := openReasons(false, q.priority, common, flags); len(reasons) > 0 {
 			chain, _ := q.chain.(string)
 			next, err := a.reask(q, reasons, chain)
 			if err != nil {
@@ -441,7 +442,7 @@ func (e mappedEntry) reads(r entryRow) bool {
 // waitingLink is the source of the replaces link from the new entry of a changed
 // line to one that the owner acted on. The review answer of the new entry
 // archives one of the two.
-const waitingLink = "migration:delta"
+const waitingLink = store.WaitingLink
 
 // mappedOf follows replaces and moved_to from id. The links of the import and of
 // the delta are not followed: a sup line links 2 lines, and each keeps its own entry. An
