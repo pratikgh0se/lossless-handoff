@@ -247,7 +247,7 @@ class Templates(Base):
         ask = got["ask"]
         self.check_question(ask, chat, "LH", got["id"], ["critical"],
                             ["Save as critical", "Save as important", "Do not save"], True)
-        want = ('Save %s as critical? It goes into the Plot Armor section of CLAUDE.md for every chat '
+        want = ('Save %s as critical? It goes into the Plot Armor section of CLAUDE.local.md for every chat '
                 'of lossless-handoff. "%s" (why: %s; your words: "%s") [q:%s]'
                 % (got["id"], CRIT_TEXT, WHY, CRIT, ask["tag"]))
         self.assertEqual(ask["text"], want)

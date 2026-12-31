@@ -89,7 +89,7 @@ class Reasons(Base):
 CONFLICT = ('%s conflicts with %s. Old: "Always run the smoke test before each release" (why: A bad release). '
             'New: "Never run the smoke test on a friday release" (why: Nobody is there; your words: '
             '"never run the smoke test on a friday release"). Which stays?')
-CRITICAL = ('Save %s as critical? It goes into the Plot Armor section of CLAUDE.md for every chat of '
+CRITICAL = ('Save %s as critical? It goes into the Plot Armor section of CLAUDE.local.md for every chat of '
             'lossless-handoff. "%s" (why: %s; your words: "%s")')
 ALL = 'Save %s for all your projects? It goes into the start block of every chat. "%s" (why: %s; your words: "%s")'
 BOTH = ('Save %s as a critical rule for all your projects? It goes into ~/.claude/CLAUDE.md and reaches every '
