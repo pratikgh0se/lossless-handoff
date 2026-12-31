@@ -332,6 +332,34 @@ func TestR_pa_148_NotInteractiveGivesNoOwnerInput(t *testing.T) {
 	}
 }
 
+// The stored 0 of a session is final (4.3), also when the hook that could not
+// read it takes the session for a chat of the owner.
+func TestR_pa_148_AStoredNotInteractiveStaysAtTheReplay(t *testing.T) {
+	e := s9HookSetup(t)
+	e.start("s0")
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")
+	e.start("n0")
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+	for _, stop := range []func() func(){
+		func() func() { return e.breakCommon("not a database") },
+		func() func() { return s9Lock(t, store.Path(e.home, "common"), true) },
+	} {
+		repair := stop()
+		e.prompt("n0", "p1", "words of an agent")
+		repair()
+		if files := e.spool(); len(files) != 1 {
+			t.Fatalf("spool %q", files)
+		}
+		e.run("session-end", "s0", nil)
+		if n := e.count("SELECT COUNT(*) FROM owner_inputs WHERE sid = 'n0'"); n != 0 || len(e.spool()) != 0 {
+			t.Fatalf("%d owner inputs of an agent, spool %q", n, e.spool())
+		}
+	}
+	if n := e.count("SELECT COUNT(*) FROM sessions WHERE sid = 'n0' AND interactive = 0"); n != 1 {
+		t.Fatal("the session became interactive")
+	}
+}
+
 // A session of another chain has no chain of its own name. Its words must reach
 // the chain of the session, also when the hook could not read which one that is.
 func TestR_pa_147_WordsOfAJoinedSessionReachItsChain(t *testing.T) {

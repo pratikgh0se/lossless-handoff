@@ -470,6 +470,15 @@ func replay(tx *sql.Tx, r Record) error {
 	if r.Type == "receipt" {
 		return PutReceipt(tx, r.Payload)
 	}
+	if r.Type == "owner_input" {
+		// The hook that spooled it could not read the stored value, and a stored 0
+		// is final (4.3). With no value the session record before it gave 1.
+		var agent bool
+		if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM sessions WHERE sid = ? AND interactive = 0)",
+			r.Payload["sid"]).Scan(&agent); err != nil || agent {
+			return err
+		}
+	}
 	if r.Type == "owner_input" && r.Payload["kind"] == "typed" {
 		if seen, err := typedSeen(tx, r.Payload); err != nil || seen {
 			return err
