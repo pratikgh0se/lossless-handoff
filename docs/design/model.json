@@ -188,22 +188,25 @@
     "R-pa-9",
     "R-pa-70",
     "R-pa-71",
-    "R-pa-181"
+    "R-pa-181",
+    "R-pa-182"
    ],
    "files": [
     "internal/cli/answer.go",
     "internal/cli/question.go",
     "internal/cli/deferred.go",
     "internal/cli/show.go",
-    "internal/store/recover.go"
+    "internal/store/recover.go",
+    "internal/owner/record.go"
    ],
    "needs": [
     "s7-caps-plain",
     "s7-critical-question",
-    "s7-move-core"
+    "s7-move-core",
+    "s7-prompt-rules"
    ],
-   "why": "Three lines more: what `pa show` prints, the new id in the answer of a move, and the rules of a conflict whose old entry moved.",
-   "est": 340
+   "why": "Four lines more: what `pa show` prints, the new id in the answer of a move, the rules of a conflict whose old entry moved, and pasted text in a pop-up answer.",
+   "est": 390
   },
   {
    "id": "s7-link-answer",
@@ -702,7 +705,7 @@
     "internal/cli/migrateroot.go"
    ],
    "needs": [],
-   "est": 430
+   "est": 420
   },
   {
    "id": "s9-delta-new",

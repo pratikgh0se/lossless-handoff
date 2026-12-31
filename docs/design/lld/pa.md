@@ -626,7 +626,7 @@ R-pa-123: When the old entry of a conflict is an active critical entry, the prog
   - Check: `grep -rqE 'func TestR_pa_123(_|\()' internal`
 
 
-R-pa-124: When a project file is made in another way than by an import, the file shall get a `num_floor` of 1,000, and each new entry (a save, a handoff note, a guard line) shall get the next number above the floor and above each number of the file, so the first one is 1,001; the common file shall have no floor. (LLD 2.2)
+R-pa-124: When a project file has a `num_floor`, each new entry (a save, a handoff note, a guard line) shall get the next number above the floor and above each number of the file; the common file and a project file that no import made shall have no floor, so the first entry of such a file is `D1`; when a first import finds a taken number, the ledger line shall get a new number and `import_map` shall hold the pair. (LLD 2.2)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_124(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_124(_|\()' internal`
 
@@ -913,8 +913,12 @@ R-pa-181: When an answer moves an entry, the result shall hold the old id as `en
   - Check: `go test ./internal/... -count=1 -run 'R_pa_181(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_181(_|\()' internal`
 
+R-pa-182: When the free-text answer of a pop-up is over 2,000 bytes or over 30 lines, or an input of the owner holds the fixed first line of a handoff prompt with another letter case or other white space, the program shall treat that input as pasted text; `pa save` shall take no quote of a rule from it, and `pa answer` shall refuse it with `quote_in_paste` and shall leave the question pending; an answer that is a label of the pop-up shall never count as pasted text. (LLD 4.3, 4.11)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_182(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_182(_|\()' internal`
+
 ## Test plan
 Each requirement has at least one test with its id in the test name, for example `TestR_pa_3_AuthorCannotClose`. The tests of a work also cover the sections in brackets.
 
 ## Decisions
-ADR-0019, ADR-0020 and ADR-0021. Not here: the tools of gates 1 to 3, the review pass by a model, and the pane (S10).
+ADR-0019 to ADR-0022. Not here: the tools of gates 1 to 3, the review pass by a model, and the pane (S10).
