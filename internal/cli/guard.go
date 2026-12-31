@@ -246,7 +246,7 @@ func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
 		}
 		if m[3] == "" {
 			// Written text can name the bare words: `pa hook`, (pa act).
-			named := g.written && (m[2] == "`" || m[2] == ")")
+			named := g.written && depth == 0 && m[1] == "" && (m[2] == "`" || m[2] == ")")
 			if !away && !named {
 				return true
 			}

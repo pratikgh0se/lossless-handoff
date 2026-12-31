@@ -60,7 +60,7 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 	for tool, key := range map[string]string{"Write": "content", "Edit": "new_string"} {
 		for text, want := range map[string]string{"#!/bin/sh\nenv -u CLAUDECODE pa act\n": "pa_command",
 			"x\nbash -c 'pa hook prompt'\n": "pa_command", "Run sh -c 'pa act' by hand.\n": "",
-			"The hook (pa hook) runs `pa hook`, not `pa act`.\n": "", "`pa act end D1`": "pa_command"} {
+			"(env -u CLAUDECODE pa hook)": "pa_command", "The hook (pa hook) runs `pa hook`, not `pa act`.\n": "", "`pa act end D1`": "pa_command"} {
 			guardWant(t, a, tool, map[string]any{"file_path": "/tmp/x.sh", key: text}, want)
 		}
 	}
