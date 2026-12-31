@@ -395,3 +395,15 @@ func TestR_pa_54_AskPrintsTheQuestion(t *testing.T) {
 		t.Fatal(q)
 	}
 }
+
+func TestR_pa_53_ReviewRestTakesLabelsOnly(t *testing.T) {
+	q := &asked{reasons: []string{"review_rest"}, options: append([]string{"Keep them"}, listOptions...)}
+	for words, want := range map[string]string{
+		"yes": "", "ok": "", "okay": "", "show me": "", "list": "", "no": "", "later": "",
+		"Show me the list": "Show me the list", "not now": "Not now", "Keep them.": "Keep them",
+	} {
+		if got := choosePlain(words, q); got != want {
+			t.Errorf("choosePlain(%q) = %q, want %q", words, got, want)
+		}
+	}
+}

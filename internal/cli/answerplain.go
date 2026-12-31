@@ -32,7 +32,8 @@ var plainAnswers = map[string]plainAnswer{
 	"level_full": {apply: (*app).levelList},
 }
 
-// listWords are the words of the list options, in each question that has them (4.11).
+// listWords are the words of the list options, in each question that has them
+// except review_rest (4.11).
 func listWords(label string) []string {
 	switch label {
 	case "Show me the list":
@@ -144,7 +145,10 @@ func choosePlain(words string, q *asked) string {
 		if w == plainNorm(o) {
 			return o
 		}
-		more := listWords(o)
+		var more []string
+		if firstReason(q) != "review_rest" { // it takes its labels only (4.11)
+			more = listWords(o)
+		}
 		if h := plainAnswers[firstReason(q)]; h.words != nil {
 			more = append(more, h.words(o)...)
 		}
