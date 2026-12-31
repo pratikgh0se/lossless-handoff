@@ -355,7 +355,7 @@ func (a *app) reask(q *asked, reasons []string, chain string) (*question, error)
 	}
 	out := &question{ID: store.ULIDAfter(a.now, taken.newest), Tag: newTag(taken.tags), Reasons: reasons}
 	out.Text, out.Options, out.Strict = p.build(reasons, out.Tag)
-	if out.Strict && q.restores() { // 4.10: a restore has the options of an active entry
+	if out.Strict && (q.state == "active" || q.restores()) { // 4.10: the options of an active entry
 		out.Options = []string{out.Options[0], "Keep as it is"}
 	}
 	return out, nil
@@ -382,8 +382,8 @@ func (a *app) storedParts(q *asked, flagged bool) (p questionParts, err error) {
 	if err != nil {
 		return p, err
 	}
-	if q.restores() {
-		also = nil // a restore merges no project duplicate
+	if q.restores() || q.state == "active" {
+		also = nil // an answer on such an entry merges no project duplicate
 	}
 	p = questionParts{id: q.entryID, name: info.name, md: info.mdName(), text: q.body, why: q.why, verified: verified, also: also}
 	if quote != "" {
