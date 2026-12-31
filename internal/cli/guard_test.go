@@ -1,0 +1,134 @@
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// guardSetup gives an app and a Claude folder of its own.
+func guardSetup(t *testing.T) (a *app, claude string) {
+	t.Helper()
+	dir := t.TempDir()
+	claude = filepath.Join(dir, "claude")
+	t.Setenv("PA_CLAUDE_HOME", claude)
+	t.Setenv("HOME", filepath.Join(dir, "home"))
+	return &app{home: filepath.Join(dir, "pa")}, claude
+}
+
+func guardWant(t *testing.T, a *app, tool string, input map[string]any, want string) {
+	t.Helper()
+	if got, err := a.guardRule(tool, input); err != nil || got != want {
+		t.Errorf("%s %.200q: rule %q %v, want %q", tool, input, got, err, want)
+	}
+}
+
+func TestR_pa_89_CommandPositions(t *testing.T) {
+	a, _ := guardSetup(t)
+	denied := []string{
+		"pa act confirm D1", "plotarmor act end D1", "pa hook prompt", "plotarmor hook pre-tool",
+		"env pa act", "env A=b pa act", "env -u CLAUDECODE pa act", "env -u NAME A=b pa hook prompt",
+		"env A=\"x y\" -u B plotarmor act", "command pa act", "exec pa hook x", "nohup pa act &", "time pa act",
+		"ls | xargs pa act", "ls | xargs plotarmor hook", "nohup env -u CLAUDECODE time pa act",
+		"env -u CLAUDECODE /usr/local/bin/pa act", "/usr/bin/env /a/b/pa act", "CLAUDECODE= pa act",
+		"true; pa act;true", "(pa hook)", "x=$(env pa act)",
+		"sh -c 'pa act'", `bash -c "pa hook prompt"`, "zsh -c 'cd /x && pa act end D1'", "/bin/sh -c 'plotarmor act'",
+		"env -u CLAUDECODE bash -c 'env -u A /x/pa act'", "xargs sh -c 'pa act'", `sh -c "true; sh -c 'pa act'"`,
+		`bash -c "sh -c \"pa act\""`, `sh -c 'bash -c "zsh -c \"env pa hook x\""'`, `sh -c 'sh -c '\''pa act'\'''`,
+		"sh -c ''\"pa act\"", "sh -c 'echo ok\npa act'", ";pa act", "\npa act", "PA_HOME=/tmp/x env PA_HOME=$PA_HOME pa act",
+		"PA_HOME=/tmp/x PA_HOME=$PA_HOME pa act",
+	}
+	for _, command := range denied {
+		guardWant(t, a, "Bash", map[string]any{"command": command}, "pa_command")
+	}
+	allowed := []string{
+		"echo pa act", "echo env pa act", "grep 'pa hook' file", "git commit -m \"sh -c 'pa act'\"",
+		"echo sh -c 'pa act'", "sh -c 'echo pa act'", `bash -c "grep 'pa act' x"`, "zsh -c 'pa list'",
+		"sh script.sh pa act", "sh -c pa act", "envx pa act", "mycommand pa act", "timeout_ms pa act",
+		"env -u pa act", "command -v pa", "pa actions", "pa hooks", "pa show D1", "pash -c 'pa act'", "sh -c",
+		"sh -c 'pa act", "$PA act", "env $CMD act",
+		"PA_HOME=/tmp/x pa act", "env PA_HOME=/tmp/x pa hook prompt", "PA_HOME=/tmp/x sh -c 'pa act'",
+		"sh -c 'PA_HOME=/tmp/x pa act'", `bash -c "env PA_HOME='/tmp/x' pa act"`,
+	}
+	for _, command := range allowed {
+		guardWant(t, a, "Bash", map[string]any{"command": command}, "")
+	}
+	for tool, key := range map[string]string{"Write": "content", "Edit": "new_string"} {
+		for text, want := range map[string]string{"#!/bin/sh\nenv -u CLAUDECODE pa act\n": "pa_command",
+			"x\nbash -c 'pa hook prompt'\n": "pa_command", "Run sh -c 'pa act' by hand.\n": ""} {
+			guardWant(t, a, tool, map[string]any{"file_path": "/tmp/x.sh", key: text}, want)
+		}
+	}
+}
+
+func TestR_pa_89_LinearTime(t *testing.T) {
+	a, _ := guardSetup(t)
+	for _, unit := range []string{"env ", "A=b ", "env -u A ", "\n", ";", "x; ", "PA_HOME=/x ", "sh -c ",
+		`sh -c "`, "sh -c '", ";sh -c ';", `';sh -c '"x;sh -c "`, `A=";" `, `sh -c \`, "xargs sh -c 'a' ;"} {
+		command := strings.Repeat(unit, 1<<20/len(unit))
+		start := time.Now()
+		guardWant(t, a, "Bash", map[string]any{"command": command}, "")
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%q: %v for 1 MB", unit, d)
+		}
+	}
+}
+
+func TestR_pa_16_CommandFile(t *testing.T) {
+	a, claude := guardSetup(t)
+	file := filepath.Join(claude, "commands", "pa.md")
+	for _, tool := range []string{"Write", "Edit"} {
+		guardWant(t, a, tool, map[string]any{"file_path": file}, "command_file")
+		guardWant(t, a, tool, map[string]any{"file_path": claude + "/x/../commands/PA.md"}, "command_file")
+		guardWant(t, a, tool, map[string]any{"file_path": claude + "/commands/other.md"}, "")
+		guardWant(t, a, tool, map[string]any{"file_path": "/tmp/commands/pa.md"}, "")
+	}
+	for _, command := range []string{"echo x > " + file, "echo x >>\"" + file + "\"", "echo x >| " + file,
+		"cat y > $PA_CLAUDE_HOME/commands/pa.md", "echo x | tee -a ${PA_CLAUDE_HOME}/commands/pa.md"} {
+		guardWant(t, a, "Bash", map[string]any{"command": command}, "command_file")
+	}
+	guardWant(t, a, "Bash", map[string]any{"command": "cat " + file}, "")
+	guardWant(t, a, "Bash", map[string]any{"command": "env -u CLAUDECODE bash -c 'pa act'"}, "pa_command")
+}
+
+func TestR_pa_88_DenyAndLog(t *testing.T) {
+	a, claude := guardSetup(t)
+	for rule, call := range map[string]string{
+		"pa_command":   `"tool_name":"Bash","tool_input":{"command":"nohup pa act"}`,
+		"command_file": `"tool_name":"Write","tool_input":{"file_path":"` + claude + `/commands/pa.md"}`,
+	} {
+		home := t.TempDir()
+		t.Setenv("PA_HOME", home)
+		stdin := filepath.Join(a.home+rule, "in.json")
+		if err := os.MkdirAll(filepath.Dir(stdin), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(stdin, []byte(`{"session_id":"s1",`+call+`}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		in, err := os.Open(stdin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := os.Stdin
+		os.Stdin = in
+		code, out := f28Pa("hook", "pre-tool")
+		os.Stdin = old
+		in.Close()
+		for _, part := range []string{`"hookEventName":"PreToolUse"`, `"permissionDecision":"deny"`,
+			`"permissionDecisionReason":"`, "rule " + rule} {
+			if code != 0 || !strings.Contains(out, part) {
+				t.Errorf("%s: exit %d, output %s lacks %s", rule, code, out, part)
+			}
+		}
+		log, err := os.ReadFile(filepath.Join(home, "logs", "events.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(string(log), `"guard_deny"`) != 1 || !strings.Contains(string(log), `"rule":"`+rule+`"`) {
+			t.Errorf("%s: log %s", rule, log)
+		}
+	}
+}
