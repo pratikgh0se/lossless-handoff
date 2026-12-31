@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -44,7 +46,7 @@ type app struct {
 	logEvent func(string, map[string]any)
 
 	// Of a hook run.
-	storeErr error          // pre-tool only: the store check failed
+	storeErr error          // of a hook or the doctor: the store cannot be used
 	lockWait time.Duration  // busy_timeout of the event (1.2)
 	readWait time.Duration  // busy_timeout of the reads of a per-message block (1.2); 0 means startWait
 	queued   []store.Record // for the one spool file of the run (2.1)
@@ -114,12 +116,14 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 	if err := config.Ensure(home); err != nil {
 		return fail(err)
 	}
-	files, err := openStores(args, home, now, logEvent)
-	// The guard of pre-tool reads no store file, so a bad one must not stop it.
-	preTool := isHook && len(args) == 2 && args[1] == "pre-tool"
-	// The doctor reports a bad store file as a check, so it runs on one.
+	open := openStores
+	if isHook {
+		open = hookStores
+	}
+	files, err := open(args, home, now, logEvent)
+	// A hook goes on and spools; the doctor reports a bad store file as a check.
 	doctor := len(args) > 0 && args[0] == "doctor"
-	if err != nil && !preTool && !doctor {
+	if err != nil && !isHook && !doctor {
 		return fail(err)
 	}
 
@@ -170,6 +174,53 @@ func openStores(args []string, home string, now time.Time, logEvent func(string,
 		return nil, err
 	}
 	return store.Files(home, logEvent)
+}
+
+// hookStores is openStores for a hook: a locked store file costs it one wait of
+// its event, not 10 s (1.2). While a file is locked it makes and repairs
+// nothing; the locked file stays in the list, so a read of it gives busy.
+func hookStores(args []string, home string, now time.Time, logEvent func(string, map[string]any)) ([]string, error) {
+	wait := hookWait
+	if len(args) == 2 {
+		wait = eventWait(args[1])
+	}
+	entries, err := os.ReadDir(filepath.Join(home, "stores"))
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	locked := false
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) != ".db" {
+			continue
+		}
+		path := filepath.Join(home, "stores", e.Name())
+		v, err := schemaOf(path, wait)
+		switch {
+		case store.Busy(err):
+			locked = true
+			files = append(files, path)
+		case v > store.Version:
+			return nil, store.ErrNewer
+		case v > 0:
+			files = append(files, path)
+		}
+	}
+	if locked {
+		return files, nil
+	}
+	// It reports a bad file.
+	return openStores(args, home, now, logEvent)
+}
+
+func schemaOf(path string, wait time.Duration) (v int, err error) {
+	db, err := store.OpenReadWait(path, wait)
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	err = db.QueryRow("PRAGMA user_version").Scan(&v)
+	return v, err
 }
 
 // parse reads flags before and after positional arguments.

@@ -8,6 +8,8 @@ import (
 	"os"
 	"time"
 
+	"modernc.org/sqlite"
+
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
@@ -46,12 +48,52 @@ func (a *app) replaySpool(wait time.Duration) (busy bool) {
 	return false
 }
 
+// storeFault reports an error of the store itself: a lock, or a file that cannot
+// be used. A row that the store turns down is none (code 19).
+func storeFault(err error) bool {
+	var e *sqlite.Error
+	return errors.As(err, &e) && e.Code()&0xff != 19
+}
+
+func (a *app) logStoreError(err error) {
+	a.logEvent("error", map[string]any{"message": "store: " + err.Error()})
+}
+
+// recordSpool queues the records of a run that cannot use the store (2.1). A run
+// that read no session takes the session as a new one with its own chain.
+func (a *app) recordSpool(r *hookRun) (string, error) {
+	if r.records == nil {
+		r.chain, r.value, r.seen, r.known = r.in.SessionID, sql.NullInt64{}, sql.NullString{}, false
+		if err := a.decide(r); err != nil {
+			return "", err
+		}
+		if err := a.build(r); err != nil {
+			return "", err
+		}
+	}
+	a.queued = r.records
+	// A guard block needs its project; without one the scan finds it later (8.1).
+	if r.block != nil && r.project.Valid {
+		a.queued = spoolBlock(a.queued, r.block, r.project)
+		a.logBlock(r.block, r.project)
+	}
+	if r.event == "session-start" {
+		return "deferred", nil
+	}
+	return "spooled", nil
+}
+
 // load reads the stored session, the time of the run and the interactive decision.
 func (a *app) load(r *hookRun) (err error) {
 	r.chain, r.value, r.seen, r.known, err = a.session(r.in.SessionID, r.wait)
 	if err != nil {
 		return err
 	}
+	return a.decide(r)
+}
+
+// decide sets the time of the run and the interactive decision.
+func (a *app) decide(r *hookRun) error {
 	r.now = a.heartbeatTime(r)
 	if r.value.Valid {
 		r.interactive = r.value.Int64
