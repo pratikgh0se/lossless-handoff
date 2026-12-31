@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
 	"strconv"
 	"time"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/config"
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
@@ -29,6 +31,10 @@ const (
 )
 
 var errLeaseLost = errors.New("lease_lost")
+
+// errCaptured says that the mode became capture while a distill job ran. The
+// job writes nothing more, as one that lost its row.
+var errCaptured = fmt.Errorf("mode capture: %w", errLeaseLost)
 
 // job is a claimed row.
 type job struct {
@@ -48,10 +54,12 @@ type job struct {
 	capped                   bool             // the claim found the day at the cap
 	noAnswer                 bool             // the last call gave no answer
 	unlock                   func()           // frees the index lock after the row has ended
+	captured                 func() bool      // of a running job: the mode is capture
 }
 
-// fence reports errLeaseLost when the row of j is no longer its own. The work
-// calls it before each model call and inside each store write.
+// fence reports errLeaseLost when the row of j is no longer its own, and
+// errCaptured when j is a distill job and the mode is capture. The work calls it
+// before each model call and inside each store write.
 func (j *job) fence(q interface{ QueryRow(string, ...any) *sql.Row }) error {
 	var one int
 	err := q.QueryRow("SELECT 1 FROM jobs WHERE id = ? AND status = 'running' AND pid = ? AND attempts = ?",
@@ -59,7 +67,17 @@ func (j *job) fence(q interface{ QueryRow(string, ...any) *sql.Row }) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return errLeaseLost
 	}
+	if err == nil && j.typ == "distill" && j.captured != nil && j.captured() {
+		return errCaptured
+	}
 	return err
+}
+
+// captured is true in mode capture (LLD 7.2). A config that cannot be read is not
+// capture: no distill job makes a call with one, because its cap cannot be read.
+func (a *app) captured() bool {
+	mode, err := config.Mode(a.home)
+	return err == nil && mode == "capture"
 }
 
 func (a *app) job(args []string) error {
@@ -71,6 +89,11 @@ func (a *app) job(args []string) error {
 	}
 	if len(rest) != 1 || rest[0] != "run" || !*drain {
 		return usageError("usage: pa job run --drain")
+	}
+	// A drain is of no chat: each job names its own (LLD 7.2). The chat of the
+	// process that started it must not reach a log line or a model call.
+	if err := os.Unsetenv("CLAUDE_CODE_SESSION_ID"); err != nil {
+		return err
 	}
 	db, err := store.OpenWrite(store.Path(a.home, "common"))
 	if err != nil {
@@ -175,9 +198,9 @@ func (a *app) runClock(start time.Time) func() time.Time {
 	}
 }
 
-// claim returns the expired jobs and claims the next one, in one transaction
-// (BEGIN IMMEDIATE). It gives nil when no job is claimable. slots is the number
-// of distill jobs that may run.
+// claim returns the expired jobs, in mode capture drops the waiting distill jobs,
+// and claims the next job, in one transaction (BEGIN IMMEDIATE). It gives nil
+// when no job is claimable. slots is the number of distill jobs that may run.
 func (a *app) claim(db *sql.DB, at time.Time, slots int) (*job, error) {
 	tx, err := db.Begin()
 	if err != nil {
@@ -187,11 +210,24 @@ func (a *app) claim(db *sql.DB, at time.Time, slots int) (*job, error) {
 	if err := returnExpired(tx, at.Format(logx.TimeFormat)); err != nil {
 		return nil, err
 	}
+	var dropped []map[string]any // the fields of the job_drop lines
+	if a.captured() {
+		if dropped, err = store.Rows(tx, `UPDATE jobs SET status = 'dropped', ended_at = MAX(?, created_at)
+			WHERE type = 'distill' AND status = 'queued' RETURNING id AS job_id, sid`, at.Format(logx.TimeFormat)); err != nil {
+			return nil, err
+		}
+	}
 	j, err := a.claimIn(tx, at, slots, false)
 	if err != nil {
 		return nil, err
 	}
-	return j, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	for _, fields := range dropped {
+		a.logEvent("job_drop", fields)
+	}
+	return j, nil
 }
 
 // claimIn claims the next job in tx, with indexOnly among the index jobs.
@@ -329,6 +365,7 @@ type lease struct {
 // runJob does the work of j while it renews the lease, and ends the row. A job
 // that lost its row writes nothing.
 func (a *app) runJob(db *sql.DB, j *job, work func(*sql.DB, *job) error, l lease) error {
+	j.captured = a.captured
 	clock := l.clock
 	began := time.Now()
 	stop, stopped := make(chan struct{}), make(chan struct{})
@@ -370,11 +407,28 @@ func (a *app) runJob(db *sql.DB, j *job, work func(*sql.DB, *job) error, l lease
 	if err == nil {
 		err = a.endJob(db, j, status, clock(), time.Since(began))
 	}
+	if errors.Is(err, errCaptured) {
+		return a.dropRunning(db, j, clock())
+	}
 	if errors.Is(err, errLeaseLost) {
 		a.logEvent("lease_lost", map[string]any{"job_id": j.id})
 		return nil
 	}
 	return err
+}
+
+// dropRunning drops the row of a running distill job that found mode capture.
+func (a *app) dropRunning(db *sql.DB, j *job, at time.Time) error {
+	res, err := db.Exec(`UPDATE jobs SET status = 'dropped', ended_at = MAX(?, created_at)
+		WHERE id = ? AND status = 'running' AND pid = ? AND attempts = ?`, at.Format(logx.TimeFormat), j.id, j.pid, j.attempts)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	a.logEvent("job_drop", map[string]any{"job_id": j.id, "sid": j.sid})
+	return nil
 }
 
 // endJob ends the row of j and logs its job line.
