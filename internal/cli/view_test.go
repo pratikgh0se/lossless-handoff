@@ -110,9 +110,10 @@ func TestR_pa_152_HeaderModeAndEachForm(t *testing.T) {
 		viewEntry{num: 2, kind: "decision", status: "proposed", text: "use port 9090", why: "8080 is taken"},
 		viewEntry{num: 3, kind: "task", status: "active", text: "write the README"},
 		viewEntry{num: 4, kind: "decision", status: "archived", text: "use port 8080", source: "popup:t:0"},
-		viewEntry{num: 5, kind: "task", status: "archived", text: "fix the build", source: "model:fixed in PR 12"},
+		viewEntry{num: 5, kind: "task", status: "archived", text: "fix the build", why: "it was red", source: "model:fixed in PR 12"},
 		viewEntry{num: 6, kind: "rule", status: "archived", text: "old rule", source: "popup:t:1", mov: "ALL-D1"},
 		viewEntry{num: 7, kind: "decision", status: "archived", text: "drop the cache", source: "import:resolved:no cache now"},
+		// status_source and moved_to do not change the old part.
 		viewEntry{num: 8, kind: "rule", status: "archived", text: "ended rule", source: "popup:t:2"},
 		viewEntry{num: 9, kind: "decision", status: "proposed", hold: 1, text: "held"},
 		viewEntry{num: 10, kind: "decision", status: "rejected", text: "rejected"},
@@ -134,10 +135,10 @@ func TestR_pa_152_HeaderModeAndEachForm(t *testing.T) {
 		"- D2 [2026-11-03] [decision] use port 9090 | why: 8080 is taken",
 		"- D3 [2026-11-03] [task] write the README",
 		"- D4 [2026-11-03] SUPERSEDED by D2 [2026-11-04]: use port 8080 | because: 8080 is taken",
-		"- D5 [2026-11-03] RESOLVED [2026-11-04]: fixed in PR 12 | was: fix the build",
-		"- D6 [2026-11-03] RESOLVED [2026-11-04]: moved to another list | was: old rule",
-		"- D7 [2026-11-03] RESOLVED [2026-11-04]: drop the cache | was: no cache now",
-		"- D8 [2026-11-03] RESOLVED [2026-11-04]: ended | was: ended rule",
+		"- D5 [2026-11-03] RESOLVED [2026-11-04]: fixed in PR 12 | was: [task] fix the build | why: it was red",
+		"- D6 [2026-11-03] RESOLVED [2026-11-04]: moved to another list | was: [rule] old rule",
+		"- D7 [2026-11-03] RESOLVED [2026-11-04]: no cache now | was: [decision] drop the cache",
+		"- D8 [2026-11-03] RESOLVED [2026-11-04]: ended | was: [rule] ended rule",
 	}
 	if !slices.Equal(lines[2:], want) {
 		t.Errorf("lines:\n%s", strings.Join(lines[2:], "\n"))
@@ -168,10 +169,10 @@ func viewReadBack(t *testing.T, path string) {
 		act(3, "2026-11-03", "task", "write the README", nil),
 		fmt.Sprint(map[string]any{"form": "sup", "id": 4, "date": "2026-11-03", "by": 2, "bdate": "2026-11-04",
 			"text": "use port 8080", "why": "8080 is taken"}),
-		res(5, "fixed in PR 12", "fix the build"),
-		res(6, "moved to another list", "old rule"),
-		res(7, "drop the cache", "no cache now"),
-		res(8, "ended", "ended rule"),
+		res(5, "fixed in PR 12", "[task] fix the build | why: it was red"),
+		res(6, "moved to another list", "[rule] old rule"),
+		res(7, "no cache now", "[decision] drop the cache"),
+		res(8, "ended", "[rule] ended rule"),
 	}
 	var got []string
 	for _, p := range viewParsed(t, path) {
@@ -191,10 +192,11 @@ func TestR_pa_152_ATextThatNoLineCanHoldIsSkippedAndLogged(t *testing.T) {
 		viewEntry{num: 5, kind: "rule", status: "active", text: "a | why: b"}, // read back as another text
 		viewEntry{num: 6, kind: "task", status: "archived", text: "x", source: "model:a | was: b"},
 		viewEntry{num: 7, kind: "rule", status: "active", text: "kept", why: "a | why: b"},
-		viewEntry{num: 8, kind: "task", status: "archived", text: "DONE: is fine after was"})
+		viewEntry{num: 8, kind: "task", status: "archived", text: "DONE: is fine after was"},
+		viewEntry{num: 9, kind: "task", status: "archived", text: "a | why: b"})
 	mdRun(t, "nightly", "--no-backup")
 	got := sweepLines(t, home, "view_skipped")
-	if len(got) != 1 || fmt.Sprint(got[0]["ids"]) != "[AB-D2 AB-D3 AB-D4 AB-D5 AB-D6]" {
+	if len(got) != 1 || fmt.Sprint(got[0]["ids"]) != "[AB-D2 AB-D3 AB-D4 AB-D5 AB-D6 AB-D9]" {
 		t.Fatalf("view_skipped: %v", got)
 	}
 	var ids []any

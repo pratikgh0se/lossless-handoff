@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,8 +19,12 @@ import (
 const spoolLimit = 200
 
 // purgeDays is how long the words of an owner input and a compact_marks row are
-// kept (G.1, 9.7 rule 2).
-const purgeDays = 30
+// kept (G.1, 9.7 rule 2). Words that the distiller has not read stay up to
+// unreadDays.
+const (
+	purgeDays  = 30
+	unreadDays = 90
+)
 
 type nightStep struct {
 	name string
@@ -121,18 +126,86 @@ func (a *app) sweepSpoolTemps() error {
 	return errors.Join(failed...)
 }
 
-// purge empties the words of the owner inputs and deletes the compact_marks rows
-// that are more than purgeDays old. The stored time form sorts as text.
+// purge empties the words of the owner inputs that are more than purgeDays old
+// and deletes the compact_marks rows of that age. The words of a chat with an
+// unread transcript stay up to unreadDays. The stored time form sorts as text.
 func (a *app) purge() error {
 	db, err := store.OpenWrite(store.Path(a.home, "common"))
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	limit := a.now.AddDate(0, 0, -purgeDays).Format(logx.TimeFormat)
-	if _, err := db.Exec("UPDATE owner_inputs SET words = '' WHERE ts < ? AND words <> ''", limit); err != nil {
+	unread, gone, err := unreadChains(db)
+	if err != nil {
 		return err
 	}
-	_, err = db.Exec("DELETE FROM compact_marks WHERE ts < ?", limit)
-	return err
+	limit := a.now.AddDate(0, 0, -purgeDays).Format(logx.TimeFormat)
+	last := a.now.AddDate(0, 0, -unreadDays).Format(logx.TimeFormat)
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	missed, err := emptyWords(tx, limit, last, unread, gone)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM compact_marks WHERE ts < ?", limit); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if missed > 0 {
+		a.logEvent("owner_words_unread", map[string]any{"rows": missed})
+	}
+	return nil
+}
+
+// emptyWords empties the words older than limit, but those of an unread chain
+// only when they are older than last. missed counts the emptied words that the
+// distiller perhaps did not read.
+func emptyWords(tx *sql.Tx, limit, last string, unread, gone map[string]bool) (missed int, err error) {
+	rows, err := store.Rows(tx, "SELECT source_id, chain, ts FROM owner_inputs WHERE ts < ? AND words <> ''", limit)
+	if err != nil {
+		return 0, err
+	}
+	for _, row := range rows {
+		text := rowText(row)
+		chain := text("chain")
+		if unread[chain] && text("ts") >= last {
+			continue
+		}
+		if _, err := tx.Exec("UPDATE owner_inputs SET words = '' WHERE source_id = ?", text("source_id")); err != nil {
+			return 0, err
+		}
+		if unread[chain] || gone[chain] {
+			missed++
+		}
+	}
+	return missed, nil
+}
+
+// unreadChains looks at the transcript of each interactive session. unread are
+// the chains with closeBytes or more after distill_off, gone the chains with a
+// transcript that is not there. A transcript that cannot be looked at counts as
+// unread, so that its words are not emptied early.
+func unreadChains(db *sql.DB) (unread, gone map[string]bool, err error) {
+	rows, err := store.Rows(db, "SELECT chain, transcript, distill_off FROM sessions WHERE interactive = 1")
+	if err != nil {
+		return nil, nil, err
+	}
+	unread, gone = map[string]bool{}, map[string]bool{}
+	for _, row := range rows {
+		text := rowText(row)
+		off, _ := row["distill_off"].(int64)
+		info, err := os.Stat(text("transcript"))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			gone[text("chain")] = true
+		case err != nil || info.Size()-off >= closeBytes:
+			unread[text("chain")] = true
+		}
+	}
+	return unread, gone, nil
 }

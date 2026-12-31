@@ -185,8 +185,10 @@ func create(home string, p Project, more func(*sql.Tx) error) error {
 	if _, err := tx.Exec(partA); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("INSERT INTO meta (k, v) VALUES ('project_id', ?), ('prefix', ?), ('project_key', ?)",
-		fmt.Sprint(p.ID), p.Prefix, p.Key); err != nil {
+	// made_at is the real time, never PA_NOW: the night backup tells by it that a
+	// file was made again (2.1).
+	if _, err := tx.Exec("INSERT INTO meta (k, v) VALUES ('project_id', ?), ('prefix', ?), ('project_key', ?), ('made_at', ?)",
+		fmt.Sprint(p.ID), p.Prefix, p.Key, time.Now().UTC().Format(logx.TimeFormat)); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", Version)); err != nil {
