@@ -35,6 +35,9 @@ func (a *app) forAllProjects(q *asked, option string) (effect, bool, error) {
 	if alsoReplaces.MatchString(q.text) {
 		return effect{}, false, nil
 	}
+	if q.kind != "rule" && q.kind != "decision" { // the common file holds no other kind (10.3)
+		return effect{}, false, usageError("usage: only a rule or a decision goes to all projects")
+	}
 	if err := noPendingConflict(q); err != nil {
 		return effect{}, false, err
 	}
