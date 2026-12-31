@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
 )
@@ -106,17 +108,23 @@ func noPendingConflict(q *asked) error {
 // moveTarget is the project that the entry of q goes to. It makes the store file
 // of a project that has none yet (2.1).
 func (a *app) moveTarget(q *asked) (p store.Project, err error) {
-	rows, err := query(q.path, `SELECT p.id, p.prefix, p.name, p.project_key FROM entries e
-		JOIN chat_projects c ON c.chain = e.created_chain AND c.role = 'primary'
+	p, err = a.openTarget(q.path, `entries e JOIN chat_projects c ON c.chain = e.created_chain AND c.role = 'primary'
 		JOIN projects p ON p.id = c.project_id WHERE e.id = ?`, q.entryID)
+	if err == nil {
+		err = noPendingConflict(q)
+	}
+	return p, err
+}
+
+// openTarget gives the project p that from, the rest of a query on the common
+// file at path, selects, and makes its store file.
+func (a *app) openTarget(path, from string, arg any) (p store.Project, err error) {
+	rows, err := query(path, "SELECT p.id, p.prefix, p.name, p.project_key FROM "+from, arg)
 	if err != nil {
 		return p, err
 	}
 	if len(rows) == 0 {
 		return p, refusal("no_project")
-	}
-	if err := noPendingConflict(q); err != nil {
-		return p, err
 	}
 	text := rowText(rows[0])
 	p = store.Project{Prefix: text("prefix"), Name: text("name"), Key: text("project_key")}
@@ -126,6 +134,141 @@ func (a *app) moveTarget(q *asked) (p store.Project, err error) {
 		return p, err
 	}
 	return p, db.Close()
+}
+
+// moveByOrder moves the entry e for `pa set` and gives the new id: the copy in
+// the target file, then the archive of the old entry, in one claim (10.3, 2.1).
+// An active critical entry does not move without its pop-up answer.
+func (a *app) moveByOrder(o ownerOrder, e *asked, field, to string) (string, error) {
+	switch {
+	case e.state != "active" || e.priority != "critical":
+	case o.path == store.Path(a.home, "common"):
+		return "", refusal("level_move_not_built") // needs leave_critical (3.2)
+	default:
+		return "", refusal("demote_first")
+	}
+	if err := noPendingConflict(e); err != nil {
+		return "", err
+	}
+	if err := a.stillHere(o.id); err != nil {
+		return "", err
+	}
+	from, arg := "projects p WHERE p.prefix = ?", to
+	if field == "scope" {
+		from, arg = "chat_projects c JOIN projects p ON p.id = c.project_id WHERE c.role = 'primary' AND c.chain = ?", o.chain
+	}
+	p, err := a.openTarget(store.Path(a.home, "common"), from, arg)
+	if err != nil {
+		return "", err
+	}
+	newID, path := "", store.Path(a.home, p.Key)
+	move := func(w write) store.Move {
+		return store.Move{Old: o.id, Status: e.state, Priority: e.priority, ProjectID: p.ID, Claim: w.claim,
+			Chain: w.chain, Source: w.in.SourceID, Now: w.at}
+	}
+	var next *question
+	copied := target{path, func(tx *sql.Tx, w write) error {
+		other, err := a.otherFile(path, w.chain)
+		if err != nil {
+			return err
+		}
+		if err := a.moveClash(tx, e, path, other); err != nil {
+			return err
+		}
+		if newID, err = a.copyInto(tx, e, move(w), w); err != nil {
+			return err
+		}
+		moved := *e
+		moved.path, moved.entryID, moved.projectID, moved.from = path, newID, p.ID, e
+		next, err = a.askMoved(tx, &moved, w)
+		return err
+	}}
+	// The edit of the old file commits the new file first, with the same claim, so
+	// that recovery finishes a move that stopped between the two (2.1).
+	archive := archiveOrdered(move, &newID)
+	if err := a.consume(o, func(tx *sql.Tx, w write) error {
+		if err := a.inFile(copied, w); err != nil {
+			return err
+		}
+		return archive(tx, w)
+	}); err != nil {
+		return "", err
+	}
+	a.logMoved(write{chain: o.chain, in: o.in}, o.id, newID)
+	if next != nil {
+		a.logEvent("question", map[string]any{"chain": o.chain, "project": p.Prefix, "question_id": next.ID,
+			"entry_id": newID, "reasons": next.Reasons})
+	}
+	return newID, nil
+}
+
+// stillHere refuses an entry with a move that stopped between its writes:
+// recovery finishes it, and a second move would make a second copy.
+func (a *app) stillHere(id string) error {
+	files, err := store.Files(a.home, a.logEvent) // a stopped move can have made a file
+	if err != nil {
+		return err
+	}
+	stopped, err := store.StoppedWrite(a.home, files, id)
+	if err == nil && stopped {
+		err = refusal("not_active")
+	}
+	return err
+}
+
+// askMoved gives the new entry q of a move the hold and the question of the
+// reasons that its old entry still has (4.10), or nil when none stays.
+func (a *app) askMoved(tx *sql.Tx, q *asked, w write) (*question, error) {
+	if q.state != "proposed" {
+		return nil, nil
+	}
+	old, err := query(q.from.path, `SELECT e.hold, e.rev, q.reasons FROM entries e
+		LEFT JOIN questions q ON q.entry_id = e.id AND q.status = 'pending' WHERE e.id = ?`, q.from.entryID)
+	if err != nil || len(old) == 0 {
+		return nil, err
+	}
+	hold, _ := old[0]["hold"].(int64)
+	pending, asks := old[0]["reasons"].(string)
+	if hold == 0 && !asks {
+		return nil, nil
+	}
+	var flags []string
+	if strings.Contains(pending, `"flag"`) {
+		flags = []string{"flag"}
+	}
+	reasons := openReasons(false, q.priority, false, flags)
+	if len(reasons) == 0 && !asks {
+		reasons = []string{"flag"} // held with no question yet (4.8): the owner decides
+	}
+	if len(reasons) == 0 {
+		return nil, nil
+	}
+	next, err := a.reask(q, reasons, w.chain)
+	if err != nil {
+		return nil, err
+	}
+	if hold == 1 {
+		rev, _ := old[0]["rev"].(int64)
+		hash := store.ContentHash(q.kind, q.body, q.why, q.priority, q.state, 1, int(rev))
+		if _, err := tx.Exec("UPDATE entries SET hold = 1, content_hash = ? WHERE id = ?", hash, q.entryID); err != nil {
+			return nil, err
+		}
+	}
+	return next, insertQuestion(tx, next, q.entryID, nil, w.chain, w.now)
+}
+
+// archiveOrdered archives the old entry of a `pa set` move; its pending question
+// becomes moot.
+func archiveOrdered(move func(write) store.Move, newID *string) editFunc {
+	return func(tx *sql.Tx, w write) error {
+		m := move(w)
+		if err := store.ArchiveOld(tx, m, *newID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE questions SET status = 'moot', answered_at = ?, answer_source = ?
+			WHERE entry_id = ? AND status = 'pending'`, w.at.Format(logx.TimeFormat), w.in.SourceID, m.Old)
+		return err
+	}
 }
 
 // copyInto writes the new entry of a move and what belongs to it. A flagged
