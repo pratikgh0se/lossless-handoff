@@ -466,8 +466,19 @@ class NotBuilt(Base):
         self.assertEqual(self.consumed(), [])
         self.assertEqual(self.entry_row(got["id"])["status"], "proposed")
 
-    def test_s7d_only_this_project_is_refused(self):
-        self.not_built(self.all_q, "Only this project")
+    def test_s7d_only_this_project_is_applied(self):
+        chat = self.chat()
+        got = self.all_q(chat)
+        self.pop(chat, got, "Only this project")
+        r = chat.answer(got["ask"]["question_id"], "Only this project", "Only this project")
+        self.assertEqual(r.rc, 0)
+        self.assertEqual(r.json["status"], "applied")
+        self.assertEqual(self.question_row(got)["status"], "answered")
+        moved = query(self.db("LH"), "SELECT * FROM entries")
+        self.assertEqual([(e["id"], e["status"], e["text"]) for e in moved],
+                         [("LH-D1", "active", ALL_SAID)])
+        old = self.entry_row(got["id"])
+        self.assertEqual((old["status"], old["moved_to"]), ("archived", "LH-D1"))
 
     def test_s7e_save_as_critical_is_refused(self):
         self.not_built(self.critical, "Save as critical")
