@@ -407,10 +407,12 @@ class OldRows(Base):
         rows = self.rows(self.project_db(self.root), "SELECT status, text FROM questions WHERE tag = ?", (tag,))
         self.assertEqual(rows, [{"status": "answered", "text": old}])
 
-    def test_IF3_E_new_entry_save_as_critical_refused(self):
+    def test_IF3_E_new_entry_save_as_critical_applies(self):
         self.aged_none()
         code, res = self.popup_answer((SID, self.root), self.second(), "Save as critical")
-        self.assertEqual((code, res.get("reason")), (1, "level_move_not_built"))
+        self.assertEqual((code, res.get("status"), res.get("transition")), (0, "applied", ["proposed", "active"]))
+        row = self.entry(self.project_db(self.root), res["entry_id"])
+        self.assertEqual((row["status"], row["priority"]), ("active", "critical"))
 
     def test_IF3_E_new_entry_do_not_save_applies(self):
         self.aged_none()
