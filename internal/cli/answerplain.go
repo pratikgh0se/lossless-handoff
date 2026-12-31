@@ -92,10 +92,8 @@ func (a *app) ensurePlain(path, head string, want question) (q *question, made b
 	if err != nil {
 		return nil, false, err
 	}
-	want.ID, want.Tag = store.ULIDAfter(a.now, taken.newest), newTag(taken.tags)
-	want.Text += " [q:" + want.Tag + "]"
+	want = a.numbered(want, taken)
 	reasons, _ := json.Marshal(want.Reasons) // strings always encode
-	options, _ := json.Marshal(want.Options)
 
 	db, err := store.OpenWrite(path)
 	if err != nil {
@@ -120,12 +118,27 @@ func (a *app) ensurePlain(path, head string, want question) (q *question, made b
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, false, err
 	}
-	if _, err := tx.Exec(`INSERT INTO questions (id, tag, chain, reasons, op, strict, text, options, status, asked_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`, want.ID, want.Tag, want.chain, string(reasons), want.op,
-		want.Strict, want.Text, string(options), a.now.Format(logx.TimeFormat)); err != nil {
+	if err := insertPlain(tx, want, a.now.Format(logx.TimeFormat)); err != nil {
 		return nil, false, err
 	}
 	return &want, true, tx.Commit()
+}
+
+// numbered gives a question with no entry its id and tag, also in its text.
+func (a *app) numbered(q question, taken askedQuestions) question {
+	q.ID, q.Tag = store.ULIDAfter(a.now, taken.newest), newTag(taken.tags)
+	q.Text += " [q:" + q.Tag + "]"
+	return q
+}
+
+// insertPlain stores a pending question with no entry.
+func insertPlain(exec execer, q question, now string) error {
+	reasons, _ := json.Marshal(q.Reasons) // strings always encode
+	options, _ := json.Marshal(q.Options)
+	_, err := exec.Exec(`INSERT INTO questions (id, tag, chain, reasons, op, strict, text, options, status, asked_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`, q.ID, q.Tag, q.chain, string(reasons), q.op, q.Strict,
+		q.Text, string(options), now)
+	return err
 }
 
 var plainMarks = strings.NewReplacer(",", " ", ".", " ", ";", " ", ":", " ", "!", " ", "?", " ",

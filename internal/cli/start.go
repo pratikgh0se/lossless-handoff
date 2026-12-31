@@ -44,12 +44,17 @@ type scoped struct {
 const unreviewedCol = `(origin = 'migration' AND imported_unverified = 1
 	AND (status_source IS NULL OR status_source GLOB 'import:*')) AS unreviewed`
 
+// keptCol is true for an imported entry that the owner kept in a group and did
+// not read (5.2). An owner act on this one entry writes another source.
+const keptCol = `(origin = 'migration' AND imported_unverified = 1
+	AND COALESCE(status_source, '') GLOB 'rest:*') AS kept`
+
 // startEntry is an active or proposed entry of a file of the scope set.
 type startEntry struct {
 	id, kind, text, why, priority, status, trust, hash, created, changed, tokens string
 	num, project, hold, score                                                    int64
 	form                                                                         string // set when the entry gets a line
-	unreviewed                                                                   bool
+	unreviewed, kept                                                             bool
 }
 
 // startBlock is a built start block without its header.
@@ -197,7 +202,7 @@ func (a *app) entriesOf(p scoped, inbound map[string]int64) ([]startEntry, error
 		return nil, err
 	}
 	rows, err := db.Query(`SELECT id, num, kind, text, why, priority, status, trust, content_hash, created_at,
-			changed_at, tokens, hold, ` + unreviewedCol + `
+			changed_at, tokens, hold, ` + unreviewedCol + `, ` + keptCol + `
 		FROM entries WHERE status IN ('active', 'proposed') ORDER BY num`)
 	if err != nil {
 		return nil, err
@@ -207,7 +212,7 @@ func (a *app) entriesOf(p scoped, inbound map[string]int64) ([]startEntry, error
 	for rows.Next() {
 		e := startEntry{project: p.id}
 		if err := rows.Scan(&e.id, &e.num, &e.kind, &e.text, &e.why, &e.priority, &e.status, &e.trust, &e.hash,
-			&e.created, &e.changed, &e.tokens, &e.hold, &e.unreviewed); err != nil {
+			&e.created, &e.changed, &e.tokens, &e.hold, &e.unreviewed, &e.kept); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -379,13 +384,19 @@ func (a *app) startBlock(chain, cwd string) (b startBlock, err error) {
 
 // marks are the marks that end a line, after " (proposed)".
 func marks(e startEntry) string {
-	if e.unreviewed {
+	switch {
+	case e.unreviewed:
 		return trustMark(e.trust) + importMark
+	case e.kept:
+		return trustMark(e.trust) + keptMark
 	}
 	return trustMark(e.trust)
 }
 
-const importMark = " [imported, not reviewed]"
+const (
+	importMark = " [imported, not reviewed]"
+	keptMark   = " [imported, kept, not read]"
+)
 
 func trustMark(trust string) string {
 	switch trust {

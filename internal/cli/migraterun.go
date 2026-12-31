@@ -930,7 +930,7 @@ func (a *app) migrateCmd(args []string) error {
 		a.logEvent("guard_deny", map[string]any{"rule": "migrate_in_chat"})
 		return a.refuse("in_chat", nil)
 	}
-	if ok, err := a.notBuilt(args, "--proposals", "--rest", "fable-pass", "rollback"); ok {
+	if ok, err := a.notBuilt(args, "--proposals", "fable-pass", "rollback"); ok {
 		return err
 	}
 	if len(args) > 0 && args[0] == "review" {
@@ -970,35 +970,11 @@ func (a *app) migrateStatus() error {
 		return err
 	}
 
-	active, err := a.activeProjects()
+	total, reviewed, unreviewed, err := a.reviewCounts()
 	if err != nil {
 		return err
 	}
-	projects, err := query(store.Path(a.home, "common"), "SELECT id, prefix, project_key FROM projects")
-	if err != nil {
-		return err
-	}
-	total, reviewed, unreviewed := 0, 0, []string{}
-	for _, p := range projects {
-		path := store.Path(a.home, fmt.Sprint(p["project_key"]))
-		if !slices.Contains(a.files, path) {
-			continue
-		}
-		rows, err := query(path, `SELECT count(*) AS n, coalesce(sum(EXISTS (SELECT 1 FROM questions q
-			WHERE q.entry_id = e.id AND q.status = 'answered' AND q.reasons LIKE '%"review"%')), 0) AS done
-			FROM entries e WHERE origin = 'migration' AND kind = 'rule' AND status IN ('active', 'proposed')`)
-		if err != nil {
-			return err
-		}
-		n, done := rows[0]["n"].(int64), rows[0]["done"].(int64)
-		total, reviewed = total+int(n), reviewed+int(done)
-		if n > done && len(active[p["id"].(int64)]) > 0 {
-			unreviewed = append(unreviewed, fmt.Sprint(p["prefix"]))
-		}
-	}
-	slices.Sort(unreviewed)
-
-	ready, _, _, err := a.switchCondition()
+	ready, err := a.switchReady(unreviewed)
 	if err != nil {
 		return err
 	}

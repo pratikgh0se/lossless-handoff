@@ -27,7 +27,7 @@ import (
 // replacesMarked and replacesCritical add "Use new".
 var strictOptions = []string{"Save as critical", "Save for all projects", "All projects, critical",
 	"All projects, important", "Only this project, critical", "Critical", "Important", "Normal", "End",
-	"All projects", "Proceed", changeIt}
+	"All projects", "Proceed", changeIt, keepThem}
 
 var (
 	conflictRef = regexp.MustCompile(`^(?:([A-Z][A-Z0-9]*)-)?(C[0-9]+)$`)
@@ -561,7 +561,10 @@ func (a *app) answer(args []string) error {
 	}
 	option, eff, w, err := a.answerWith(q, chain, *choice, *quote, in)
 	var full *levelFull
+	var hard hardWords
 	switch {
+	case errors.As(err, &hard):
+		return refuse(hard.Error(), map[string]any{"count": int(hard)})
 	case errors.As(err, &full):
 		ask, err := a.askLevelFull(full, q.entryID)
 		if err != nil {

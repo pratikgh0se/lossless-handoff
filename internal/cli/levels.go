@@ -46,7 +46,7 @@ func (f *levelFull) Error() string { return "level_full" }
 
 // members gives the entries of a level, oldest first, and their bytes.
 func members(db store.Querier, l level) (rows []map[string]any, size int, err error) {
-	rows, err = store.Rows(db, "SELECT id, kind, text, why, trust, "+unreviewedCol+`
+	rows, err = store.Rows(db, "SELECT id, kind, text, why, trust, "+unreviewedCol+", "+keptCol+`
 		FROM entries WHERE status = 'active' AND (priority = 'critical') = ? ORDER BY created_at, num`, l.critical)
 	if err != nil {
 		return nil, 0, err
@@ -54,7 +54,7 @@ func members(db store.Querier, l level) (rows []map[string]any, size int, err er
 	for _, r := range rows {
 		text := rowText(r)
 		line := commonLine(startEntry{id: text("id"), kind: text("kind"), text: text("text"), trust: text("trust"),
-			unreviewed: r["unreviewed"] == int64(1)})
+			unreviewed: r["unreviewed"] == int64(1), kept: r["kept"] == int64(1)})
 		if l.critical {
 			var ok bool
 			if line, ok = mdsync.Line(mdsync.Entry{ID: text("id"), Text: text("text"), Why: text("why")}); !ok {
