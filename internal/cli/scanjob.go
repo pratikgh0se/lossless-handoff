@@ -43,7 +43,7 @@ func (a *app) askLink(tx *sql.Tx, chain string, p store.Project) error {
 		return err
 	}
 	// The name is a folder name: it is cleaned as other text that code takes.
-	name := cut(owner.Clean(p.Name), nameCut)
+	name := cut(owner.Clean(owner.Printable(p.Name, false)), nameCut)
 	options, _ := json.Marshal([]string{"Link " + name, "Do not link"}) // strings always encode
 	now, tag := a.clock(), newTag(asked.tags)
 	_, err = tx.Exec(`INSERT INTO questions (id, tag, chain, reasons, strict, text, options, status, asked_at)

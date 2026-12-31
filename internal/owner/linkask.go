@@ -138,8 +138,9 @@ func addUses(out []use, seen map[string]bool, r transcriptRecord, cwd string) []
 // mostly gives the root of the repo that has the share of the counted uses, or "".
 func mostly(uses []use) string {
 	counts, counted := map[string]int{}, 0
+	roots := map[string]string{} // of each child folder: git runs one time for it
 	for _, u := range uses {
-		if root := childRepo(u.cwd, u.path); root != "" {
+		if root := childRepo(roots, u.cwd, u.path); root != "" {
 			counts[root]++
 			counted++
 		}
@@ -158,7 +159,7 @@ func mostly(uses []use) string {
 // childRepo gives the project root of path when path, with links resolved, is in
 // a direct child folder of cwd that is a git repo. A worktree belongs to its
 // repo, which has to be a direct child too.
-func childRepo(cwd, path string) string {
+func childRepo(roots map[string]string, cwd, path string) string {
 	if !filepath.IsAbs(cwd) {
 		return ""
 	}
@@ -179,6 +180,16 @@ func childRepo(cwd, path string) string {
 	}
 	name, _, _ := strings.Cut(rest, "/")
 	child := filepath.Join(base, name)
+	root, seen := roots[child]
+	if !seen {
+		root = repoRoot(base, child)
+		roots[child] = root
+	}
+	return root
+}
+
+// repoRoot is the project root of a child folder of base that is a git repo.
+func repoRoot(base, child string) string {
 	if _, err := os.Stat(filepath.Join(child, ".git")); err != nil {
 		return ""
 	}
@@ -260,6 +271,7 @@ type lexer struct {
 	s       string
 	i       int
 	word    shellWord
+	text    []byte // of word; a string would be copied for each byte
 	inWord  bool
 	words   []shellWord
 	out     [][]shellWord
@@ -307,18 +319,18 @@ func (l *lexer) take(c byte) {
 			l.word.expands, l.i = true, len(l.s) // no end: not a command
 			return
 		}
-		l.word.text += l.s[l.i : l.i+end]
+		l.text = append(l.text, l.s[l.i:l.i+end]...)
 		l.i += end + 1
 	case '"':
 		l.quoted()
 	case '\\':
 		if l.i < len(l.s) {
-			l.word.text += l.s[l.i : l.i+1]
+			l.text = append(l.text, l.s[l.i])
 			l.i++
 		}
 	default:
 		l.word.expands = l.word.expands || strings.IndexByte("$`*?[{", c) >= 0
-		l.word.text += string([]byte{c})
+		l.text = append(l.text, c)
 	}
 }
 
@@ -332,22 +344,23 @@ func (l *lexer) quoted() {
 		}
 		if c == '\\' && l.i < len(l.s) && strings.IndexByte("$`\"\\\n", l.s[l.i]) >= 0 {
 			if l.s[l.i] != '\n' {
-				l.word.text += l.s[l.i : l.i+1]
+				l.text = append(l.text, l.s[l.i])
 			}
 			l.i++
 			continue
 		}
 		l.word.expands = l.word.expands || c == '$' || c == '`'
-		l.word.text += string([]byte{c})
+		l.text = append(l.text, c)
 	}
 	l.word.expands = true // no end: not a command
 }
 
 func (l *lexer) endWord() {
 	if l.inWord {
+		l.word.text = string(l.text)
 		l.words = append(l.words, l.word)
 	}
-	l.word, l.inWord = shellWord{}, false
+	l.word, l.text, l.inWord = shellWord{}, l.text[:0], false
 }
 
 func (l *lexer) endCommand() {

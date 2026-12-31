@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
@@ -280,11 +281,11 @@ func TestR_pa_60_PathsOfTheModel(t *testing.T) {
 		"/etc/hosts":             "",
 		a + "/f\x00/../../out/f": "",
 	} {
-		if got := childRepo(cwd, path); got != want {
+		if got := childRepo(map[string]string{}, cwd, path); got != want {
 			t.Errorf("childRepo(%q) = %q, want %q", path, got, want)
 		}
 	}
-	if got := childRepo("", a+"/f"); got != "" {
+	if got := childRepo(map[string]string{}, "", a+"/f"); got != "" {
 		t.Error("a session with no cwd", got)
 	}
 }
@@ -298,5 +299,14 @@ func TestR_pa_61_OnlyAScanJobWithNoPrimary(t *testing.T) {
 	run(t, home, "INSERT INTO chat_projects (chain, project_id, role, source, created_at) VALUES ('s', 1, 'primary', 'hook', 'x')")
 	if got := linkScan(t, home, true); got != nil || get(t, home, "SELECT count(*) FROM projects") != "1" {
 		t.Fatal("a chain with a primary project", got)
+	}
+}
+
+func TestR_pa_60_LongWordIsReadInLinearTime(t *testing.T) {
+	long := strings.Repeat("a", 2<<20)
+	start := time.Now()
+	got := shellPaths("echo " + long + "; echo \"" + long + "\"; cd repo")
+	if !slices.Equal(got, []string{"repo"}) || time.Since(start) > 2*time.Second {
+		t.Fatalf("%d paths in %v", len(got), time.Since(start))
 	}
 }
