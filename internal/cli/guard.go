@@ -21,6 +21,8 @@ const (
 	pathPrefix = "(?:[^\\s;&|(`\"'<>]*/)?"
 	// A word that runs the words after it; env also takes -u NAME and NAME=value.
 	wrapperWord = pathPrefix + "(?:env(?:[ \t]+(?:-u[ \t]+[A-Za-z_][A-Za-z0-9_]*|" + assignWord + "))*|command|exec|nohup|time|xargs)"
+	// The words in front of a file that a command writes.
+	writeSign = `(?:>(?:>|\|)?\s*|\btee\s+(?:-\S+\s+)*)`
 )
 
 // The patterns of the PreToolUse guard (11.5 layer 3).
@@ -35,6 +37,7 @@ var (
 	// One shell word, its quoted parts, and an escape inside double quotes.
 	shellWord    = regexp.MustCompile("^(?:'[^']*'|\"(?:\\\\[\\s\\S]|[^\"\\\\])*\"|\\\\[\\s\\S]|[^\\s;&|<>()'\"\\\\])+")
 	shellQuoting = regexp.MustCompile("'[^']*'|\"(?:\\\\[\\s\\S]|[^\"\\\\])*\"|\\\\[\\s\\S]")
+	substitution = regexp.MustCompile("`|\\$\\(")
 	quotedEscape = regexp.MustCompile("\\\\([$`\"\\\\])")
 	// `pa migrate` with the argument run in any position (rule pa_command). No
 	// PA_HOME value makes an exception, and a line end ends the command.
@@ -43,7 +46,8 @@ var (
 	// The words in front of a command, each from its start: -u NAME, NAME=value or another word.
 	frontWords    = regexp.MustCompile("(?:-u[ \t]+[A-Za-z_][A-Za-z0-9_]*|" + assignWord + "|[^ \t]+)")
 	pathToken     = regexp.MustCompile(`[^\s'";|&<>()]+`)
-	writeTarget   = regexp.MustCompile(`(?:>(?:>|\|)?\s*|\btee\s+(?:-\S+\s+)*)["']?([^\s'";|&<>()]+)`)
+	writeTarget   = regexp.MustCompile(writeSign + `["']?([^\s'";|&<>()]+)`)
+	quotedTarget  = regexp.MustCompile(writeSign + `((?:'[^'\n]*'|"[^"\n]*"|[^\s'";|&<>()])+)`) // the whole word
 	decodeToShell = regexp.MustCompile(`(base64\s+(-d|-D|--decode)|xxd\s+-r)\b[^|;&]*\|\s*(env\s+(\S+\s+)*)?(\S*/)?(sh|bash|zsh)\b`)
 	loaderWord    = regexp.MustCompile(`\b(runpy|importlib)\b`)
 
@@ -132,11 +136,13 @@ func (a *app) guardRule(tool string, input map[string]any) (string, error) {
 	if rule := g.textRule(content); rule != "" {
 		return rule, nil
 	}
-	for _, m := range writeTarget.FindAllStringSubmatch(command, -1) {
-		if g.transcript(m[1]) {
+	targets := append(writeTarget.FindAllStringSubmatch(command, -1), quotedTarget.FindAllStringSubmatch(command, -1)...)
+	for _, m := range targets {
+		target := strings.NewReplacer(`"`, "", "'", "").Replace(m[1])
+		if g.transcript(target) {
 			return "transcript_write", nil
 		}
-		if g.commandFile(m[1]) {
+		if g.commandFile(target) {
 			return "command_file", nil
 		}
 	}
@@ -235,7 +241,7 @@ func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
 	// the positions of the command and one for those inside a quoted word. A text
 	// that only names a shell must not hide the real shell after it.
 	var read [2]int
-	quoted := quotedText(text)
+	place := quotedText(text)
 	for _, at := range commandStart.FindAllStringIndex(text, -1) {
 		m := paCommand.FindStringSubmatch(text[at[1]:])
 		if m == nil {
@@ -252,15 +258,18 @@ func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
 				away = value != "" && g.full(value) != g.home // pa reads an empty value as the default
 			}
 		}
+		quoted, runs := place(at[1])
 		if m[3] == "" {
-			// Written text can name the bare words: `pa hook`, (pa act).
-			named := g.written && depth == 0 && m[1] == "" && (m[2] == "`" || m[2] == ")")
+			// Written text can name the bare words: `pa hook`, (pa act). So can a
+			// quoted text that no shell runs, such as a commit message.
+			named := g.written && depth == 0 && m[1] == "" && (m[2] == "`" || m[2] == ")") ||
+				quoted && !runs && strings.TrimSpace(m[2]) != ""
 			if !away && !named {
 				return true
 			}
 			continue
 		}
-		from, in := at[1]+len(m[0]), btoi(quoted(at[1]))
+		from, in := at[1]+len(m[0]), btoi(quoted)
 		if from < read[in] || depth == shellDepth || from == len(text) || (text[from] != '\'' && text[from] != '"') {
 			continue
 		}
@@ -273,15 +282,26 @@ func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
 	return false
 }
 
-// quotedText gives a test for a place inside a quoted part of text. The places
-// must come in rising order. A quote with no end quotes nothing.
-func quotedText(text string) func(at int) bool {
+// quotedText gives a test for a place in text: is it inside a quoted part, and
+// does it come after a command substitution of that part, so that the shell runs
+// it? The places must come in rising order. A quote with no end quotes nothing.
+func quotedText(text string) func(at int) (quoted, runs bool) {
 	parts := shellQuoting.FindAllStringIndex(text, -1)
-	return func(at int) bool {
+	seen, sub := -1, len(text) // the part that sub is about, and its first substitution
+	return func(at int) (quoted, runs bool) {
 		for len(parts) > 0 && parts[0][1] <= at {
 			parts = parts[1:]
 		}
-		return len(parts) > 0 && parts[0][0] < at
+		if len(parts) == 0 || parts[0][0] >= at {
+			return false, false
+		}
+		if from, to := parts[0][0], parts[0][1]; seen != from {
+			seen, sub = from, len(text)
+			if m := substitution.FindStringIndex(text[from:to]); m != nil && text[from] == '"' {
+				sub = from + m[0]
+			}
+		}
+		return true, sub < at
 	}
 }
 

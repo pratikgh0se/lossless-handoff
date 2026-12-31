@@ -44,6 +44,8 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		`echo 'a; sh -c "x"'; bash -c 'pa hook prompt'`, "true # don't; sh -c 'x'\nsh -c 'pa act'",
 		"PA_HOME=/tmp/x env -u PA_HOME pa act", "PA_HOME=/tmp/x sh -c 'env -u PA_HOME pa act'", "/tmp/PA_HOME=/x/env pa act",
 		`PA_HOME=$PA_HOME A="x PA_HOME=/tmp/y" pa act`, `A="x PA_HOME=/tmp/y" pa act`,
+		`echo "$(env pa act)"`, "echo \"now `pa hook`\"", `echo "$(true; pa act)"`, `echo "$(env -u CLAUDECODE pa act end D1)"`,
+		`echo '(pa act)' "$(pa act)"`, `bash -c "echo '(pa act)'; (pa act)"`,
 	}
 	for _, command := range denied {
 		guardWant(t, a, "Bash", map[string]any{"command": command}, "pa_command")
@@ -56,6 +58,9 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		"sh -c 'pa act", "$PA act", "env $CMD act",
 		"PA_HOME=/tmp/x pa act", "env PA_HOME=/tmp/x pa hook prompt", "PA_HOME=/tmp/x sh -c 'pa act'",
 		"env -u PA_HOME PA_HOME=/tmp/x pa act", "sh -c 'PA_HOME=/tmp/x pa act'", `bash -c "env PA_HOME='/tmp/x' pa act"`,
+		"git commit -m 'guard: deny the subshell form (pa act)'", "gh pr create --body 'Denies `pa act` after env.'",
+		"grep -n '(pa hook)' x.md", "grep -E 'x|pa act|y' f", `git commit -m "guard: deny (pa act) and (env pa hook)"`,
+		`sh -c "grep '(pa hook)' x"`,
 	}
 	for _, command := range allowed {
 		guardWant(t, a, "Bash", map[string]any{"command": command}, "")
@@ -93,7 +98,10 @@ func TestR_pa_16_CommandFile(t *testing.T) {
 		guardWant(t, a, tool, map[string]any{"file_path": "/tmp/commands/pa.md"}, "")
 	}
 	for _, command := range []string{"echo x > " + file, "echo x >>\"" + file + "\"", "echo x >| " + file,
-		"cat y > $PA_CLAUDE_HOME/commands/pa.md", "echo x | tee -a ${PA_CLAUDE_HOME}/commands/pa.md"} {
+		"cat y > $PA_CLAUDE_HOME/commands/pa.md", "echo x | tee -a ${PA_CLAUDE_HOME}/commands/pa.md",
+		`echo x > "$PA_CLAUDE_HOME"/commands/pa.md`, `cat y >> "${PA_CLAUDE_HOME}"/commands/'pa.md'`,
+		`echo x | tee -a "$PA_CLAUDE_HOME"/commands/pa.md`, `echo x > $PA_CLAUDE_HOME/com"man"ds/pa.md`,
+		"sh -c 'echo x > " + file + "' 'b'"} {
 		guardWant(t, a, "Bash", map[string]any{"command": command}, "command_file")
 	}
 	guardWant(t, a, "Bash", map[string]any{"command": "cat " + file}, "")
