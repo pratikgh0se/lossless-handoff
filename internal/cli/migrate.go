@@ -410,15 +410,22 @@ func resolveFrom(from string) (string, error) {
 	return abs, nil
 }
 
-// migrate runs `pa migrate plan` (12.2) or `pa migrate run`. The plan reads the
+// migrate runs `pa migrate plan` (12.2), `pa migrate run` or `run --delta`. The plan reads the
 // ledgers and writes only migrate/plan.json and plan.md.
 func (a *app) migrate(args []string) error {
 	flags := flag.NewFlagSet("migrate", flag.ContinueOnError)
 	from := flags.String("from", "", "")
 	planSHA := flags.String("plan", "", "")
+	delta := flags.Bool("delta", false, "")
 	rest, err := parse(flags, args)
 	if err != nil {
 		return err
+	}
+	if *delta {
+		if len(rest) != 1 || rest[0] != "run" || *planSHA != "" || *from != "" {
+			return usageError("usage: pa migrate run --delta")
+		}
+		return a.migrateDelta()
 	}
 	if len(rest) == 1 && rest[0] == "run" {
 		if *planSHA == "" {
