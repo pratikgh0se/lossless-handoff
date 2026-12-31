@@ -97,8 +97,17 @@ func read[T any](home, key string) (value T, err error) {
 	return value, nil
 }
 
-// Mode is config.mode: "capture" or "live" (15.2).
-func Mode(home string) (string, error) { return read[string](home, "mode") }
+// Mode is config.mode (15.2): "live" only for the exact JSON string "live".
+// Each other value, no value and a file that cannot be read are "capture". The
+// error is always nil.
+func Mode(home string) (string, error) {
+	var all map[string]json.RawMessage
+	data, err := os.ReadFile(filepath.Join(home, "config.json"))
+	if err == nil && json.Unmarshal(data, &all) == nil && string(all["mode"]) == `"live"` {
+		return "live", nil
+	}
+	return "capture", nil
+}
 
 // DistillDailyCap is config.distill_daily_cap: model calls per cap day (7.6).
 func DistillDailyCap(home string) (int, error) { return read[int](home, "distill_daily_cap") }
