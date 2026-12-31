@@ -180,7 +180,7 @@ func TestR_pa_30_SaveHandoffAndGuardLineStayAboveTheFloor(t *testing.T) {
 	a := &app{home: e.home, now: time.Now(), stdout: io.Discard}
 	row := f28Rows(t, store.Path(e.home, "common"), "SELECT id, root, name, project_key FROM projects WHERE id <> 1")[0]
 	proj := store.Project{ID: row["id"].(int64), Root: e.root, Prefix: prefix, Key: row["project_key"].(string)}
-	id, _, err := a.storeNote(proj, "c1", "s1", note{title: "Finish it", next: "Test it"})
+	id, _, _, err := a.storeNote(proj, "c1", "s1", note{title: "Finish it", next: "Test it"})
 	if err != nil || id != prefix+"-D1005" {
 		t.Fatalf("note %s %v", id, err)
 	}
