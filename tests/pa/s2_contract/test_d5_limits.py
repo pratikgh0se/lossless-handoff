@@ -3,7 +3,7 @@ import os
 import unittest
 
 from s2_helper import (ALL_HEAD, APPENDIX_E, CRIT_HEAD, DAY, INDEX_HEAD, NOTES_HEAD, START_MAX, T0, Case, at,
-                       common_line, crit_line, header, index_line, join, section, size)
+                       common_line, crit_line, header, index_line, join, section, size, stamp)
 
 
 def pad(prefix, length):
@@ -36,11 +36,19 @@ class Limits(Case):
 
 
     def no_questions(self):
-        """T9: a cut creates no question, in any store file."""
+        """T9: a cut creates no question but those of a full block and a cut index (R-pa-87, R-pa-34)."""
         folder = os.path.join(self.home, "stores")
         for name in os.listdir(folder):
             if name.endswith(".db"):
-                self.assertEqual(self.sql(os.path.join(folder, name), "SELECT * FROM questions"), [])
+                self.assertEqual(self.sql(os.path.join(folder, name),
+                                          "SELECT * FROM questions WHERE reasons NOT LIKE '[\"demote\"%' "
+                                          "AND reasons NOT LIKE '[\"linked_full\"%'"), [])
+
+    def demote_asked(self, proj):
+        """The question of the full block got its answer before, so no new one comes (R-pa-87)."""
+        self.insert(proj.path, "questions", dict(
+            id="01D", tag="dddddddd", reasons='["demote"]', strict=0, text="x [q:dddddddd]", status="answered",
+            options='["Show me the list","Not now"]', asked_at=stamp(T0), answered_at=stamp(T0), answer="Not now"))
 
 
 class Steps(Limits):
@@ -185,6 +193,7 @@ class CriticalCut(Limits):
         mine = hundred(self.p, 20)
         near = hundred(aa, 8)
         far = hundred(bb, 10)
+        self.demote_asked(self.p)
         self.sess = self.session(self.p.root)
         self.open_chain(self.sess)
         self.chat_project(self.sess.sid, aa, created=at(360))
