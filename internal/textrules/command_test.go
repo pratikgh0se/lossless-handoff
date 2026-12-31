@@ -251,7 +251,7 @@ func TestR_pa_180_ShortList(t *testing.T) {
 		{"normal D17", entry(SetNormal, "LH", 17), setting},
 		{"everywhere D17", entry(SetScopeAll, "LH", 17), setting + " for"},
 		{"project only D17", entry(SetScopeProject, "LH", 17), setting + " keep for"},
-		{"move D17 EA", project(SetProject, app...), setting + " into project"},
+		{"move D17 to EA", project(SetProject, app...), setting + " into project"},
 		{"link EA", project(Link, app...), "this chat to project"},
 		{"unlink EA", project(LinkDecline, app...), "this chat to project from"},
 		{"done D17", entry(HandoffDone, "LH", 17), "handoff note mark as"},
@@ -319,7 +319,7 @@ func TestR_pa_180_ProjectNames(t *testing.T) {
 		{"move D17 to the My Big App project", project(SetProject, long...), ""},
 		{"link MBA, my big app", project(Link, long...), ""},
 		{"link my big app too", project(Link, long...), ambiguous},
-		{"link big my big app", project(Link, long...), ambiguous},
+		{"link big my big app", project(Link, long...), notCommand}, // "big" is before the name
 		{"link c++ (tools)", project(Link, marked...), ""},
 		{"move D17 to move fast", project(SetProject, move...), ""},
 		{"move fast D17", project(SetProject, move...), notCommand},
@@ -334,7 +334,7 @@ func TestR_pa_180_EmptyName(t *testing.T) {
 	checkQuotes(t, []quoteCase{
 		{"link", project(Link, "...", " "), notCommand},
 		{"link EA", project(Link, "?!", "EA"), ""},
-		{"move D17 EA", project(SetProject, "", "EA"), ""},
+		{"move D17 to EA", project(SetProject, "", "EA"), ""},
 		{"unlink EA now", project(LinkDecline, ".", "EA"), ""},
 	})
 }

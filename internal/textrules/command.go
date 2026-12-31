@@ -53,10 +53,16 @@ type span struct{ start, end int }
 // Command is what the words of the owner must order.
 type Command struct {
 	Action Action
-	Number int64    // entry number of the target; not read for link and link --decline
-	Prefix string   // prefix of the file of the target
-	Shared bool     // the number is in more than one file of the chain's scope set
-	Named  []string // name and prefix of the project: link, link --decline, set --project
+	Number int64  // entry number of the target; not read for link and link --decline
+	Prefix string // prefix of the file of the target
+	// Shared: the words must hold the prefix, because the number is in more than
+	// one file of the chain's scope set, or the file of the target is not in it.
+	Shared bool
+	// Project is the prefix of the project that link, link --decline and set
+	// --project name. The caller of Quote makes Named from it: the name and the
+	// prefix that count at the time of the words (R-pa-188).
+	Project string
+	Named   []string
 }
 
 const (
@@ -110,10 +116,9 @@ func Quote(words string, c Command) (reason, say string) {
 	}
 	c.Named = slices.DeleteFunc(slices.Clone(c.Named), func(n string) bool { return !namesProject(n) })
 	names := projectMatches(s, c)
-	inName := covered(len(s), names)
-	found, rest := matchActions(s, inName)
+	found, rest := matchActions(s, covered(len(s), names))
 	own := found[c.Action]
-	ids, reason := target(s, c, own, inName)
+	ids, reason := target(s, c, own, names)
 	end := 0
 	if len(ids) > 0 {
 		end = ids[0].end
@@ -179,8 +184,8 @@ func onePhrase(a Action, said []string) bool {
 	return len(said) > 0
 }
 
-// projectMatches are the has_word matches of the project name and prefix, for
-// the commands that name a project.
+// projectMatches are the has_word matches of the project name and prefix that
+// stand where an order holds them, for the commands that name a project.
 func projectMatches(s string, c Command) (found []span) {
 	if c.Action != Link && c.Action != LinkDecline && c.Action != SetProject {
 		return nil
@@ -201,7 +206,52 @@ func projectMatches(s string, c Command) (found []span) {
 			from = start + 1
 		}
 	}
-	return found
+	return placed(s, c.Action, found)
+}
+
+// placed keeps the matches that count by their place (R-pa-188): after "to" or
+// "into", "from" for link --decline, a phrase of link or link --decline, or
+// another match that counts.
+func placed(s string, a Action, found []span) (kept []span) {
+	slices.SortFunc(found, func(x, y span) int { return cmp.Compare(x.start, y.start) })
+	ends := map[int]bool{}
+	for _, m := range found {
+		head := beforeName(s[:m.start])
+		after := leads(head, a)
+		for i := len(head); i <= m.start && !after; i++ {
+			after = ends[i]
+		}
+		if after {
+			kept, ends[m.end] = append(kept, m), true
+		}
+	}
+	return kept
+}
+
+// beforeName is s without the marks and the words "the" and "project" at its end.
+func beforeName(s string) string {
+	for {
+		s = strings.TrimRight(s, marks)
+		i := strings.LastIndexByte(s, ' ') + 1
+		if w := strings.TrimLeft(s[i:], marks); w != "the" && w != "project" {
+			return s
+		}
+		s = s[:i]
+	}
+}
+
+// leads reports that the end of head puts a project name after it in its place.
+func leads(head string, a Action) bool {
+	switch strings.TrimLeft(head[strings.LastIndexByte(head, ' ')+1:], marks) {
+	case "to", "into":
+		return true
+	case "from":
+		return a == LinkDecline
+	}
+	return a != SetProject && slices.ContainsFunc(actionPhrases[a], func(p string) bool {
+		i := len(head) - len(p)
+		return strings.HasSuffix(head, p) && (i == 0 || strings.IndexByte(marks, head[i-1]) >= 0)
+	})
 }
 
 // namesProject reports that a name or a prefix counts as such (11.1): it holds
@@ -292,13 +342,14 @@ func matchActions(s string, inName []int) (found map[Action][]span, rest string)
 }
 
 // target is test 2. ids are the forms of the entry number that count, none for a
-// command with no number. own are the phrases of the command.
-func target(s string, c Command, own []span, inName []int) (ids []span, reason string) {
-	named := func(n string) bool { return owner.Norm(n) != "" && HasWord(s, n) }
+// command with no number. own are the phrases of the command, names the matches
+// of the project that count.
+func target(s string, c Command, own, names []span) (ids []span, reason string) {
+	inName := covered(len(s), names)
 	switch {
 	case c.Action != Link && c.Action != LinkDecline && c.Action != SetProject:
 		return number(s, c, own, inName)
-	case !slices.ContainsFunc(c.Named, named):
+	case len(names) == 0:
 		return nil, notCommand
 	case c.Action == SetProject:
 		return number(s, c, own, inName)

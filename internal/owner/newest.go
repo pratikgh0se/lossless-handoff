@@ -5,6 +5,7 @@ package owner
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"math"
@@ -128,13 +129,25 @@ func laterMessage(files map[string]int64, row typedRow) (later bool, err error) 
 	}
 	var last time.Time
 	var words string
-	human := func(line []byte) bool { return bytes.Contains(line, []byte(`"human"`)) }
-	keep := func(r transcriptRecord) {
-		message, ok := r.userText()
-		ts, err := time.Parse(time.RFC3339Nano, r.Timestamp)
-		if ok && r.human() && err == nil && ts.After(last) {
+	see := func(stamp, message string) {
+		if ts, err := time.Parse(time.RFC3339Nano, stamp); err == nil && ts.After(last) {
 			last = ts
 			words, _ = typed(message)
+		}
+	}
+	human := func(line []byte) bool {
+		if !bytes.Contains(line, []byte(`"human"`)) {
+			return false
+		}
+		stamp, message, ok := queued(line)
+		if ok {
+			see(stamp, message)
+		}
+		return !ok
+	}
+	keep := func(r transcriptRecord) {
+		if message, ok := r.userText(); ok && r.human() {
+			see(r.Timestamp, message)
 		}
 	}
 	for path := range files {
@@ -145,4 +158,25 @@ func laterMessage(files map[string]int64, row typedRow) (later bool, err error) 
 	// The words as typed: TextSHA is equal for "end D17" and "end D17?".
 	same := words != "" && words == row.Words && at.Sub(last).Abs() <= dedupWindow
 	return !same && last.After(at.Add(-dedupWindow)), nil
+}
+
+// queued reads a message that the owner typed during a turn (R-pa-95).
+// transcriptRecord has no field for its form.
+func queued(line []byte) (stamp, message string, ok bool) {
+	var r struct {
+		Type, Timestamp string
+		IsSidechain     bool
+		Attachment      struct {
+			Type, CommandMode string
+			Origin            struct{ Kind string }
+			Prompt            json.RawMessage
+		}
+	}
+	if json.Unmarshal(line, &r) != nil {
+		return "", "", false
+	}
+	a := r.Attachment
+	ok = r.Type == "attachment" && !r.IsSidechain && a.Type == "queued_command" &&
+		a.CommandMode == "prompt" && a.Origin.Kind == "human"
+	return r.Timestamp, text(blocks(a.Prompt)), ok
 }

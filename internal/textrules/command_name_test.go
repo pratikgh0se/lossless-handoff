@@ -12,8 +12,8 @@ func TestR_pa_184_InsideTheNameDoesNotCount(t *testing.T) {
 	checkQuotes(t, []quoteCase{
 		{"move 17 app", project(SetProject, app17...), notCommand},
 		{"move D17 to 17 app", project(SetProject, app17...), ""},
-		{"move 17 to 17 app", project(SetProject, app17...), ""}, // the first "17" is outside the name
-		{"move 17, 17 app", project(SetProject, app17...), ""},
+		{"move 17 to 17 app", project(SetProject, app17...), ""},       // the first "17" is outside the name
+		{"move 17, 17 app", project(SetProject, app17...), notCommand}, // no "to" before the name
 		{"link drop box", project(Link, drop...), ""},
 		{"link save app", project(Link, save...), ""},
 		{"move fast D17", project(SetProject, move...), notCommand},
