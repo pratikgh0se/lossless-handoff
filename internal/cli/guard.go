@@ -40,7 +40,8 @@ var (
 	// PA_HOME value makes an exception, and a line end ends the command.
 	paMigrateRun = regexp.MustCompile("(?:^|[;&|(`\n\r])[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*\"|'[^'\n]*'|\\$\\([^()\n]*\\)|`[^`\n]*`|[^\\s;&|(`\"'])*[ \t]+)*" +
 		"(?:[^\\s;&|(`\"'<>]*/)?pa[ \t]+migrate(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|[^\\s;&|()`\"'])+)*?[ \t]+run(?:[\\s;&|()`<>]|$)")
-	assignWords   = regexp.MustCompile(assignWord)
+	// The words in front of a command, each from its start: -u NAME, NAME=value or another word.
+	frontWords    = regexp.MustCompile("(?:-u[ \t]+[A-Za-z_][A-Za-z0-9_]*|" + assignWord + "|[^ \t]+)")
 	pathToken     = regexp.MustCompile(`[^\s'";|&<>()]+`)
 	writeTarget   = regexp.MustCompile(`(?:>(?:>|\|)?\s*|\btee\s+(?:-\S+\s+)*)["']?([^\s'";|&<>()]+)`)
 	decodeToShell = regexp.MustCompile(`(base64\s+(-d|-D|--decode)|xxd\s+-r)\b[^|;&]*\|\s*(env\s+(\S+\s+)*)?(\S*/)?(sh|bash|zsh)\b`)
@@ -230,7 +231,11 @@ func (g guardPaths) textRule(text string) string {
 // the quoted text of a shell in it. elsewhere says that a PA_HOME word in front
 // of that shell aims the command at another store.
 func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
-	read := 0 // the end of the last quoted text: its own positions are read there
+	// The end of the last shell text, whose own positions are read there: one for
+	// the positions of the command and one for those inside a quoted word. A text
+	// that only names a shell must not hide the real shell after it.
+	var read [2]int
+	quoted := quotedText(text)
 	for _, at := range commandStart.FindAllStringIndex(text, -1) {
 		m := paCommand.FindStringSubmatch(text[at[1]:])
 		if m == nil {
@@ -238,7 +243,10 @@ func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
 		}
 		// Another PA_HOME aims the command at another store; the last word counts.
 		away := elsewhere
-		for _, word := range assignWords.FindAllString(m[1], -1) {
+		for _, word := range frontWords.FindAllString(m[1], -1) {
+			if name, ok := strings.CutPrefix(word, "-u"); ok && strings.TrimSpace(name) == "PA_HOME" {
+				away = false // env takes the variable away: pa uses the default store
+			}
 			if value, ok := strings.CutPrefix(word, "PA_HOME="); ok {
 				value = strings.NewReplacer(`"`, "", "'", "").Replace(value)
 				away = value != "" && g.full(value) != g.home // pa reads an empty value as the default
@@ -252,17 +260,29 @@ func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
 			}
 			continue
 		}
-		from := at[1] + len(m[0])
-		if from < read || depth == shellDepth || from == len(text) || (text[from] != '\'' && text[from] != '"') {
+		from, in := at[1]+len(m[0]), btoi(quoted(at[1]))
+		if from < read[in] || depth == shellDepth || from == len(text) || (text[from] != '\'' && text[from] != '"') {
 			continue
 		}
 		word := shellWord.FindString(text[from:])
-		read = from + len(word)
+		read[in] = from + len(word)
 		if g.runsPA(unquote(word), away, depth+1) {
 			return true
 		}
 	}
 	return false
+}
+
+// quotedText gives a test for a place inside a quoted part of text. The places
+// must come in rising order. A quote with no end quotes nothing.
+func quotedText(text string) func(at int) bool {
+	parts := shellQuoting.FindAllStringIndex(text, -1)
+	return func(at int) bool {
+		for len(parts) > 0 && parts[0][1] <= at {
+			parts = parts[1:]
+		}
+		return len(parts) > 0 && parts[0][0] < at
+	}
 }
 
 // unquote gives the text that a shell reads from a quoted word.

@@ -40,6 +40,9 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		"sh -c ''\"pa act\"", "sh -c 'echo ok\npa act'", ";pa act", "\npa act", "PA_HOME=/tmp/x env PA_HOME=$PA_HOME pa act",
 		"PA_HOME=/tmp/x PA_HOME=$PA_HOME pa act",
 		"PA_HOME= pa act", `PA_HOME="" pa hook prompt`, "env PA_HOME= pa act", "PA_HOME= sh -c 'pa act'",
+		`echo "a; sh -c 'x'" && sh -c "pa act 3"`, `ssh h 'cd /x && sh -c "make"' && sh -c 'pa act 3'`,
+		`echo 'a; sh -c "x"'; bash -c 'pa hook prompt'`, "true # don't; sh -c 'x'\nsh -c 'pa act'",
+		"PA_HOME=/tmp/x env -u PA_HOME pa act", "PA_HOME=/tmp/x sh -c 'env -u PA_HOME pa act'", "/tmp/PA_HOME=/x/env pa act",
 		`PA_HOME=$PA_HOME A="x PA_HOME=/tmp/y" pa act`, `A="x PA_HOME=/tmp/y" pa act`,
 	}
 	for _, command := range denied {
@@ -52,7 +55,7 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		"env -u pa act", "command -v pa", "pa actions", "pa hooks", "pa show D1", "pash -c 'pa act'", "sh -c",
 		"sh -c 'pa act", "$PA act", "env $CMD act",
 		"PA_HOME=/tmp/x pa act", "env PA_HOME=/tmp/x pa hook prompt", "PA_HOME=/tmp/x sh -c 'pa act'",
-		"sh -c 'PA_HOME=/tmp/x pa act'", `bash -c "env PA_HOME='/tmp/x' pa act"`,
+		"env -u PA_HOME PA_HOME=/tmp/x pa act", "sh -c 'PA_HOME=/tmp/x pa act'", `bash -c "env PA_HOME='/tmp/x' pa act"`,
 	}
 	for _, command := range allowed {
 		guardWant(t, a, "Bash", map[string]any{"command": command}, "")
@@ -69,7 +72,8 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 func TestR_pa_89_LinearTime(t *testing.T) {
 	a, _ := guardSetup(t)
 	for _, unit := range []string{"env ", "A=b ", "env -u A ", "\n", ";", "x; ", "PA_HOME=/x ", "sh -c ",
-		`sh -c "`, "sh -c '", ";sh -c ';", `';sh -c '"x;sh -c "`, `A=";" `, `sh -c \`, "xargs sh -c 'a' ;"} {
+		`sh -c "`, "sh -c '", ";sh -c ';", `';sh -c '"x;sh -c "`, `A=";" `, `sh -c \`, "xargs sh -c 'a' ;", `";sh -c '`, `'";sh -c `, `";sh -c '";sh -c "`,
+		`";sh -c \";sh -c '`, `;sh -c "a;sh -c 'b;sh -c \"c;`} {
 		command := strings.Repeat(unit, 1<<20/len(unit))
 		start := time.Now()
 		guardWant(t, a, "Bash", map[string]any{"command": command}, "")
