@@ -118,20 +118,28 @@ def test_R_pa_29_second_run_keeps_the_way_back(home):
     check(sorted(os.listdir(target(home, ''))) == ['pa', 'pa.before'], 'a temp file stays')
 
 
-def test_R_pa_29_link_or_folder_as_target_is_refused(home):
+def test_R_pa_29_folder_or_link_to_a_folder_is_refused(home):
+    real = os.path.join(home, 'real')
+    os.makedirs(target(home, ''))
+    os.mkdir(real)
+    for name in ('pa', 'pa.before'):
+        for make, remove in ((os.mkdir, os.rmdir), (lambda path: os.symlink(real, path), os.remove)):
+            make(target(home, name))
+            p = place(home)
+            check(p.returncode == 1 and len(p.stderr.splitlines()) == 1, p.stdout + p.stderr)
+            check(os.listdir(target(home, '')) == [name] and not os.listdir(target(home, name)), 'a file was made')
+            remove(target(home, name))
+
+
+def test_R_pa_29_link_to_a_file_is_replaced(home):
     real = os.path.join(home, 'real')
     write(real, b'linked')
     os.makedirs(target(home, ''))
     os.symlink(real, target(home))
     p = place(home)
-    check(p.returncode == 1 and len(p.stderr.splitlines()) == 1, p.stdout + p.stderr)
-    check(os.readlink(target(home)) == real and state(real)[0] == b'linked', 'the link changed')
-    check(os.listdir(target(home, '')) == ['pa'], 'a file was made')
-    os.remove(target(home))
-    os.mkdir(target(home))
-    p = place(home)
-    check(p.returncode == 1 and len(p.stderr.splitlines()) == 1, p.stdout + p.stderr)
-    check(os.listdir(target(home, '')) == ['pa'] and not os.listdir(target(home)), 'a file was made')
+    check(p.returncode == 0, p.stderr)
+    check(not os.path.islink(target(home)) and state(target(home, 'pa.before'))[0] == b'linked', 'pa or pa.before is wrong')
+    check(state(real)[0] == b'linked', 'the file behind the link changed')
 
 
 def main():

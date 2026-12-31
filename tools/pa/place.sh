@@ -18,9 +18,7 @@ before=$dir/pa.before
 # A rename onto a folder, or onto a link to one, puts the file into that folder
 # and not at the fixed path.
 for f in "$target" "$before"; do
-	if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then
-		fail "$f is a link or not a regular file"
-	fi
+	[ ! -d "$f" ] || fail "$f is a folder"
 done
 
 # The temp folder is next to the target, so each mv below is a rename.
