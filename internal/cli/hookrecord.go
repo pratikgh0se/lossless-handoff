@@ -64,7 +64,7 @@ func (a *app) logStoreError(err error) {
 func (a *app) recordSpool(r *hookRun) (string, error) {
 	if r.records == nil {
 		r.chain, r.value, r.seen, r.known = r.in.SessionID, sql.NullInt64{}, sql.NullString{}, false
-		if err := a.decide(r); err != nil {
+		if err := a.setInteractive(r); err != nil {
 			return "", err
 		}
 		if err := a.build(r); err != nil {
@@ -89,11 +89,11 @@ func (a *app) load(r *hookRun) (err error) {
 	if err != nil {
 		return err
 	}
-	return a.decide(r)
+	return a.setInteractive(r)
 }
 
-// decide sets the time of the run and the interactive decision.
-func (a *app) decide(r *hookRun) error {
+// setInteractive sets the time of the run and the interactive decision.
+func (a *app) setInteractive(r *hookRun) error {
 	r.now = a.heartbeatTime(r)
 	if r.value.Valid {
 		r.interactive = r.value.Int64
