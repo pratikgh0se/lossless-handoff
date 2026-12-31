@@ -131,6 +131,8 @@ func TestR_pa_106_AnEntryOfAStoppedMoveWaitsForRecovery(t *testing.T) {
 	t.Setenv("PA_NOW", "2026-12-02T10:00:10Z") // recovery does not run yet
 	w.input("prompt:e", "typed", "end D17", "", 0)
 	w.refused("not_active", "end", "AB-D17", "--quote", "end D17")
+	w.input("prompt:s", "typed", "make D17 important", "", 0) // no change is also an answer about its place
+	w.refused("not_active", "set", "AB-D17", "--priority", "important", "--quote", "make D17 important")
 	if s := w.statusOf(w.ab, "AB-D17"); s != "active important -" {
 		t.Fatal(s)
 	}

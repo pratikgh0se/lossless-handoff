@@ -116,6 +116,9 @@ func (a *app) setPriority(o ownerOrder, to string) (map[string]any, error) {
 
 // useInput uses the owner input of o for an order that changes nothing.
 func (a *app) useInput(o ownerOrder) error {
+	if err := a.stillHere(o.id); err != nil {
+		return err
+	}
 	db, err := store.OpenWrite(store.Path(a.home, "common"))
 	if err != nil {
 		return err
