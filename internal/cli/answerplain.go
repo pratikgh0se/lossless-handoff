@@ -165,7 +165,7 @@ func choosePlain(words string, q *asked) string {
 			option, found[p.option] = p.option, true
 		}
 	}
-	if len(found) != 1 || option != "Not now" && textrules.Negative(w) {
+	if len(found) != 1 || option != "Not now" && option != doNotLink && textrules.Negative(w) {
 		return ""
 	}
 	return option
