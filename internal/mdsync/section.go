@@ -36,42 +36,58 @@ func Line(e Entry) (line string, ok bool) {
 			return "", false
 		}
 	}
-	line = "- " + e.Text
-	if e.Why != "" {
-		line += " | why: " + e.Why
-	}
+	line = body(e)
 	if imports(line) {
 		return "", false
 	}
 	return line + " <!-- pa:" + e.ID + " -->", true
 }
 
-// imports reports a word that starts with "@" outside a pair of backticks.
+// body is the md line of an entry without its id mark.
+func body(e Entry) string {
+	if e.Why == "" {
+		return "- " + e.Text
+	}
+	return "- " + e.Text + " | why: " + e.Why
+}
+
+// AtUnsafe reports an entry that gets no md line because of an "@" (3.2).
+func AtUnsafe(e Entry) bool { return imports(body(e)) }
+
+// imports reports an "@" that is not safe: Claude Code can read the text after it
+// as a file import. Safe are only an "@" directly after a letter or a digit,
+// after a `(` or `"` that follows white space, and inside a closed pair of
+// backticks of a line that Markdown cannot pair in another way.
 func imports(line string) bool {
-	runes := []rune(line)
-	var ticks []int
-	for i, r := range runes {
+	plain := !strings.ContainsAny(line, `\<`) && !strings.Contains(line, "``")
+	ticks, seen := strings.Count(line, "`"), 0
+	var before, last rune // the 2 runes in front of r
+	for _, r := range line {
 		if r == '`' {
-			ticks = append(ticks, i)
+			seen++
 		}
-	}
-	lone := -1
-	if len(ticks)%2 == 1 {
-		lone = ticks[len(ticks)-1]
-	}
-	inPair := func(i int) bool {
-		n, _ := slices.BinarySearch(ticks, i)
-		return n%2 == 1 && n < len(ticks)
-	}
-	for i, r := range runes {
-		if i > 0 && !unicode.IsSpace(runes[i-1]) {
-			continue
-		}
-		if r == '@' && !inPair(i) || i == lone && i+1 < len(runes) && runes[i+1] == '@' {
+		paired := plain && seen%2 == 1 && seen < ticks
+		word := unicode.IsLetter(last) || unicode.IsDigit(last)
+		opened := (last == '(' || last == '"') && unicode.IsSpace(before)
+		if r == '@' && !paired && !word && !opened {
 			return true
 		}
+		before, last = last, r
 	}
 	return false
+}
+
+// Check is the part of a sync before its write that only reads: the refusals of
+// the file and of its markers. A file that passes gives the zero Result.
+func (f File) Check() Result {
+	data, _, err := read(f.Path)
+	if err != nil {
+		return Result{State: WriteFailed, Err: err}
+	}
+	if _, ok := rebuild(data, f.Entries); !ok {
+		return Result{State: MarkersBad}
+	}
+	return Result{}
 }
 
 // parts is an md file split at its section.

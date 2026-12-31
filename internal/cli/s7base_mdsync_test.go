@@ -254,7 +254,7 @@ func TestSEC10_4_MdExcludeFollowsNoLink(t *testing.T) {
 			if got, err := os.ReadFile(exclude); err != nil || string(got) != "keep\n" {
 				t.Errorf("exclude = %q, %v", got, err)
 			}
-			if mdState(t, home) != "ok" {
+			if mdState(t, home) != "write_failed" {
 				t.Errorf("state %q", mdState(t, home))
 			}
 		})
