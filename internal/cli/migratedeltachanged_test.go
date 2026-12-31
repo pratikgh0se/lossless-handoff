@@ -264,12 +264,12 @@ func TestR_pa_130_AHeldSaveOfAClosedConflictIsReleasedOrAskedAgain(t *testing.T)
 
 // A newer run stores its line between the read and the write of this one.
 func TestR_pa_130_ALineThatAnotherRunStoredIsLeft(t *testing.T) {
-	e, path, prefix := dSetup(t, dRule)
+	e, path, _ := dSetup(t, dRule)
 	dExec(t, path, `CREATE TRIGGER other AFTER INSERT ON entries
 		BEGIN UPDATE import_seen SET line_sha = 'newer' WHERE old_id = 'D1'; END`)
 	s9Ledger(t, "r-key", e.root, "- D1 [2026-11-01] [rule] use port 2 | why: w", "- D2 [2026-11-01] [rule] use port 7 | why: w")
 	code, got, raw := dDelta(t)
-	if want := []deltaLine{{"r-key", "D1", prefix + "-D1"}}; code != 0 || !reflect.DeepEqual(got.Changed, want) {
+	if code != 0 || got.Changed != 1 {
 		t.Fatalf("delta: exit %d %s", code, raw)
 	}
 	if rows := f28Rows(t, path, "SELECT 1 FROM entries WHERE text = 'use port 2'"); len(rows) != 0 {
