@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -53,7 +52,7 @@ type ledgerLine struct {
 	num              int
 	form, kind, text string
 	date             string
-	why, reason      string // act: why; res: the text after "| was: "
+	why, reason      string // why: of the old text too; reason: res, the text before "| was: "
 	changed          string // sup, res: the second date
 	by               int    // sup: the D number that replaces this one
 	quote            string // the user: suffix
@@ -83,12 +82,22 @@ func parseLedgerLine(line string) (l ledgerLine, ok bool) {
 		l.by, _ = strconv.Atoi(m[3])
 		l.changed, l.text = m[4], m[5]
 	case "res":
-		l.changed, l.text, l.reason = m[3], m[4], m[5]
+		l.changed, l.reason, l.text = m[3], m[4], m[5]
 	}
 	if l.form == "act" || l.form == "nowhy" {
 		return l, l.fillActive(m)
 	}
-	return l, true
+	// The old text of a sup or res line reads as an act line holds it (12.3).
+	l.takeTag()
+	l.text, l.why, _ = strings.Cut(l.text, " | why: ")
+	return l, l.text != ""
+}
+
+// takeTag takes a tag at the start of the text off and makes it the kind.
+func (l *ledgerLine) takeTag() {
+	if tag := tagged.FindStringSubmatch(l.text); tag != nil {
+		l.kind, l.text = tag[1], l.text[len(tag[0]):]
+	}
 }
 
 // splitQuote removes a `user:` suffix from line and keeps it in l.
@@ -123,9 +132,7 @@ func (l *ledgerLine) fillActive(m []string) bool {
 	if l.form == "act" {
 		l.why = m[4]
 	}
-	if tag := tagged.FindStringSubmatch(l.text); tag != nil {
-		l.kind, l.text = tag[1], l.text[len(tag[0]):]
-	}
+	l.takeTag()
 	return !notAText.MatchString(l.text)
 }
 
@@ -384,15 +391,20 @@ func (a *app) writeFile(path string, data []byte) error {
 	return os.Rename(f.Name(), path)
 }
 
+// defaultFrom is the 0.25 projects folder under HOME.
+func defaultFrom() (string, error) {
+	home, err := os.UserHomeDir()
+	return filepath.Join(home, ".local", "state", "claude-handoffs", "projects"), err
+}
+
 // resolveFrom makes the --from folder absolute and resolves its links (P7). The
 // default is the 0.25 projects folder under HOME.
 func resolveFrom(from string) (string, error) {
 	if from == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
+		var err error
+		if from, err = defaultFrom(); err != nil {
 			return "", err
 		}
-		from = filepath.Join(home, ".local", "state", "claude-handoffs", "projects")
 	}
 	abs, err := filepath.Abs(from)
 	if err == nil {
@@ -417,15 +429,19 @@ func (a *app) migrate(args []string) error {
 	from := flags.String("from", "", "")
 	planSHA := flags.String("plan", "", "")
 	delta := flags.Bool("delta", false, "")
+	leaveOut := flags.String("leave-out", "", "")
 	rest, err := parse(flags, args)
 	if err != nil {
 		return err
 	}
+	if *leaveOut != "" && (*delta || len(rest) != 1 || rest[0] != "plan") {
+		return usageError("usage: pa migrate plan --leave-out <key>")
+	}
 	if *delta {
-		if len(rest) != 1 || rest[0] != "run" || *planSHA != "" || *from != "" {
-			return usageError("usage: pa migrate run --delta")
+		if len(rest) != 1 || rest[0] != "run" || *from != "" {
+			return usageError("usage: pa migrate run --delta [--plan <sha>]")
 		}
-		return a.migrateDelta()
+		return a.migrateDelta(*planSHA)
 	}
 	if len(rest) == 1 && rest[0] == "run" {
 		if *planSHA == "" {
@@ -436,19 +452,22 @@ func (a *app) migrate(args []string) error {
 	if len(rest) != 1 || rest[0] != "plan" {
 		return usageError("usage: pa migrate plan|run [--from <folder>]")
 	}
-	if *from, err = resolveFrom(*from); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(*from) // sorted by name, so by key
+	return a.migratePlan(*from, *leaveOut)
+}
+
+// migratePlan is `pa migrate plan [--from <folder>] [--leave-out <key>]`.
+func (a *app) migratePlan(fromFlag, leaveOut string) error {
+	from, err := resolveFrom(fromFlag)
 	if err != nil {
 		return err
 	}
-	p := plan{Version: 1, From: owner.Mask(*from), Ledgers: []*ledger{}, Active: []string{}}
-	if err := a.collectLedgers(&p, *from, entries); err != nil {
-		return err
+	if leaveOut != "" {
+		if err := a.leaveOut(from, leaveOut); err != nil {
+			return err
+		}
 	}
-	slices.SortFunc(p.Ledgers, func(x, y *ledger) int { return cmp.Compare(x.Key, y.Key) })
-	if err := a.prefixes(p.Ledgers); err != nil {
+	p, err := a.currentPlan(from)
+	if err != nil {
 		return err
 	}
 	p.Rules = duplicateRules(p.Ledgers)
@@ -460,6 +479,10 @@ func (a *app) migrate(args []string) error {
 
 // collectLedgers reads each ledger folder of from into p, in entry order.
 func (a *app) collectLedgers(p *plan, from string, entries []os.DirEntry) error {
+	left, err := a.leftOut()
+	if err != nil {
+		return err
+	}
 	for _, entry := range entries {
 		key := entry.Name()
 		path := filepath.Join(from, key, "decisions.md")
@@ -478,6 +501,9 @@ func (a *app) collectLedgers(p *plan, from string, entries []os.DirEntry) error 
 			return err
 		}
 		skip := a.skipReason(key, l)
+		if slices.Contains(left, l.Key) {
+			skip = leftOutReason
+		}
 		if l.Included = skip == ""; !l.Included {
 			l.Skip = &skip
 		} else {

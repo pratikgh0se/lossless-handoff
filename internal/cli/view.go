@@ -77,10 +77,8 @@ func (a *app) viewLines(file string) (lines []string, err error) {
 	var skipped []string
 	for _, r := range rows {
 		line, want := viewLine(r, successors[r["id"]])
-		// A text with " | why: " would be read back cut, also in the old part of a
-		// res line.
-		if got, ok := parseLedgerLine(line); !ok || got != want || lineBreaks.MatchString(line) ||
-			strings.Contains(rowText(r)("text"), " | why: ") {
+		// A text with " | why: " is read back cut, so it differs.
+		if got, ok := parseLedgerLine(line); !ok || got != want || lineBreaks.MatchString(line) {
 			skipped = append(skipped, rowText(r)("id"))
 			continue
 		}
@@ -114,18 +112,18 @@ func viewLine(r, next map[string]any) (string, ledgerLine) {
 		return strings.TrimSpace(fmt.Sprintf("%sSUPERSEDED by D%d [%s]: %s | because: %s",
 			head, l.by, l.changed, l.text, because)), l
 	}
-	// As 0.25 writes it: the reason of the end, then the old entry. The parser
-	// reads the first part into text and the rest into reason.
-	old := "[" + text("kind") + "] " + l.text
-	if why := text("why"); why != "" {
-		old += " | why: " + why
+	// As 0.25 writes it: the reason of the end, then the old entry.
+	l.form, l.kind, l.why = "res", text("kind"), text("why")
+	old := "[" + l.kind + "] " + l.text
+	if l.why != "" {
+		old += " | why: " + l.why
 	}
-	l.form, l.text, l.reason = "res", endReason(text("status_source"), text("moved_to")), old
+	l.reason = endReason(text("status_source"), text("moved_to"))
 	// The import kept the reason of an imported res line in the status source.
 	if reason, ok := strings.CutPrefix(text("status_source"), "import:resolved:"); ok && reason != "" {
-		l.text = reason
+		l.reason = reason
 	}
-	return strings.TrimSpace(fmt.Sprintf("%sRESOLVED [%s]: %s | was: %s", head, l.changed, l.text, l.reason)), l
+	return strings.TrimSpace(fmt.Sprintf("%sRESOLVED [%s]: %s | was: %s", head, l.changed, l.reason, old)), l
 }
 
 // endReason says why an entry with no successor in its file ended.

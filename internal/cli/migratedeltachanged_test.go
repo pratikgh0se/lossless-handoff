@@ -88,7 +88,7 @@ func TestR_pa_129_SameAfterTheMappingStoresOnlyHashAndRawLine(t *testing.T) {
 }
 
 func TestR_pa_129_ASupersededOrResolvedLineArchivesTheEntry(t *testing.T) {
-	for line, source := range map[string]string{dSup: "import:superseded", dRes: "import:resolved:use port 1"} {
+	for line, source := range map[string]string{dSup: "import:superseded", dRes: "import:resolved:shipped"} {
 		t.Run(source, func(t *testing.T) {
 			e, path, _ := dSetup(t, dRule)
 			dAsk(t, path, "Q1", "1", "review", "pending")

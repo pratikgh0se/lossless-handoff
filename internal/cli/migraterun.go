@@ -853,6 +853,15 @@ func includedLedgers(p plan) (out []*ledger) {
 
 // finishRun writes the record of P14 and the migrate log lines of P13.
 func (a *app) finishRun(sha, from string, backup map[string]any, results []ledgerResult) error {
+	if err := a.recordRun(sha, from, backup, results); err != nil {
+		return err
+	}
+	a.logLedgers(results)
+	return nil
+}
+
+// recordRun appends one finished import to migrate/run.json.
+func (a *app) recordRun(sha, from string, backup map[string]any, results []ledgerResult) error {
 	path := filepath.Join(a.home, "migrate", "run.json")
 	record := struct {
 		Version int              `json:"version"`
@@ -871,11 +880,7 @@ func (a *app) finishRun(sha, from string, backup map[string]any, results []ledge
 	if err != nil {
 		return err
 	}
-	if err := a.writeFile(path, append(data, '\n')); err != nil {
-		return err
-	}
-	a.logLedgers(results)
-	return nil
+	return a.writeFile(path, append(data, '\n'))
 }
 
 // logLedgers writes one migrate log line per ledger.
@@ -990,8 +995,12 @@ func (a *app) migrateStatus() error {
 	}
 	slices.Sort(unreviewed)
 
+	ready, _, _, err := a.switchCondition()
+	if err != nil {
+		return err
+	}
 	return a.printJSON(map[string]any{"import_done": runs > 0, "ledgers": ledgers, "rules_total": total,
-		"rules_reviewed": reviewed, "active_projects_unreviewed": unreviewed, "switch_ready": false})
+		"rules_reviewed": reviewed, "active_projects_unreviewed": unreviewed, "switch_ready": ready})
 }
 
 // activeProjects is the set of project ids of 12.4: a primary or linked project
