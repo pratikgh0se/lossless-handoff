@@ -150,6 +150,16 @@ func TestR_pa_124_NextNumberIsAboveEachNumberAndTheFloor(t *testing.T) {
 	}
 }
 
+func TestR_pa_124_ANumberWithNoRoomAboveItIsNoLedgerNumber(t *testing.T) {
+	const rest = " [2026-12-01] [task] buy more disk | why: owner"
+	for num, want := range map[string]bool{"1": true, "1000000000": true, "1000000001": false,
+		"9223372036854774807": false, "9223372036854775807": false} {
+		if _, ok := parseLedgerLine("- D" + num + rest); ok != want {
+			t.Errorf("D%s: %v, want %v", num, ok, want)
+		}
+	}
+}
+
 func TestR_pa_30_SaveHandoffAndGuardLineStayAboveTheFloor(t *testing.T) {
 	e := f28Setup(t)
 	s9Apply(t)

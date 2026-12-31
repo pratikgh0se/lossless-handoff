@@ -60,6 +60,10 @@ type ledgerLine struct {
 	hasQuote         bool
 }
 
+// maxLedgerNum is the highest number of a ledger line that counts as a number. A
+// number near the end of the integer range leaves no number for the next entry.
+const maxLedgerNum = 1_000_000_000
+
 // parseLedgerLine reads one trimmed line by G1. A `user:` suffix is split off
 // first (12.3).
 func parseLedgerLine(line string) (l ledgerLine, ok bool) {
@@ -70,7 +74,7 @@ func parseLedgerLine(line string) (l ledgerLine, ok bool) {
 	}
 	l.form = form
 	num, err := strconv.Atoi(m[1])
-	if err != nil || num < 1 {
+	if err != nil || num < 1 || num > maxLedgerNum {
 		return l, false
 	}
 	l.num, l.date, l.kind = num, m[2], "decision"
