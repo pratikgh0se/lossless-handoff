@@ -127,7 +127,7 @@ func TestR_pa_1_CapOfEachLevel(t *testing.T) {
 	}
 }
 
-func TestR_pa_1_OneQuestionForEachLevel(t *testing.T) {
+func TestR_pa_52_OneQuestionForEachLevel(t *testing.T) {
 	home, _ := mdFixture(t)
 	a := &app{home: home, files: []string{store.Path(home, "common"), store.Path(home, "ab")},
 		logEvent: func(string, map[string]any) {}}

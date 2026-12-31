@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/mdsync"
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
@@ -128,7 +129,8 @@ func (a *app) askLevelFull(full *levelFull, entryID string) (*question, error) {
 }
 
 // levelList is the answer of a level_full question (4.12): "Show me the list"
-// gives the entries of the full level, oldest first.
+// gives the entries of the full level and the open tasks of its file that did
+// not change for 14 days, both oldest first.
 func (a *app) levelList(q *asked, option string) (effect, error) {
 	if option != "Show me the list" {
 		return effect{}, nil
@@ -153,5 +155,15 @@ func (a *app) levelList(q *asked, option string) (effect, error) {
 			list = append(list, item)
 		}
 	}
-	return effect{out: map[string]any{"list": list}}, nil
+	stale, err := store.Rows(db, `SELECT id, kind, text FROM entries
+		WHERE status = 'active' AND kind = 'task' AND changed_at <= ? ORDER BY created_at, num`,
+		a.now.Add(-staleTask).Format(logx.TimeFormat))
+	if err != nil {
+		return effect{}, err
+	}
+	tasks := append([]map[string]any{}, stale...) // [] when there is none
+	for _, r := range tasks {
+		deliverRow(r)
+	}
+	return effect{out: map[string]any{"list": list, "tasks": tasks}}, nil
 }

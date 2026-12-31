@@ -21,7 +21,7 @@ import (
 
 // plainAnswer answers the questions of one reason.
 type plainAnswer struct {
-	words func(label string) []string // the words of an option besides its label (4.11)
+	words func(label string) []string // more words of an option than listWords gives (4.11), or nil
 	// apply sets write (a change in the file of the question) and out of the
 	// effect. It only reads.
 	apply func(a *app, q *asked, option string) (effect, error)
@@ -29,10 +29,10 @@ type plainAnswer struct {
 
 // plainAnswers are the answers by the first reason. Each file adds its own in init.
 var plainAnswers = map[string]plainAnswer{
-	"level_full": {words: listWords, apply: (*app).levelList},
+	"level_full": {apply: (*app).levelList},
 }
 
-// listWords are the words of the list questions (4.11).
+// listWords are the words of the list options, in each question that has them (4.11).
 func listWords(label string) []string {
 	switch label {
 	case "Show me the list", "Show me the numbers":
@@ -144,11 +144,12 @@ func choosePlain(words string, q *asked) string {
 		if w == plainNorm(o) {
 			return o
 		}
-		phrases = append(phrases, phrase{plainNorm(o), o})
-		if h, ok := plainAnswers[firstReason(q)]; ok {
-			for _, p := range h.words(o) {
-				phrases = append(phrases, phrase{plainNorm(p), o})
-			}
+		more := listWords(o)
+		if h := plainAnswers[firstReason(q)]; h.words != nil {
+			more = append(more, h.words(o)...)
+		}
+		for _, p := range append(more, o) {
+			phrases = append(phrases, phrase{plainNorm(p), o})
 		}
 	}
 	slices.SortStableFunc(phrases, func(a, b phrase) int { return cmp.Compare(len(b.text), len(a.text)) })
