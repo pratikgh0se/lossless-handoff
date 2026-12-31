@@ -54,6 +54,20 @@ func OpenReadWait(path string, wait time.Duration) (*sql.DB, error) {
 	return open(path, wait, "mode=ro")
 }
 
+// CheckVersion refuses a store file with a schema that this binary does not
+// know. It changes nothing, as Files does.
+func CheckVersion(path string, wait time.Duration) error {
+	db, err := OpenReadWait(path, wait)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if v, err := userVersion(db); err != nil || v <= version {
+		return err
+	}
+	return ErrNewer
+}
+
 func userVersion(q interface{ QueryRow(string, ...any) *sql.Row }) (v int, err error) {
 	err = q.QueryRow("PRAGMA user_version").Scan(&v)
 	return v, err
