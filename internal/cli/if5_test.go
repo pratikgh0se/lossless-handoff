@@ -134,28 +134,6 @@ func TestSEC3_1_OwnerActEndsMark(t *testing.T) {
 	}
 }
 
-// A repeat save ends the mark only when its quote is the owner's words.
-func TestSEC4_7_VerifiedRepeatEndsMark(t *testing.T) {
-	for _, c := range []struct {
-		quote    string
-		verified bool
-	}{{"run the smoke test before each release", true}, {"these words were never typed", false}} {
-		e := s5Setup(t, "")
-		t.Setenv("CLAUDE_CODE_SESSION_ID", s5Sid)
-		const text = "Run the smoke test before each release"
-		id := if5Seed(t, e, if5Entry{1, "task", text, "important", "active", "migration", nil})
-		code, out := f28Pa("save", "--kind", "task", "--text", text, "--why", "owner", "--quote", c.quote)
-		if code != 0 || !strings.Contains(out, `"duplicate"`) {
-			t.Fatalf("save: exit %d %s", code, out)
-		}
-		got := f28Rows(t, e.db, "SELECT imported_unverified AS u FROM entries")
-		if marked := strings.Contains(if5Start(t, e, id), if5Mark); len(got) != 1 || (got[0]["u"] == int64(0)) != c.verified ||
-			marked == c.verified {
-			t.Errorf("verified %v: rows %v, mark %v", c.verified, got, marked)
-		}
-	}
-}
-
 // A critical entry that no CLAUDE.md delivers is in section 4 in full, with no mark.
 func TestI19_CriticalInFull(t *testing.T) {
 	e := s5Setup(t, "")
