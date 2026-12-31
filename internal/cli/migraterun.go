@@ -564,27 +564,19 @@ func (a *app) importLedger(in ledgerImport) (ledgerResult, error) {
 		return res, err
 	}
 	res.Prefix = proj.Prefix
-	db, err := store.OpenProject(a.home, proj)
+	db, err := a.openImport(proj)
 	if err != nil {
 		return res, err
 	}
 	defer db.Close()
-	for _, ddl := range []string{store.FTSIfMissing, store.ImportSeenIfMissing} {
-		if _, err := db.Exec(ddl); err != nil {
-			return res, err
-		}
-	}
 	// Before the first entry, so that no save gets a number up to the floor.
 	if err := store.RaiseFloor(db, in.floor); err != nil {
 		return res, err
 	}
 
 	rows := a.rowsOf(proj, planned.Key, fresh, &res)
-	for i := 0; i < len(rows); i += batchSize {
-		batch := rows[i:min(i+batchSize, len(rows))]
-		if err := writeBatch(db, planned.Key, batch, in.renumber); err != nil {
-			return res, err
-		}
+	if err := writeBatches(db, planned.Key, rows, in.renumber); err != nil {
+		return res, err
 	}
 	// Count the imported entries from the file, not from memory, so that the
 	// 12.5 step 3 sum check sees a lost row.
@@ -592,11 +584,39 @@ func (a *app) importLedger(in ledgerImport) (ledgerResult, error) {
 		planned.Key).Scan(&res.Imported); err != nil {
 		return res, err
 	}
-	if res.NoLink, err = writeLinks(db, rows); err != nil {
+	if res.NoLink, err = writeLinks(db, planned.Key, rows); err != nil {
 		return res, err
 	}
 	return res, nil
 }
+
+// openImport opens a project file with the tables that an import needs.
+func (a *app) openImport(proj store.Project) (*sql.DB, error) {
+	db, err := store.OpenProject(a.home, proj)
+	if err != nil {
+		return nil, err
+	}
+	for _, ddl := range []string{store.FTSIfMissing, store.ImportSeenIfMissing} {
+		if _, err := db.Exec(ddl); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	return db, nil
+}
+
+// writeBatches writes the rows of a ledger in transactions of batchSize.
+func writeBatches(db *sql.DB, ledgerKey string, rows []entryRow, renumber bool) error {
+	for i := 0; i < len(rows); i += batchSize {
+		if err := writeBatch(db, ledgerKey, rows[i:min(i+batchSize, len(rows))], renumber); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lineSHA is the hash of import_seen, over the masked ledger line (12.5).
+func lineSHA(masked string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(masked))) }
 
 // rowsOf maps the accepted lines of a ledger and counts them in res.
 func (a *app) rowsOf(proj store.Project, key string, fresh *ledger, res *ledgerResult) []entryRow {
@@ -665,7 +685,8 @@ func (a *app) entryOf(proj store.Project, key string, l fileLine) (row entryRow,
 }
 
 // writeBatch writes up to 50 entries and their rows in one transaction. With
-// renumber each line gets a new number, and batch holds the new ids after it.
+// renumber each line gets a new number, else only a line whose number another
+// entry has (2.2); batch holds the new ids after it.
 func writeBatch(db *sql.DB, ledgerKey string, batch []entryRow, renumber bool) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -673,13 +694,12 @@ func writeBatch(db *sql.DB, ledgerKey string, batch []entryRow, renumber bool) e
 	}
 	defer tx.Rollback()
 	for i, r := range batch {
-		old, num := fmt.Sprintf("D%d", r.num), int64(r.num)
-		if renumber {
-			if r.id, num, err = store.NextEntryID(tx); err != nil {
-				return err
-			}
-			batch[i].id = r.id
+		old := fmt.Sprintf("D%d", r.num)
+		var num int64
+		if r.id, num, err = entryNumber(tx, r, renumber); err != nil {
+			return err
 		}
+		batch[i].id = r.id
 		var statusSource any
 		if r.statusSource != "" {
 			statusSource = r.statusSource
@@ -702,7 +722,7 @@ func writeBatch(db *sql.DB, ledgerKey string, batch []entryRow, renumber bool) e
 			return err
 		}
 		if _, err := tx.Exec("INSERT INTO import_seen (ledger_key, old_id, line_sha) VALUES (?, ?, ?)",
-			ledgerKey, old, fmt.Sprintf("%x", sha256.Sum256([]byte(r.raw)))); err != nil {
+			ledgerKey, old, lineSHA(r.raw)); err != nil {
 			return err
 		}
 		if r.source != "" {
@@ -721,13 +741,24 @@ func writeBatch(db *sql.DB, ledgerKey string, batch []entryRow, renumber bool) e
 	return tx.Commit()
 }
 
-// writeLinks writes the replaces links of a ledger after its last entry. It
-// returns the number of sup lines that got no link.
-func writeLinks(db *sql.DB, rows []entryRow) (none int, err error) {
-	have := map[int]string{}
-	for _, r := range rows {
-		have[r.num] = r.id
+// entryNumber is the id and number of the entry of r: the number of its line,
+// or the next free one.
+func entryNumber(tx *sql.Tx, r entryRow, renumber bool) (string, int64, error) {
+	if !renumber {
+		if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM entries WHERE num = ?)", r.num).Scan(&renumber); err != nil {
+			return "", 0, err
+		}
 	}
+	if renumber {
+		return store.NextEntryID(tx)
+	}
+	return r.id, int64(r.num), nil
+}
+
+// writeLinks writes the replaces links of the new rows of a ledger after its
+// last entry; it finds D<m> through import_map. It returns the number of sup
+// lines that got no link.
+func writeLinks(db *sql.DB, ledgerKey string, rows []entryRow) (none int, err error) {
 	tx, err := db.Begin()
 	if err != nil {
 		return 0, err
@@ -737,10 +768,14 @@ func writeLinks(db *sql.DB, rows []entryRow) (none int, err error) {
 		if r.by == 0 {
 			continue
 		}
-		newer, ok := have[r.by]
-		if !ok || r.by == r.num {
+		var newer string
+		err := tx.QueryRow("SELECT new_id FROM import_map WHERE ledger_key = ? AND old_id = ?",
+			ledgerKey, fmt.Sprintf("D%d", r.by)).Scan(&newer)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && r.by == r.num) {
 			none++
 			continue
+		} else if err != nil {
+			return 0, err
 		}
 		if _, err := tx.Exec(`INSERT INTO links (from_id, to_id, type, created_at, source)
 			VALUES (?, ?, 'replaces', ?, 'migration')`, newer, r.id, r.changedAt); err != nil {
@@ -839,12 +874,41 @@ func (a *app) finishRun(sha, from string, backup map[string]any, results []ledge
 	if err := a.writeFile(path, append(data, '\n')); err != nil {
 		return err
 	}
+	a.logLedgers(results)
+	return nil
+}
+
+// logLedgers writes one migrate log line per ledger.
+func (a *app) logLedgers(results []ledgerResult) {
 	for _, r := range results {
 		a.logEvent("migrate", map[string]any{"ledger": r.Key, "prefix": r.Prefix, "status": r.Status, "sha256": r.SHA,
 			"lines": r.Lines, "parsed": r.Parsed, "imported": r.Imported, "unparsed": r.Unparsed,
 			"duplicates": r.Duplicates, "cut": r.Cut, "no_link": r.NoLink, "no_source": r.NoSource})
 	}
-	return nil
+}
+
+// finishedRuns reads migrate/run.json: the count of finished imports and their
+// ledger objects, in run order.
+func (a *app) finishedRuns() (runs int, ledgers []json.RawMessage, err error) {
+	ledgers = []json.RawMessage{}
+	data, err := os.ReadFile(filepath.Join(a.home, "migrate", "run.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, ledgers, nil
+	} else if err != nil {
+		return 0, nil, err
+	}
+	var rec struct {
+		Runs []struct {
+			Ledgers []json.RawMessage `json:"ledgers"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return 0, nil, err
+	}
+	for _, r := range rec.Runs {
+		ledgers = append(ledgers, r.Ledgers...)
+	}
+	return len(rec.Runs), ledgers, nil
 }
 
 // migrateCmd is the entry of `pa migrate`. It refuses `run` in a chat (11.5
@@ -893,22 +957,8 @@ func (a *app) notBuilt(args []string, later ...string) (bool, error) {
 
 // migrateStatus is `pa migrate status` (P15). It writes no store row.
 func (a *app) migrateStatus() error {
-	ledgers, runs := []json.RawMessage{}, 0
-	data, err := os.ReadFile(filepath.Join(a.home, "migrate", "run.json"))
-	if err == nil {
-		var rec struct {
-			Runs []struct {
-				Ledgers []json.RawMessage `json:"ledgers"`
-			} `json:"runs"`
-		}
-		if err := json.Unmarshal(data, &rec); err != nil {
-			return err
-		}
-		runs = len(rec.Runs)
-		for _, r := range rec.Runs {
-			ledgers = append(ledgers, r.Ledgers...)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	runs, ledgers, err := a.finishedRuns()
+	if err != nil {
 		return err
 	}
 
