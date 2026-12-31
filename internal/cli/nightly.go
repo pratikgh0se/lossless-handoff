@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"errors"
 	"flag"
+	"fmt"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
@@ -10,13 +12,20 @@ import (
 // spoolLimit is the spool files one non-hook process replays (2.1).
 const spoolLimit = 200
 
-// markDays is how long a compact_marks row is kept (9.7 rule 2).
-const markDays = 30
+// purgeDays is how long the words of an owner input and a compact_marks row are
+// kept (G.1, 9.7 rule 2).
+const purgeDays = 30
 
 // skippedParts are the nightly parts (G.1) that this stage does not build.
-var skippedParts = []string{"question_normalisation",
-	"backup", "delivery_check", "view_refresh", "purges", "gate2_checker"}
+var skippedParts = []string{"question_normalisation", "delivery_check", "view_refresh", "gate2_checker"}
 
+type nightStep struct {
+	name string
+	run  func() error
+}
+
+// nightly runs each step, also after a step with an error. It logs each error
+// and returns all of them.
 func (a *app) nightly(args []string) error {
 	flags := flag.NewFlagSet("nightly", flag.ContinueOnError)
 	noBackup := flags.Bool("no-backup", false, "")
@@ -24,57 +33,73 @@ func (a *app) nightly(args []string) error {
 	if err != nil {
 		return err
 	}
-	// Backups are not built, so a run that expects one is refused.
-	if len(rest) > 0 || !*noBackup {
-		return usageError("usage: pa nightly --no-backup")
+	if len(rest) > 0 {
+		return usageError("usage: pa nightly [--no-backup]")
 	}
-	if err := a.recoverClaims(); err != nil {
-		return err
+	backedUp := false // a complete set of this run; only then the purges run
+	var failed []error
+	for _, step := range a.nightSteps(!*noBackup, &backedUp) {
+		if err := step.run(); err != nil {
+			a.logEvent("error", map[string]any{"step": step.name, "message": err.Error()})
+			failed = append(failed, fmt.Errorf("%s: %w", step.name, err))
+		}
 	}
-	if err := store.SweepClaimLocks(a.home); err != nil {
-		return err
+	skipped := skippedParts
+	if *noBackup {
+		skipped = append(skipped, "backup")
 	}
-	if err := store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent); err != nil {
-		return err
+	if !backedUp {
+		skipped = append(skipped, "purges")
 	}
-	// After the replay, so that a mark that waited in the spool is purged too.
-	if err := a.purgeMarks(); err != nil {
-		return err
-	}
-	// After the replay, which can make provisional chains.
-	if err := a.repairChains(); err != nil {
-		return err
-	}
-	if err := a.missedDistill(); err != nil {
-		return err
-	}
-	if err := a.deferredQuestions(); err != nil {
-		return err
-	}
-	if err := a.syncMD(); err != nil {
-		return err
-	}
-	if err := a.levelSweep(); err != nil {
-		return err
-	}
-	// After the other parts, so that a long index run delays none of them.
-	if err := a.indexCatchUp(); err != nil {
-		return err
-	}
-	for _, part := range skippedParts {
+	for _, part := range skipped {
 		a.logEvent("nightly_part_skipped", map[string]any{"part": part})
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
-// purgeMarks deletes the compact_marks rows that are more than markDays old. The
-// stored time form sorts as text.
-func (a *app) purgeMarks() error {
+// nightSteps are the built steps of G.1 in their order. The backup step sets
+// backedUp.
+func (a *app) nightSteps(backup bool, backedUp *bool) []nightStep {
+	return []nightStep{
+		{"claim_recovery", a.recoverClaims},
+		{"claim_locks", func() error { return store.SweepClaimLocks(a.home) }},
+		{"spool_replay", func() error { return store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent) }},
+		// After the replay, which can make provisional chains.
+		{"chain_repair", a.repairChains},
+		{"missed_distill", a.missedDistill},
+		{"deferred_questions", a.deferredQuestions},
+		{"backup", func() (err error) {
+			if backup {
+				*backedUp, err = a.backupStores()
+			}
+			return err
+		}},
+		{"md_sync", a.syncMD},
+		{"level_sweep", a.levelSweep},
+		// After the replay, so that a record that waited in the spool is purged too.
+		{"purges", func() error {
+			if !*backedUp {
+				return nil
+			}
+			return a.purge()
+		}},
+		// After the other parts, so that a long index run delays none of them.
+		{"index_catch_up", a.indexCatchUp},
+	}
+}
+
+// purge empties the words of the owner inputs and deletes the compact_marks rows
+// that are more than purgeDays old. The stored time form sorts as text.
+func (a *app) purge() error {
 	db, err := store.OpenWrite(store.Path(a.home, "common"))
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	_, err = db.Exec("DELETE FROM compact_marks WHERE ts < ?", a.now.AddDate(0, 0, -markDays).Format(logx.TimeFormat))
+	limit := a.now.AddDate(0, 0, -purgeDays).Format(logx.TimeFormat)
+	if _, err := db.Exec("UPDATE owner_inputs SET words = '' WHERE ts < ? AND words <> ''", limit); err != nil {
+		return err
+	}
+	_, err = db.Exec("DELETE FROM compact_marks WHERE ts < ?", limit)
 	return err
 }
