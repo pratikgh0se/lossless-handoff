@@ -70,7 +70,7 @@ Cost note (v5: distiller cap 100 calls per day; same-day alert when week 1 passe
 Note: today a compaction makes you wait a median 14.7 s for two Sonnet calls. Plot Armor removes that.
 
 ## Section 4: Parts (layered stack, top to bottom)
-1. Surfaces: chat sentences ("make D42 critical"), in-chat pane, status line, /pa command.
+1. Surfaces: chat sentences ("make D42 critical"), in-chat pane (stage S10, after the switch), status line, /pa command.
 2. Claude Code hooks: SessionStart (start + compact), UserPromptSubmit, PostToolUse (+ failure; code only) for key moments, PreCompact, SessionEnd. PreToolUse (v5) runs as depth only: a guard against tool calls aimed at Plot Armor and the brief id check at subagent launch; it injects no context.
 3. `pa` binary (Go, one static file): ingest, key-moment triggers, distiller jobs (detached), verifier, selector, recall, CLI, pane data.
 4. Store (v5): one SQLite file per project (entries, quotes and sources, links, projects, conflicts) + one common file (all-project entries and the machine-wide chat state: sessions, chains, owner inputs, receipts, jobs) + one recall index per project (full-text search, plus meaning vectors through local Ollama bge-m3 as a fallback; no vector database). Transcripts stay as the lossless source; entries point to the source message ids.
@@ -119,6 +119,7 @@ Note (v5): general-purpose subagents load the project CLAUDE.md and its imports 
 
 ## Section 9: You in control (mock of pane + status line)
 Pane mock (static drawing, labelled "mock"): header "example-app · 4 critical · 1 conflict"; a conflict card "D131 vs D120: new says X, old says Y (why: ...)" with buttons "Keep old" / "Use new"; list rows grouped Critical / Important / Normal with ids; a row action "Change priority", "End".
+Stage (2026-12-29): the pane and its undo are stage S10, after the switch. Until then you use chat sentences, `/pa` and pop-ups, and there is no undo of a confirm, a reject or a conflict answer.
 Pane rule (v5): the pane acts only on normal and important entries; each action is shown and can be undone; it still resolves a conflict between two such entries; critical rows show "Pop-up only"; the mock conflict is D131 vs D17.
 Status line mock: "PA · 4 critical · 1 conflict waiting".
 Chat examples: "make D42 critical", "end D17", "show the UI decisions", "do handoff", `/pa handoff` (on demand: updates the store note and replies with a paste-ready prompt).
@@ -156,10 +157,9 @@ Diagram: 6 boxes in a row (backup, import, you review active projects, Fable pas
 5. GATE 1 "Built right": blind tests pass; planted-bug catch >= 90%.
 6. GATE 2 "Runs right": runtime invariants report 0 violations (no archived entry injected; subagent gets 0 chars; block under 9,900; every rule has a verified quote, except imported entries; no silent conflict resolve; no secret stored; session continuation).
 7. STAGE 1 replays on your history ($0 + under $5) + GATE 3 "Captures right": counts wrong AND missed entries (capture recall on the 11 cases and known rule set); 0 wrong critical entries.
-8. STAGE 2 small behaviour benchmark (cost confirmed with you first; tests the `pa save` path and one rule delivered at the start, checked ~150k tokens later) + GATE 4 "Test is valid": proof that compactions happened and hooks fired; perfect-memory and no-memory controls behave; no tamper.
-9. KILL RULE check (section 13).
-10. Ship to your machine -> STAGE 3: 3 weeks live + GATE 5 "Works live": receipts, 0 invariant violations, false alarms counted.
-11. KILL RULE check (section 13) -> public later (polish install, consent, docs).
+8. Ship to your machine, without the pane (it is stage S10, after the switch), after gates 1 to 3, a rehearsal on a copy and 7 days of capture (your decision of 2026-12-29) -> STAGE 3: 3 weeks live + GATE 5 "Works live": receipts, 0 invariant violations, false alarms counted.
+9. During live use, STAGE 2: small behaviour benchmark (cost confirmed with you first; tests the `pa save` path and one rule delivered at the start, checked ~150k tokens later) + GATE 4 "Test is valid": proof that compactions happened and hooks fired; perfect-memory and no-memory controls behave; no tamper.
+10. KILL RULE check with both results (section 13) -> public later (polish install, consent, docs).
 Rule on every arrow: correctness is checked at every gate. A fail goes back to the builder with filtered failure text only; points never count without the gates. Fable code review + blind review before every merge.
 
 ## Section 13: Proof and the kill rule
