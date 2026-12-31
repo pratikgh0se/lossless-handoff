@@ -139,9 +139,10 @@ func (a *app) ownerTarget(c *textrules.Command, chain, id string) (path string, 
 	for _, p := range projects {
 		keys = append(keys, p.key)
 	}
-	held := 0 // files of the scope set with this number
+	held, inScope := 0, false // held: files of the scope set with this number
 	for _, k := range keys {
 		file := store.Path(a.home, k)
+		inScope = inScope || k == key
 		if !slices.Contains(a.files, file) {
 			continue
 		}
@@ -151,7 +152,7 @@ func (a *app) ownerTarget(c *textrules.Command, chain, id string) (path string, 
 		}
 		held += min(len(rows), 1)
 	}
-	c.Shared = held > 1
+	c.Shared = held > 1 || !inScope
 	return store.Path(a.home, key), nil
 }
 
@@ -183,6 +184,9 @@ func (a *app) quotedWords(chain, quote string, c textrules.Command) (in owner.In
 // claim the owner input, edit, finish. After a refusal or a full level nothing
 // changed and nothing is used.
 func (a *app) consume(o ownerOrder, edit editFunc) error {
+	if err := a.stillHere(o.id); err != nil {
+		return err
+	}
 	common, err := store.OpenWrite(store.Path(a.home, "common"))
 	if err != nil {
 		return err
@@ -230,6 +234,20 @@ func (a *app) consume(o ownerOrder, edit editFunc) error {
 		return errors.New("the claim was lost before the finish step")
 	}
 	return nil
+}
+
+// stillHere refuses an entry with a move that stopped between its writes:
+// recovery finishes it, and the copy would not get the change.
+func (a *app) stillHere(id string) error {
+	files, err := store.Files(a.home, a.logEvent) // a stopped move can have made a file
+	if err != nil {
+		return err
+	}
+	stopped, err := store.StoppedWrite(a.home, files, id)
+	if err == nil && stopped {
+		err = refusal("not_active")
+	}
+	return err
 }
 
 // end is `pa end <id> [--quote q]`.

@@ -105,6 +105,37 @@ func TestR_pa_106_EndRefusesAndChangesNothing(t *testing.T) {
 	}
 }
 
+// A model that names another entry with the same number gets no use of the words.
+func TestR_pa_189_AnEntryOfAnotherProjectNeedsItsPrefix(t *testing.T) {
+	w := endWorld(t)
+	cd := w.addCD()
+	w.targetEntry(cd, 17, "active", "use tabs")
+	w.exec(cd, "UPDATE entries SET id = 'CD-D17', project_id = 3 WHERE num = 17")
+	w.input("prompt:a", "typed", "end D17", "", 0)
+	w.refused("ambiguous_owner_words", "end", "CD-D17", "--quote", "end D17")
+	w.refused("ambiguous_owner_words", "end", "CD-D17")
+	w.input("prompt:b", "typed", "end CD-D17", "", 0)
+	if code, got, errs := w.pa("end", "CD-D17", "--quote", "end CD-D17"); code != 0 || got["status"] != "applied" {
+		t.Fatal(code, got, errs)
+	}
+}
+
+func TestR_pa_106_AnEntryOfAStoppedMoveWaitsForRecovery(t *testing.T) {
+	w := endWorld(t)
+	cd := w.addCD()
+	w.targetEntry(cd, 1, "active", "use pytest")
+	w.exec(cd, `INSERT INTO links (from_id, to_id, type, created_at, source)
+		VALUES ((SELECT id FROM entries), 'AB-D17', 'replaces', 'now', 'move:C1')`)
+	w.exec(w.common, `INSERT INTO consumed (source_id, command, target, ts, state, claim)
+		VALUES ('prompt:m', 'answer', '*', '2026-12-02T10:00:00.000Z', 'claimed', 'C1')`)
+	t.Setenv("PA_NOW", "2026-12-02T10:00:10Z") // recovery does not run yet
+	w.input("prompt:e", "typed", "end D17", "", 0)
+	w.refused("not_active", "end", "AB-D17", "--quote", "end D17")
+	if s := w.statusOf(w.ab, "AB-D17"); s != "active important -" {
+		t.Fatal(s)
+	}
+}
+
 func TestR_pa_106_ACriticalEntryStaysWithoutAPopup(t *testing.T) {
 	w := endWorld(t)
 	w.exec(w.ab, "UPDATE entries SET priority = 'critical' WHERE id = 'AB-D17'")
