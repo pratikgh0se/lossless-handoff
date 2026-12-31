@@ -2,17 +2,19 @@ package cli
 
 // The end of `pa install --switch` (LLD 15.2 step 5 f to h): settings.json, md
 // sync, the state `live` and the report. It needs only install.json, the present
-// files and the mode, so it asks for no answer.
+// files and the mode, so it asks for no answer and also ends a resume.
 
 import (
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/mdsync"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
@@ -33,6 +35,8 @@ type switchRecord struct {
 	PA      string          `json:"pa"`
 	Old     []oldEntry      `json:"old_entries"`
 	Backups json.RawMessage `json:"switch_backups"`
+	// Question is the id of the operation question of the run that made the record.
+	Question string `json:"question"`
 }
 
 func (a *app) switchRecord() (rec switchRecord, err error) {
@@ -66,8 +70,9 @@ func (a *app) setRecord(key string, value any) error {
 	return a.writeFile(path, append(data, '\n'))
 }
 
-// finishSwitch ends a switch after the mode is live.
-func (a *app) finishSwitch() error {
+// finishSwitch ends a switch after the mode is live. extra holds what a resume
+// adds to the report.
+func (a *app) finishSwitch(extra map[string]any) error {
 	rec, err := a.switchRecord()
 	if err != nil {
 		return err
@@ -99,9 +104,11 @@ func (a *app) finishSwitch() error {
 	if err := switchStop("state"); err != nil {
 		return err
 	}
-	return a.reportSwitch(map[string]any{"status": "applied", "mode": "live", "settings": path,
+	out := map[string]any{"status": "applied", "mode": "live", "settings": path,
 		"diff":        unifiedDiff(p.before, p.after, "settings.json", "settings.json (after)"),
-		"status_line": p.statusLine, "md_files": files, "not_written": notWritten}, len(p.removed))
+		"status_line": p.statusLine, "md_files": files, "not_written": notWritten}
+	maps.Copy(out, extra)
+	return a.reportSwitch(out, len(p.removed))
 }
 
 // writeSwitchSettings is step (f): the new text is made from the present file,
@@ -225,11 +232,12 @@ func (a *app) switchMD() (files, notWritten []map[string]any, err error) {
 
 // syncResult syncs one file and gives its state, or why it has none.
 func (a *app) syncResult(t mdTarget) string {
+	since := a.clock().Format(logx.TimeFormat) // an older row is of an earlier run
 	if err := a.syncFile(t); err != nil {
 		a.logEvent("error", map[string]any{"message": "md sync: " + err.Error()})
 		return err.Error()
 	}
-	rows, err := query(store.Path(a.home, "common"), "SELECT state FROM md_files WHERE path = ?", t.path)
+	rows, err := query(store.Path(a.home, "common"), "SELECT state FROM md_files WHERE path = ? AND synced_at >= ?", t.path, since)
 	if err != nil {
 		return err.Error()
 	}

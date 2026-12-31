@@ -17,7 +17,6 @@ import (
 
 	"github.com/pratikgh0se/lossless-handoff/internal/config"
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
-	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
@@ -38,25 +37,20 @@ type switchBackup struct {
 	Stores   string `json:"stores"`
 }
 
+// confirmSwitch is a confirmed run from step (a). lockedSwitch holds the lock.
 func (a *app) confirmSwitch(qid string) error {
-	// Of two runs at the same moment one waits here and then finds the switch open.
-	unlock, err := paths.Lock(filepath.Join(a.home, "migrate"))
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	run := &switchRun{qid: qid, asOf: a.clock()}
 	if err := a.switchChecks(run, nil); err != nil {
-		return err
+		return a.backToCapture(err)
 	}
 	news, err := a.switchDelta()
 	if err != nil {
-		return err
+		return a.backToCapture(err)
 	}
 	if err := a.switchChecks(run, news); err != nil {
-		return err
+		return a.backToCapture(err)
 	}
-	if _, err := a.goLive(); err != nil {
+	if _, err := a.goLive(run.qid); err != nil {
 		return err
 	}
 	if ok, err := a.consumeOperation(run.qid, run.op, run.asOf); err != nil {
@@ -65,7 +59,18 @@ func (a *app) confirmSwitch(qid string) error {
 		return errors.New("the answer of the switch is used")
 	}
 	a.logOperation(run.qid, run.op, "run")
-	return a.finishSwitch()
+	return a.finishSwitch(nil)
+}
+
+// backToCapture is a refusal of a run that found the state `switching` of a
+// killed run: the state goes back to `capture` (15.2). err stays as it is.
+func (a *app) backToCapture(err error) error {
+	if errors.Is(err, errRefused) && installState(a.home) == "switching" {
+		if failed := a.setRecord("state", "capture"); failed != nil {
+			return failed
+		}
+	}
+	return err
 }
 
 // switchChecks is one round of 15.2 step 5 (a). It changes nothing.
@@ -86,7 +91,8 @@ func (a *app) switchChecks(run *switchRun, news []string) error {
 		return a.refuse("op_not_confirmed", nil)
 	}
 	run.op = op
-	_, _, err = a.checkDoctor()
+	// A killed run leaves `switching`, and this run is its repair.
+	_, _, err = a.checkDoctor("switch_open")
 	return err
 }
 
@@ -171,8 +177,8 @@ func pendingReviews(files map[string]string) (map[string]string, error) {
 }
 
 // goLive is 15.2 step 5 (c) to (e) without the answer: the backups, the record
-// and the mode.
-func (a *app) goLive() (b switchBackup, err error) {
+// and the mode. The record holds the question qid, for a resume.
+func (a *app) goLive(qid string) (b switchBackup, err error) {
 	path, settings, err := readSettings()
 	if err != nil {
 		return b, err
@@ -197,7 +203,7 @@ func (a *app) goLive() (b switchBackup, err error) {
 	if err := switchStop("backups"); err != nil {
 		return b, err
 	}
-	if err := a.writeSwitching(b, settings); err != nil {
+	if err := a.writeSwitching(b, settings, qid); err != nil {
 		return b, err
 	}
 	if err := switchStop("record"); err != nil {
@@ -211,7 +217,7 @@ func (a *app) goLive() (b switchBackup, err error) {
 
 // writeSwitching puts install.json with the state `switching` in place of the
 // capture record, whose keys stay.
-func (a *app) writeSwitching(b switchBackup, settings []byte) error {
+func (a *app) writeSwitching(b switchBackup, settings []byte, qid string) error {
 	p, err := switchSettings(settings, "")
 	if err != nil {
 		return err
@@ -242,6 +248,7 @@ func (a *app) writeSwitching(b switchBackup, settings []byte) error {
 	}
 	record["state"], record["switched_at"] = "switching", a.now.Format(logx.TimeFormat)
 	record["switch_backups"], record["old_entries"], record["status_line_before"] = b, p.removed, statusLine
+	record["question"] = qid
 	if data, err = json.MarshalIndent(record, "", "  "); err != nil {
 		return err
 	}
