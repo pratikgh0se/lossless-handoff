@@ -915,7 +915,7 @@
     "s7-md-health",
     "s7-level-sweep"
    ],
-   "why": "Joined again: the whole work is estimated at 400 lines. They can be proved alone. The count of pairs reads the log lines of the level sweep.",
+   "why": "Joined again: the whole work is estimated at 400 lines. They can be proved alone. The count of pairs reads the log lines of the level sweep. R-pa-186 also marks the pair that a merge left (ADR-0024).",
    "est": 400
   },
   {
@@ -987,13 +987,14 @@
    "files": [
     "internal/cli/view.go",
     "internal/cli/nightly.go",
-    "internal/cli/nightbackup.go"
+    "internal/cli/nightbackup.go",
+    "internal/store/store.go"
    ],
    "needs": [
     "s9-delivery-check"
    ],
-   "why": "Last part. R-pa-39 is proved here: the delivery check is in the tree from part 1, and this part writes the views. Two lines more (ADR-0024): the words that the purge keeps, and a store file that is gone.",
-   "est": 390
+   "why": "Last part. R-pa-39 is proved here: the delivery check is in the tree from part 1, and this part writes the views. Two lines more (ADR-0024): the words that the purge keeps, and a store file that is gone or was made again.",
+   "est": 420
   },
   {
    "id": "s9-active-projects",
