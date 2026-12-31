@@ -61,8 +61,21 @@ func (a *app) leaveOut(from, key string) error {
 	return a.writeFile(a.leftOutPath(), data)
 }
 
-// currentPlan is the ledgers of from as they are now, each with its prefix.
+// currentPlan is the plan of from as `pa migrate plan` shows it: the ledgers and
+// the active projects.
 func (a *app) currentPlan(from string) (p plan, err error) {
+	if p, err = a.ledgerPlan(from); err != nil {
+		return p, err
+	}
+	roots, err := a.activeRoots(p.Ledgers)
+	for _, root := range roots {
+		p.Active = append(p.Active, owner.Mask(root))
+	}
+	return p, err
+}
+
+// ledgerPlan is the ledgers of from as they are now, each with its prefix.
+func (a *app) ledgerPlan(from string) (p plan, err error) {
 	entries, err := os.ReadDir(from) // sorted by name, so by key
 	if err != nil {
 		return p, err
@@ -96,7 +109,7 @@ func (a *app) newInPlan(sha, from string, imported map[string]string) ([]*ledger
 	if bad || p.From != owner.Mask(from) {
 		return nil, a.refuse("bad_from", nil)
 	}
-	now, err := a.currentPlan(from)
+	now, err := a.ledgerPlan(from)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +172,7 @@ func (a *app) newLedgers() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	now, err := a.currentPlan(from)
+	now, err := a.ledgerPlan(from)
 	if err != nil {
 		return nil, err
 	}

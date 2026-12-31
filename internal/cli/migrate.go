@@ -188,7 +188,7 @@ type plan struct {
 	From    string          `json:"from"`
 	Ledgers []*ledger       `json:"ledgers"`
 	Rules   []duplicateRule `json:"duplicate_rules"`
-	Active  []string        `json:"active_projects"` // 12.4, which this stage lacks
+	Active  []string        `json:"active_projects"` // 12.4
 	Fable   fablePass       `json:"fable_pass"`
 }
 
@@ -352,7 +352,11 @@ func (a *app) prefixes(ledgers []*ledger) error {
 
 func (p plan) markdown() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Migration plan\n\nFrom: %s\n\n", p.From)
+	fmt.Fprintf(&b, "# Migration plan\n\nFrom: %s\n\n## Active projects\n\n", p.From)
+	for _, root := range p.Active {
+		fmt.Fprintf(&b, "- %s\n", root)
+	}
+	fmt.Fprintln(&b)
 	for _, l := range p.Ledgers {
 		state := "included"
 		if !l.Included {
