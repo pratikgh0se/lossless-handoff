@@ -128,10 +128,8 @@ func (a *app) resumeSwitch() error {
 	if err := a.consumeRecorded(); err != nil {
 		return err
 	}
-	reason, err := a.lateDelta()
-	if err != nil {
-		return err
-	}
+	out, reason := a.lateDelta()
+	extra["delta"] = out
 	if reason != "" {
 		extra["delta_not_run"] = reason
 	}
@@ -161,20 +159,24 @@ func (a *app) consumeRecorded() error {
 	return err
 }
 
-// lateDelta runs the delta (12.5). Its refusal (a busy ledger) does not stop the
-// finish: it is not printed, and its reason is returned.
-func (a *app) lateDelta() (reason string, err error) {
+// lateDelta runs the delta (12.5). Nothing that goes wrong in it stops the finish,
+// because a stop here can leave both systems on for ever: a refusal (a busy
+// ledger) is not printed, and the reason of a refusal or an error is returned.
+func (a *app) lateDelta() (out deltaOutput, reason string) {
 	stdout := a.stdout
 	var printed bytes.Buffer
 	a.stdout = &printed
-	_, err = a.runDelta("")
+	out, err := a.runDelta("")
 	a.stdout = stdout
-	if !errors.Is(err, errRefused) {
-		return "", err
+	if err == nil {
+		return out, ""
 	}
-	var out struct {
+	var refused struct {
 		Reason string `json:"reason"`
 	}
-	err = json.Unmarshal(printed.Bytes(), &out)
-	return out.Reason, err
+	if errors.Is(err, errRefused) && json.Unmarshal(printed.Bytes(), &refused) == nil {
+		return out, refused.Reason
+	}
+	a.logEvent("error", map[string]any{"message": "delta of the switch: " + err.Error()})
+	return out, err.Error()
 }

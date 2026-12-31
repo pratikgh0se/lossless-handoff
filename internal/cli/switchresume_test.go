@@ -19,6 +19,7 @@ type srOutput struct {
 	DeltaNotRun  string           `json:"delta_not_run"`
 	Config       map[string]any   `json:"config"`
 	NotWritten   []map[string]any `json:"not_written"`
+	Delta        deltaOutput      `json:"delta"`
 }
 
 // srKill runs a confirmed switch that stops after the seam point, and gives the
@@ -225,6 +226,7 @@ func TestR_pa_168_TheDeltaRunsFirstAndItsQuestionsDoNotStop(t *testing.T) {
 	}
 	dAppend(t, "r-key", s9Line(2, "a late rule"))
 	rbExec(t, store.Path(x.home, "common"), "UPDATE questions SET answered_at = '2020-01-01T00:00:00.000Z' WHERE id = ?", qid)
+	rbExec(t, store.Path(x.home, "common"), "UPDATE owner_inputs SET ts = '2020-01-01T00:00:00.000Z' WHERE source_id = 'src-1'")
 	// The answer is old now: the resume needs no valid one.
 	old := switchStop
 	sfStop(t, func(after string) error {
@@ -235,6 +237,9 @@ func TestR_pa_168_TheDeltaRunsFirstAndItsQuestionsDoNotStop(t *testing.T) {
 	})
 	o := srResume(t, "--confirm", "01JX")
 	switchStop = old
+	if len(o.Delta.Ledgers) != 1 || o.Delta.Ledgers[0].Imported != 1 { // the report names what came late
+		t.Fatalf("%+v", o.Delta)
+	}
 	if o.DeltaNotRun != "" || xwUsed(t, x) != 1 || sfRecord(t, x)["state"] != "live" {
 		t.Fatalf("%+v used %d", o, xwUsed(t, x))
 	}
@@ -250,6 +255,46 @@ func TestR_pa_168_AUsedAnswerAndABusyLedgerDoNotStop(t *testing.T) {
 	o := srResume(t)
 	if o.DeltaNotRun != "ledger_busy" || xwUsed(t, x) != 1 || sfRecord(t, x)["state"] != "live" {
 		t.Fatalf("%+v", o)
+	}
+}
+
+// A ledger that cannot be read ends the delta with an error. The finish goes on,
+// or both systems stay on for ever.
+func TestR_pa_168_AnErrorOfTheDeltaDoesNotStop(t *testing.T) {
+	x := sfSetup(t, sfSettings, false)
+	srKill(t, x, "mode")
+	old := rereadLedger
+	t.Cleanup(func() { rereadLedger = old })
+	rereadLedger = func(string) ([]byte, error) { return nil, errors.New("disk error") }
+	dAppend(t, "r-key", s9Line(2, "two"))
+	o := srResume(t)
+	if !strings.Contains(o.DeltaNotRun, "disk error") || xwUsed(t, x) != 1 || sfRecord(t, x)["state"] != "live" {
+		t.Fatalf("%+v", o)
+	}
+	if _, data, err := readSettings(); err != nil || strings.Contains(string(data), "recall.py session-end") {
+		t.Fatalf("the 0.25 entries stay: %v %s", err, data)
+	}
+}
+
+// One pa hook is no memory system: the 0.25 entries stay.
+func TestR_pa_43_AnIncompleteHookSetStopsTheResume(t *testing.T) {
+	x := sfSetup(t, sfSettings, false)
+	srKill(t, x, "mode")
+	path, data, err := readSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := strings.Replace(string(data), " hook ", " hooks ", 1)
+	if broken == string(data) {
+		t.Fatal("no pa hook in the fixture")
+	}
+	s9Write(t, path, broken)
+	code, out := f28Pa("install", "--switch")
+	if code != exitRefused || !strings.Contains(out, "Plot Armor hooks are not in settings.json") {
+		t.Fatalf("exit %d %s", code, out)
+	}
+	if _, after, err := readSettings(); err != nil || string(after) != broken {
+		t.Fatalf("settings.json changed: %v %s", err, after)
 	}
 }
 
