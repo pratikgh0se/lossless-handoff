@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -224,11 +225,34 @@ type effect struct {
 	conflict         string    // how the conflict of the question closes, or ""
 	rest             []string  // the reasons still open
 	next             *question // and the question that asks them
+
+	// A level handler sets these.
+	before []target       // run before the file of the question: the target of a move (2.1)
+	write  editFunc       // the write in the file of the question; nil: entryWrites sets it
+	after  []target       // run after it: entries that the write archives in other files
+	out    map[string]any // more fields of the result
 }
 
-// effectOf gives the effect of an option. built is false for one that moves the
+// levelHandler gives the effect of an option that builtEffect does not do. It
+// starts from effect{status: q.state, priority: q.priority}. built false keeps
+// the refusal level_move_not_built.
+type levelHandler func(a *app, q *asked, option string) (e effect, built bool, err error)
+
+// levelEffects are the handlers by option label. Each file adds its own in init.
+var levelEffects = map[string]levelHandler{}
+
+// effectOf gives the effect of an option.
+func (a *app) effectOf(q *asked, option string) (effect, bool, error) {
+	e, built, err := a.builtEffect(q, option)
+	if h := levelEffects[option]; h != nil && !built && err == nil {
+		return h(a, q, option)
+	}
+	return e, built, err
+}
+
+// builtEffect is the effect of an option. built is false for one that moves the
 // entry to another level (rulings R8, R12).
-func (a *app) effectOf(q *asked, option string) (e effect, built bool, err error) {
+func (a *app) builtEffect(q *asked, option string) (e effect, built bool, err error) {
 	common := q.path == store.Path(a.home, "common")
 	e = effect{status: q.state, priority: q.priority}
 	switch option {
@@ -260,26 +284,33 @@ func (a *app) effectOf(q *asked, option string) (e effect, built bool, err error
 	case "Keep old":
 		e.status, e.conflict = "rejected", "keep_old"
 	case "Use new", "Keep both":
-		e.conflict = "keep_both"
-		if option == "Use new" {
-			e.conflict = "use_new"
-		}
-		if q.priority == "critical" {
-			e.rest = append(e.rest, "critical")
-		}
-		if common {
-			e.rest = append(e.rest, "all")
-		}
-		if slices.Contains(q.reasons, "flag") {
-			e.rest = append(e.rest, "flag")
-		}
-		if len(e.rest) == 0 {
-			e.status = "active"
-		}
+		e = keepNew(q, e, option, common)
 	default:
 		return e, false, fmt.Errorf("option %q has no effect in this stage", option)
 	}
 	return e, true, nil
+}
+
+// keepNew is the effect of a conflict answer that keeps the new entry: the
+// reasons that stay are asked next.
+func keepNew(q *asked, e effect, option string, common bool) effect {
+	e.conflict = "keep_both"
+	if option == "Use new" {
+		e.conflict = "use_new"
+	}
+	if q.priority == "critical" {
+		e.rest = append(e.rest, "critical")
+	}
+	if common {
+		e.rest = append(e.rest, "all")
+	}
+	if slices.Contains(q.reasons, "flag") {
+		e.rest = append(e.rest, "flag")
+	}
+	if len(e.rest) == 0 {
+		e.status = "active"
+	}
+	return e
 }
 
 // reask builds the question for the reasons that stay after a conflict answer,
@@ -462,6 +493,9 @@ func (a *app) answer(args []string) error {
 		return refuse("quote_not_found")
 	}
 	log["answer_source"] = match.SourceID
+	if match.Paste && match.Kind == "typed" { // pasted text answers no question
+		return refuse("quote_in_paste")
+	}
 	common := store.Path(a.home, "common")
 	in := owner.Input{SourceID: match.SourceID}
 	err = func() error {
@@ -519,11 +553,14 @@ func (a *app) answer(args []string) error {
 		return refuse("answer_mismatch")
 	}
 
+	var no refusal
 	eff, built, err := a.effectOf(q, option)
-	if err != nil {
+	switch {
+	case errors.As(err, &no):
+		return refuse(string(no))
+	case err != nil:
 		return err
-	}
-	if !built {
+	case !built:
 		return refuse("level_move_not_built")
 	}
 	if len(eff.rest) > 0 {
@@ -531,104 +568,94 @@ func (a *app) answer(args []string) error {
 			return err
 		}
 	}
-	reason, err := a.apply(q, eff, option, chain, *quote, in)
-	if err != nil {
+	if err := a.entryWrites(q, &eff, option); err != nil {
 		return err
 	}
-	if reason != "" {
-		return refuse(reason)
+	w := write{claim: store.NewULID(a.now), chain: chain, quote: *quote, now: a.now.Format(logx.TimeFormat), in: in}
+	err = a.apply(q, eff, option, w)
+	switch {
+	case errors.As(err, &no):
+		return refuse(string(no))
+	case err != nil:
+		return err
 	}
+	log["choice"] = option
+	return a.applied(q, eff, w, log)
+}
 
+// applied logs an applied answer and prints its result.
+func (a *app) applied(q *asked, eff effect, w write, log map[string]any) error {
 	prefix, _, _ := strings.Cut(q.entryID, "-")
-	log["project"], log["choice"] = prefix, option
+	log["project"] = prefix
 	a.logEvent("answer", log)
 	if eff.conflict != "" {
-		a.logEvent("conflict_close", map[string]any{"chain": chain, "project": prefix, "conflict_id": q.conflictID,
-			"new_id": q.entryID, "old_id": q.oldID, "close_source": in.SourceID})
+		a.logEvent("conflict_close", map[string]any{"chain": w.chain, "project": prefix, "conflict_id": q.conflictID,
+			"new_id": q.entryID, "old_id": q.oldID, "close_source": w.in.SourceID})
 	}
 	var next any
 	if eff.next != nil {
 		next = eff.next
-		a.logEvent("question", map[string]any{"chain": chain, "project": prefix, "question_id": eff.next.ID,
+		a.logEvent("question", map[string]any{"chain": w.chain, "project": prefix, "question_id": eff.next.ID,
 			"entry_id": q.entryID, "reasons": eff.next.Reasons})
 	}
-	return a.printJSON(map[string]any{"status": "applied", "question_id": q.id, "entry_id": q.entryID,
-		"transition": []string{q.state, eff.status}, "next_ask": next})
+	out := map[string]any{"status": "applied", "question_id": q.id, "entry_id": q.entryID,
+		"transition": []string{q.state, eff.status}, "next_ask": next}
+	maps.Copy(out, eff.out)
+	return a.printJSON(out)
 }
 
-// apply is the cross-file write of 2.1: claim the owner input, apply in each
-// target file, finish. A reason means that nothing changed.
-func (a *app) apply(q *asked, eff effect, option, chain, quote string, in owner.Input) (reason string, err error) {
-	now := a.now.Format(logx.TimeFormat)
-	claim := store.NewULID(a.now)
-	common, err := store.OpenWrite(store.Path(a.home, "common"))
-	if err != nil {
-		return "", err
-	}
-	defer common.Close()
-	// The lock tells recovery that this process still works on the claim (2.1).
-	release, unlock, err := store.LockClaim(a.home, claim)
-	if err != nil {
-		return "", err
-	}
-	defer unlock() // after an error the file stays, for recovery
-	res, err := common.Exec(`INSERT OR IGNORE INTO consumed (source_id, command, target, ts, state, claim)
-		VALUES (?, 'answer', '*', ?, 'claimed', ?)`, in.SourceID, now, claim)
-	if err != nil {
-		return "", err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return "", err
-	} else if n == 0 {
-		release()
-		return "quote_used", nil
-	}
+// refusal is the reason word of a refused answer. A handler or a target edit
+// returns it; nothing is consumed.
+type refusal string
 
-	// inFile runs one target transaction with its applied row.
-	inFile := func(path string, edit func(*sql.Tx) error) error {
-		db, err := store.OpenWrite(path)
-		if err != nil {
-			return err
-		}
-		defer db.Close()
-		tx, err := db.Begin()
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		if err := edit(tx); err != nil {
-			return err
-		}
-		if _, err := tx.Exec("INSERT INTO applied (claim, ts) VALUES (?, ?)", claim, now); err != nil {
-			return err
-		}
-		return tx.Commit()
-	}
+func (r refusal) Error() string { return string(r) }
 
+// write is what each edit of one applied answer gets.
+type write struct {
+	claim, chain, quote, now string    // now: the time of the claim
+	at                       time.Time // read after the lock of the file (F10-5)
+	in                       owner.Input
+}
+
+// editFunc writes in the transaction of one file.
+type editFunc func(*sql.Tx, write) error
+
+// target is the edit of one file. An answer has at most one for each file.
+type target struct {
+	path string
+	edit editFunc
+}
+
+// entryWrites sets the writes of an answer about an entry that no handler set.
+func (a *app) entryWrites(q *asked, eff *effect, option string) error {
+	if eff.write != nil {
+		return nil
+	}
 	// The file of the old entry of a "Use new", when it is another one.
 	oldPath := ""
 	if eff.conflict == "use_new" {
 		prefix, _, _ := strings.Cut(fmt.Sprint(q.oldID), "-")
 		key, err := a.projectKey(prefix)
 		if err != nil {
-			return "", err
+			return err
 		}
 		if key != "" {
 			oldPath = store.Path(a.home, key)
 		}
 	}
+	eff.write = writeEntry(q, *eff, option, oldPath == q.path)
+	if oldPath != "" && oldPath != q.path {
+		eff.after = append(eff.after, target{oldPath, func(tx *sql.Tx, w write) error {
+			return store.Retire(tx, fmt.Sprint(q.oldID), w.at, w.chain, w.in.SourceID)
+		}})
+	}
+	return nil
+}
 
-	closed := errors.New("question_closed") // another process was first
-	err = inFile(q.path, func(tx *sql.Tx) error {
-		at := a.clock() // read after the lock (F10-5)
-		res, err := tx.Exec(`UPDATE questions SET status = 'answered', answered_at = ?, answer = ?, answer_source = ?
-			WHERE id = ? AND status = 'pending'`, now, option, in.SourceID, q.id)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil || n == 0 {
-			return errors.Join(err, closed)
-		}
+// writeEntry writes the effect on the asked entry, its conflict and the old
+// entry of the same file (4.12).
+func writeEntry(q *asked, eff effect, option string, retireHere bool) editFunc {
+	return func(tx *sql.Tx, w write) error {
 		if option != "Keep as it is" {
 			hold := 0
 			if eff.next != nil {
@@ -636,71 +663,166 @@ func (a *app) apply(q *asked, eff effect, option, chain, quote string, in owner.
 			}
 			if _, err := tx.Exec(`UPDATE entries SET status = ?, priority = ?, hold = ?, changed_at = ?,
 				changed_chain = ?, status_source = ?, content_hash = ? WHERE id = ?`,
-				eff.status, eff.priority, hold, at.Format(logx.TimeFormat), chain, in.SourceID,
+				eff.status, eff.priority, hold, w.at.Format(logx.TimeFormat), w.chain, w.in.SourceID,
 				store.ContentHash(q.kind, q.body, q.why, eff.priority, eff.status, hold, q.rev), q.entryID); err != nil {
 				return err
 			}
 		}
 		// An accepted flagged entry has the owner's answer as a source (4.4).
 		if eff.status == "active" && option != "Keep as it is" && slices.Contains(q.reasons, "flag") {
-			if err := addSource(tx, q.entryID, quote, in.SourceID, in.Kind, true, now); err != nil {
+			if err := addSource(tx, q.entryID, w.quote, w.in.SourceID, w.in.Kind, true, w.now); err != nil {
 				return err
 			}
 			if _, err := tx.Exec("UPDATE entries SET trust = 'owner' WHERE id = ?", q.entryID); err != nil {
 				return err
 			}
 		}
-		if eff.conflict != "" {
-			if _, err := tx.Exec("UPDATE conflicts SET status = ?, closed_at = ?, close_source = ? WHERE id = ?",
-				eff.conflict, now, in.SourceID, q.conflictID); err != nil {
-				return err
-			}
+		if err := closeConflict(tx, q, eff.conflict, w); err != nil {
+			return err
 		}
-		if eff.conflict == "use_new" {
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO links (from_id, to_id, type, created_at, source)
-				VALUES (?, ?, 'replaces', ?, ?)`, q.entryID, q.oldID, now, in.SourceID); err != nil {
+		if eff.conflict == "use_new" && retireHere {
+			if err := store.Retire(tx, fmt.Sprint(q.oldID), w.at, w.chain, w.in.SourceID); err != nil {
 				return err
-			}
-			if oldPath == q.path {
-				if err := store.Retire(tx, fmt.Sprint(q.oldID), at, chain, in.SourceID); err != nil {
-					return err
-				}
 			}
 		}
 		if eff.next != nil {
-			return insertQuestion(tx, eff.next, q.entryID, nil, q.chain, now)
+			return insertQuestion(tx, eff.next, q.entryID, nil, q.chain, w.now)
 		}
 		return nil
-	})
-	if errors.Is(err, closed) {
-		if _, err := common.Exec("DELETE FROM consumed WHERE claim = ?", claim); err != nil {
-			return "", err
-		}
+	}
+}
+
+// closeConflict closes the conflict of the question, with the link of a "Use new".
+func closeConflict(tx *sql.Tx, q *asked, how string, w write) error {
+	if how == "" {
+		return nil
+	}
+	if _, err := tx.Exec("UPDATE conflicts SET status = ?, closed_at = ?, close_source = ? WHERE id = ?",
+		how, w.now, w.in.SourceID, q.conflictID); err != nil {
+		return err
+	}
+	if how != "use_new" {
+		return nil
+	}
+	_, err := tx.Exec(`INSERT OR IGNORE INTO links (from_id, to_id, type, created_at, source)
+		VALUES (?, ?, 'replaces', ?, ?)`, q.entryID, q.oldID, w.now, w.in.SourceID)
+	return err
+}
+
+// apply is the cross-file write of 2.1: claim the owner input, apply in each
+// target file, finish. After a refusal nothing changed.
+func (a *app) apply(q *asked, eff effect, option string, w write) error {
+	common, err := store.OpenWrite(store.Path(a.home, "common"))
+	if err != nil {
+		return err
+	}
+	defer common.Close()
+	// The lock tells recovery that this process still works on the claim (2.1).
+	release, unlock, err := store.LockClaim(a.home, w.claim)
+	if err != nil {
+		return err
+	}
+	defer unlock() // after an error the file stays, for recovery
+	res, err := common.Exec(`INSERT OR IGNORE INTO consumed (source_id, command, target, ts, state, claim)
+		VALUES (?, 'answer', '*', ?, 'claimed', ?)`, w.in.SourceID, w.now, w.claim)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
 		release()
-		return "question_closed", nil
+		return refusal("quote_used")
 	}
-	if err != nil {
-		return "", err // recovery releases or finishes the claim
-	}
-	if oldPath != "" && oldPath != q.path {
-		if err := inFile(oldPath, func(tx *sql.Tx) error {
-			return store.Retire(tx, fmt.Sprint(q.oldID), a.clock(), chain, in.SourceID) // read after the lock (F10-5)
-		}); err != nil {
-			return "", err
+
+	if done, err := a.applyFiles(q, eff, option, w); err != nil {
+		if done > 0 { // no refusal: something changed
+			return fmt.Errorf("recovery finishes the claim: %v", err)
 		}
+		var no refusal
+		if errors.As(err, &no) {
+			if _, err := common.Exec("DELETE FROM consumed WHERE claim = ?", w.claim); err != nil {
+				return err
+			}
+			release()
+		}
+		return err // else recovery releases the claim
 	}
-	res, err = common.Exec("UPDATE consumed SET state = 'done' WHERE claim = ?", claim)
+	res, err = common.Exec("UPDATE consumed SET state = 'done' WHERE claim = ?", w.claim)
 	if err != nil {
-		return "", err
+		return err
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return "", err
+		return err
 	}
 	release()
 	if n == 0 {
-		a.logEvent("claim_lost", map[string]any{"claim": claim})
-		return "", errors.New("the claim was lost before the finish step")
+		a.logEvent("claim_lost", map[string]any{"claim": w.claim})
+		return errors.New("the claim was lost before the finish step")
 	}
-	return "", nil
+	return nil
+}
+
+// applyFiles runs the edits in their order and gives how many of them committed.
+func (a *app) applyFiles(q *asked, eff effect, option string, w write) (done int, err error) {
+	answered := target{q.path, func(tx *sql.Tx, w write) error {
+		res, err := tx.Exec(`UPDATE questions SET status = 'answered', answered_at = ?, answer = ?, answer_source = ?
+			WHERE id = ? AND status = 'pending'`, w.now, option, w.in.SourceID, q.id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return errors.Join(err, refusal("question_closed")) // another process was first
+		}
+		if eff.write == nil {
+			return nil
+		}
+		return eff.write(tx, w)
+	}}
+	if len(eff.before) > 0 {
+		// A lost race must not leave a new entry with no owner, so one answer at
+		// a time tests the question and writes the targets.
+		unlock, err := a.lockMD("question " + q.id)
+		if err != nil {
+			return 0, err
+		}
+		defer unlock()
+		rows, err := query(q.path, "SELECT 1 FROM questions WHERE id = ? AND status = 'pending'", q.id)
+		if err != nil {
+			return 0, err
+		}
+		if len(rows) == 0 {
+			return 0, refusal("question_closed")
+		}
+	}
+	for _, t := range slices.Concat(eff.before, []target{answered}, eff.after) {
+		if err := a.inFile(t, w); err != nil {
+			return done, err
+		}
+		done++
+	}
+	return done, nil
+}
+
+// inFile runs one target transaction with its applied row.
+func (a *app) inFile(t target, w write) error {
+	db, err := store.OpenWrite(t.path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	w.at = a.clock() // read after the lock (F10-5)
+	if err := t.edit(tx, w); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("INSERT INTO applied (claim, ts) VALUES (?, ?)", w.claim, w.now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
