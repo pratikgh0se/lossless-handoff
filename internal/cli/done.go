@@ -256,29 +256,6 @@ func (a *app) doneCommand(o noteOrder) (c textrules.Command, err error) {
 	return c, nil
 }
 
-// quotedOrder is the command-quote rule with --quote (11.1): the quote locates
-// one of the last 10 confirmed owner inputs of the chain, and the tests run on
-// its full words. say is as of textrules.Quote.
-func (a *app) quotedOrder(chain, quote string, c textrules.Command) (in owner.Input, reason, say string, err error) {
-	match, found, err := a.scanner().Lookup(chain, quote)
-	if err != nil || !found {
-		return in, "quote_not_found", "", err
-	}
-	rows, err := query(store.Path(a.home, "common"), `SELECT words FROM (SELECT source_id, words FROM owner_inputs
-		WHERE chain = ? AND confirmed = 1 ORDER BY ts DESC, rowid DESC LIMIT 10) WHERE source_id = ?`, chain, match.SourceID)
-	switch {
-	case err != nil || len(rows) == 0:
-		return in, "quote_not_found", "", err
-	case match.Paste:
-		return in, "quote_in_paste", "", nil
-	}
-	words, _ := rows[0]["words"].(string)
-	if reason, say = textrules.Quote(words, c); reason == "" {
-		in.SourceID = match.SourceID
-	}
-	return in, reason, say, nil
-}
-
 // applyNoteClose is the cross-file write of 2.1: claim the owner input, close the
 // note in its file, finish. A refusal reason means that nothing changed.
 func (a *app) applyNoteClose(o noteOrder, in owner.Input) (reason string, err error) {
