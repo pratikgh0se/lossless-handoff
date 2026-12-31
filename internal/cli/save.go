@@ -151,14 +151,7 @@ func (a *app) save(args []string) error {
 	res := saveResult{Kind: s.kind, Priority: s.priority, Delivered: "never",
 		Verifier: verifier{Flags: []string{}, Meaning: "off"}}
 	if res.Priority == "" {
-		switch {
-		case s.kind == "rule" && textrules.Hard(s.quote):
-			res.Priority = "critical"
-		case s.kind == "rule" || s.kind == "decision":
-			res.Priority = "important"
-		default:
-			res.Priority = "normal"
-		}
+		res.Priority = defaultPriority(s.kind, s.quote)
 	}
 	chain := ""
 	// finish logs the one save line and prints the object. The log holds no text.

@@ -68,8 +68,8 @@ func (a *app) currentPlan(from string) (p plan, err error) {
 		return p, err
 	}
 	roots, err := a.activeRoots(p.Ledgers)
-	for _, root := range roots {
-		p.Active = append(p.Active, owner.Mask(root))
+	for _, r := range roots {
+		p.Active = append(p.Active, owner.Mask(r.root))
 	}
 	return p, err
 }
