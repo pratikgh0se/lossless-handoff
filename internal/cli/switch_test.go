@@ -28,13 +28,36 @@ const swSettings = `{"model": "m", "hooks": {
 
 const swRecord = `{"version":1,"mode":"capture","installed_at":"2026-12-01T12:00:00.000Z"}`
 
+// swPa is the program of the pa hooks: a file named pa in the HOME of the test.
+func swPa(t *testing.T) string {
+	t.Helper()
+	pa := filepath.Join(os.Getenv("HOME"), "pa")
+	if err := os.WriteFile(pa, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return pa
+}
+
+// swHooked is settings with the pa hooks, as the capture install adds them.
+func swHooked(t *testing.T, settings string) string {
+	t.Helper()
+	tree, err := parseOrdered([]byte(settings))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := addHooks(tree.(*omap), swPa(t)); err != nil {
+		t.Fatal(err)
+	}
+	return canonical(tree)
+}
+
 // swSetup is a capture install after one import of these ledger lines.
 func swSetup(t *testing.T, lines ...string) (e f28Env, path, prefix string) {
 	t.Helper()
 	e, path, prefix = dSetup(t, lines...)
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	s9Write(t, filepath.Join(e.home, "install.json"), swRecord)
-	s9Write(t, filepath.Join(e.claude, "settings.json"), swSettings)
+	s9Write(t, filepath.Join(e.claude, "settings.json"), swHooked(t, swSettings))
 	return e, path, prefix
 }
 

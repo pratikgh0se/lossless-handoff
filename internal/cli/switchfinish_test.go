@@ -126,7 +126,7 @@ type sfOutput struct {
 func sfSetup(t *testing.T, settings string, critical bool) xwEnv {
 	t.Helper()
 	x := xwSetup(t)
-	s9Write(t, sfPath(x), settings)
+	s9Write(t, sfPath(x), swHooked(t, settings))
 	if critical {
 		swCritical(t, x.f28Env, x.path, x.prefix)
 	}
@@ -189,6 +189,63 @@ func TestR_pa_42_ARefusedCheckChangesNothing(t *testing.T) {
 	xwRefused(t, x, qid, "doctor_failed")
 }
 
+func TestR_pa_42_NoPaHooksIsTheWrongStage(t *testing.T) {
+	for name, gone := range map[string]func(t *testing.T, x xwEnv){
+		"no pa hook": func(t *testing.T, x xwEnv) { s9Write(t, sfPath(x), sfSettings) },
+		"no settings.json": func(t *testing.T, x xwEnv) {
+			if err := os.Remove(sfPath(x)); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := sfSetup(t, sfSettings, true)
+			qid := xwAsk(t, x)
+			gone(t, x)
+			before := xwFiles(x)
+			for _, args := range [][]string{{"--switch"}, {"--switch", "--dry-run"}, {"--switch", "--confirm", qid}} {
+				code, out := f28Pa(append([]string{"install"}, args...)...)
+				if code != exitRefused || !strings.Contains(out, `"reason":"wrong_stage"`) {
+					t.Fatalf("%v: exit %d %s", args, code, out)
+				}
+			}
+			if !reflect.DeepEqual(before, xwFiles(x)) || xwUsed(t, x) != 0 || len(swQuestions(t, x.f28Env)) != 1 {
+				t.Fatal("something changed", xwFiles(x))
+			}
+		})
+	}
+	t.Run("the second round", func(t *testing.T) {
+		x := sfSetup(t, sfSettings, false)
+		qid := xwAsk(t, x)
+		dAppend(t, "r-key", s9Line(2, "two"))
+		xwDuringDelta(t, func() { s9Write(t, sfPath(x), sfSettings) })
+		code, out := xwConfirm(qid)
+		if code != exitRefused || !strings.Contains(out, `"reason":"wrong_stage"`) || xwUsed(t, x) != 0 ||
+			strings.Contains(xwFiles(x)[1], `"live"`) || xwFiles(x)[2] != xwRecord {
+			t.Fatalf("exit %d %s", code, out)
+		}
+	})
+}
+
+func TestR_pa_42_HooksThatGoDuringTheSwitchKeepTheOldOnes(t *testing.T) {
+	for _, seam := range []string{"mode", "temp"} { // before the write and during it
+		t.Run(seam, func(t *testing.T) {
+			x := sfSetup(t, sfSettings, false)
+			sfStop(t, func(after string) error {
+				if after == seam {
+					s9Write(t, sfPath(x), sfSettings)
+				}
+				return nil
+			})
+			o := sfRun(t, x, exitRefused)
+			if o.Status != "error" || !strings.Contains(o.Error, "Plot Armor hooks are not in settings.json") ||
+				o.State != "switching" || sfRecord(t, x)["state"] != "switching" || sfRead(t, sfPath(x)) != sfSettings {
+				t.Fatalf("%+v", o)
+			}
+		})
+	}
+}
+
 // A stop after each write shows that the mode is live before a 0.25 hook goes
 // out, so that one system is on at each moment.
 func TestR_pa_42_LiveModeIsSetBeforeTheOldHooksGo(t *testing.T) {
@@ -237,30 +294,11 @@ func TestR_pa_165_OnlyTheOldEntriesGoAndTheStatusLineIsSet(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o640 {
 		t.Fatal(info, err)
 	}
-	if got := sfRead(t, sfPath(x)); got != sfAfter {
+	if got := sfRead(t, sfPath(x)); got != swHooked(t, sfAfter) || !o.Doctor.OK {
 		t.Fatalf("settings:\n%s", got)
 	}
 	if o.Line != statusSet || o.Settings != sfPath(x) || !strings.Contains(o.Diff, `-            "command": "python3`) {
 		t.Fatalf("output %+v", o)
-	}
-}
-
-func TestR_pa_165_ThePaHooksOfTheCaptureInstallStay(t *testing.T) {
-	x := sfSetup(t, sfSettings, false)
-	pa := filepath.Join(t.TempDir(), "pa")
-	xwStub(t, pa, "1")
-	tree, err := parseOrdered([]byte(sfSettings))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := addHooks(tree.(*omap), pa); err != nil {
-		t.Fatal(err)
-	}
-	s9Write(t, sfPath(x), canonical(tree))
-	o := sfRun(t, x, 0)
-	got := sfRead(t, sfPath(x))
-	if !o.Doctor.OK || strings.Count(got, pa+" hook ") != len(hookEntries) || strings.Contains(got, "recall.py") {
-		t.Fatal(o.Doctor, got)
 	}
 }
 
@@ -277,6 +315,7 @@ func TestR_pa_165_AStatusLineOfAnotherProgramStays(t *testing.T) {
 func TestR_pa_165_NothingToChangeDoesNotWrite(t *testing.T) {
 	text := `{` + sfForeign + `"hooks":{}}`
 	x := sfSetup(t, text, false)
+	text = sfRead(t, sfPath(x))
 	sfStop(t, func(after string) error {
 		if after == "temp" {
 			t.Error("a write of settings.json")
@@ -291,12 +330,12 @@ func TestR_pa_165_NothingToChangeDoesNotWrite(t *testing.T) {
 func TestR_pa_165_ALinkStaysAndItsTargetIsWritten(t *testing.T) {
 	x := sfSetup(t, sfSettings, false)
 	target := filepath.Join(t.TempDir(), "real.json")
-	s9Write(t, target, sfSettings)
+	s9Write(t, target, swHooked(t, sfSettings))
 	if err := errors.Join(os.Remove(sfPath(x)), os.Symlink(target, sfPath(x))); err != nil {
 		t.Fatal(err)
 	}
 	sfRun(t, x, 0)
-	if link, err := os.Readlink(sfPath(x)); err != nil || link != target || sfRead(t, target) != sfAfter {
+	if link, err := os.Readlink(sfPath(x)); err != nil || link != target || sfRead(t, target) != swHooked(t, sfAfter) {
 		t.Fatal(link, err, sfRead(t, target))
 	}
 }
@@ -313,7 +352,7 @@ func TestR_pa_165_AChangeDuringTheWriteStartsItAgain(t *testing.T) {
 	sfStop(t, func(after string) error {
 		if after == "temp" {
 			if tries++; tries == 1 {
-				s9Write(t, sfPath(x), strings.Replace(sfAnother(1), "python3 /u/.claude/hooks/auto-recall.py", added, 1))
+				s9Write(t, sfPath(x), swHooked(t, strings.Replace(sfAnother(1), "python3 /u/.claude/hooks/auto-recall.py", added, 1)))
 			}
 		}
 		return nil
@@ -336,7 +375,7 @@ func TestR_pa_165_AChangeAtEachTryStopsAfter3NewStarts(t *testing.T) {
 	sfStop(t, func(after string) error {
 		if after == "temp" {
 			tries++
-			last = sfAnother(tries)
+			last = swHooked(t, sfAnother(tries))
 			s9Write(t, sfPath(x), last)
 		}
 		return nil
@@ -372,13 +411,13 @@ func TestR_pa_165_ASecondEndAddsNoEntryTwice(t *testing.T) {
 	x := sfSetup(t, sfSettings, false)
 	sfRun(t, x, 0)
 	first, line := sfCommands(t, x), sfRecord(t, x)["status_line_before"]
-	s9Write(t, sfPath(x), sfSettings)
+	s9Write(t, sfPath(x), swHooked(t, sfSettings))
 	a := rbApp(t)
 	a.stdout = &strings.Builder{}
 	if err := a.finishSwitch(); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(first, sfCommands(t, x)) || sfRead(t, sfPath(x)) != sfAfter ||
+	if !slices.Equal(first, sfCommands(t, x)) || sfRead(t, sfPath(x)) != swHooked(t, sfAfter) ||
 		!reflect.DeepEqual(line, sfRecord(t, x)["status_line_before"]) {
 		t.Fatal(sfCommands(t, x))
 	}
@@ -469,7 +508,7 @@ func TestR_pa_166_AFailedDoctorCheckDoesNotTakeTheSwitchBack(t *testing.T) {
 		return nil
 	})
 	o := sfRun(t, x, 0)
-	if o.Status != "applied" || o.Doctor.OK || sfRecord(t, x)["state"] != "live" || sfRead(t, sfPath(x)) != sfAfter {
+	if o.Status != "applied" || o.Doctor.OK || sfRecord(t, x)["state"] != "live" || sfRead(t, sfPath(x)) != swHooked(t, sfAfter) {
 		t.Fatalf("%+v", o)
 	}
 }

@@ -70,7 +70,9 @@ func (a *app) switchCmd(args []string) error {
 }
 
 // checkSwitchStage refuses a switch with no finished import or no capture
-// install. The resume and the repair of a switched install (15.2) go before
+// install: with no install.json, or with no pa hook in settings.json. A
+// settings.json that cannot be read, or a wrong set of hooks, is left to doctor.
+// The resume and the repair of a switched install (15.2) go before
 // checkStage, which refuses it as already_live.
 func (a *app) checkSwitchStage() error {
 	if err := a.checkStage(); err != nil {
@@ -80,6 +82,11 @@ func (a *app) checkSwitchStage() error {
 		return a.refuse("wrong_stage", nil)
 	} else if err != nil {
 		return err
+	}
+	if root, _, ok := readHookSettings(); ok {
+		if handlers, _ := paHandlers(root); len(handlers) == 0 {
+			return a.refuse("wrong_stage", nil)
+		}
 	}
 	return nil
 }

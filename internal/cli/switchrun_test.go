@@ -171,7 +171,7 @@ func TestR_pa_162_AnAnswerThatDoesNotFitIsRefused(t *testing.T) {
 	t.Run("the number of entries changed", func(t *testing.T) {
 		x := xwSetup(t)
 		qid := xwAsk(t, x)
-		s9Write(t, filepath.Join(x.claude, "settings.json"), "{}")
+		s9Write(t, filepath.Join(x.claude, "settings.json"), swHooked(t, "{}"))
 		xwRefused(t, x, qid, "op_not_confirmed")
 	})
 }
@@ -226,7 +226,7 @@ func TestR_pa_162_AndR_pa_163_TheSecondRound(t *testing.T) {
 		"new ledger": {ledger: []string{s9Line(1, "one"), s9Line(2, "two")}, want: "new_ledger", text: "two",
 			during: func(t *testing.T, x xwEnv) { s9Ledger(t, "z-new", x.root, s9Line(1, "more")) }},
 		"settings changed": {ledger: []string{s9Line(1, "one"), s9Line(2, "two")}, want: "op_not_confirmed", text: "two",
-			during: func(t *testing.T, x xwEnv) { s9Write(t, filepath.Join(x.claude, "settings.json"), "{}") }},
+			during: func(t *testing.T, x xwEnv) { s9Write(t, filepath.Join(x.claude, "settings.json"), swHooked(t, "{}")) }},
 		"doctor": {ledger: []string{s9Line(1, "one"), s9Line(2, "two")}, want: "doctor_failed", text: "two",
 			during: func(t *testing.T, x xwEnv) { xwStub(t, x.stub, "1.0.0") }},
 	} {
@@ -283,7 +283,7 @@ func TestR_pa_163_AnErrorInTheBackupsChangesNothing(t *testing.T) {
 func TestR_pa_164_BackupsRecordModeAndAnswer(t *testing.T) {
 	x := xwSetup(t)
 	statusLine := `{"type":"command",   "command": "their <line> & more"}`
-	settings := strings.Replace(swSettings, `"model": "m",`, `"model": "m", "statusLine": `+statusLine+`,`, 1)
+	settings := strings.Replace(swHooked(t, swSettings), `"model": "m",`, `"model": "m", "statusLine": `+statusLine+`,`, 1)
 	s9Write(t, filepath.Join(x.claude, "settings.json"), settings)
 	s9Write(t, filepath.Join(x.home, "config.json"), `{"mode":"capture","weekly_limit_tokens":7,"own_key":"kept"}`)
 	qid := xwAsk(t, x)
@@ -365,18 +365,15 @@ func xwCheckRecord(t *testing.T, x xwEnv, b switchBackup, statusLine string) {
 	}
 }
 
-func TestR_pa_164_NoSettingsFileAndNoStatusLine(t *testing.T) {
+func TestR_pa_164_NoStatusLine(t *testing.T) {
 	x := xwSetup(t)
-	if err := os.Remove(filepath.Join(x.claude, "settings.json")); err != nil {
-		t.Fatal(err)
-	}
 	xwRuns(t, xwAsk(t, x))
 	var rec map[string]any
 	if err := json.Unmarshal([]byte(xwFiles(x)[2]), &rec); err != nil {
 		t.Fatal(err)
 	}
 	line, has := rec["status_line_before"]
-	if !has || line != nil || rec["switch_backups"].(map[string]any)["settings"] != nil {
+	if !has || line != nil {
 		t.Fatalf("record %v", rec)
 	}
 }

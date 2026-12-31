@@ -116,6 +116,9 @@ func (a *app) writeSwitchSettings(pa string) (path string, p switchText, err err
 		if p, err = switchSettings(data, pa); err != nil {
 			return path, p, switchError(err.Error())
 		}
+		if !hasPaHook(data) { // without them the 0.25 entries are the only system
+			return path, p, switchError("the Plot Armor hooks are not in settings.json: run pa uninstall, then pa install --capture")
+		}
 		if p.before == p.after {
 			return path, p, nil
 		}
@@ -128,6 +131,16 @@ func (a *app) writeSwitchSettings(pa string) (path string, p switchText, err err
 		}
 	}
 	return path, p, switchError("settings_changed")
+}
+
+// hasPaHook reports a pa hook in a text that switchSettings has read.
+func hasPaHook(data []byte) bool {
+	var root map[string]any
+	if json.Unmarshal(data, &root) != nil {
+		return false
+	}
+	handlers, _ := paHandlers(root)
+	return len(handlers) > 0
 }
 
 // unchanged is the last check before the rename of settings.json.
