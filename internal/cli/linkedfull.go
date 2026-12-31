@@ -45,55 +45,89 @@ func (a *app) askLinkedFull(chain string, projects []scoped, parts startParts, e
 			}
 		}
 	}
+	var full []linkedFull
 	for _, p := range projects {
 		if k := counted[p.prefix]; k > 0 {
-			if err := a.makeLinkedFull(chain, p, k); err != nil {
-				a.logEvent("error", map[string]any{"message": "linked_full question: " + err.Error()})
-			}
+			full = append(full, linkedFull{p, k, fmt.Sprintf(`["linked_full","project:%d"]`, p.id)})
 		}
+	}
+	if err := a.makeLinkedFull(chain, full); err != nil {
+		a.logEvent("error", map[string]any{"message": "linked_full question: " + err.Error()})
 	}
 }
 
-// makeLinkedFull puts the question of the chain for the project p, with k
-// entries shown only as a count, into the common file, when it is due.
-func (a *app) makeLinkedFull(chain string, p scoped, k int) error {
+// linkedFull is a linked project with count entries shown only as a count, and
+// the stored reasons of its question.
+type linkedFull struct {
+	project scoped
+	count   int
+	reasons string
+}
+
+// makeLinkedFull puts the question of the chain for each project that is due
+// into the common file. The start hook has little time: each store file is read
+// one time for all projects.
+func (a *app) makeLinkedFull(chain string, full []linkedFull) error {
 	path := store.Path(a.home, "common")
-	reasons := []string{"linked_full", fmt.Sprintf("project:%d", p.id)}
-	reasonsJSON, _ := json.Marshal(reasons) // strings always encode
-	due := []any{chain, string(reasonsJSON), a.now.Add(-demoteAgain).Format(logx.TimeFormat)}
+	recent := a.now.Add(-demoteAgain).Format(logx.TimeFormat)
 	// Read first, so that most starts take no write lock.
-	rows, err := a.readQuery(path, "SELECT 1 WHERE "+linkedFullDue, due...)
-	if err != nil || len(rows) == 0 {
-		return err
+	var due []linkedFull
+	for _, f := range full {
+		rows, err := a.readQuery(path, "SELECT 1 WHERE "+linkedFullDue, chain, f.reasons, recent)
+		if err != nil {
+			return err
+		}
+		if len(rows) > 0 {
+			due = append(due, f)
+		}
+	}
+	if len(due) == 0 {
+		return nil
 	}
 	taken, err := a.askedBefore("")
 	if err != nil {
 		return err
 	}
-	id, tag := store.ULIDAfter(a.now, taken.newest), newTag(taken.tags)
-	// The name is a folder name: it is cleaned as other text that code takes.
-	name := cut(owner.Clean(owner.Printable(p.name, false)), nameCut)
-	text := fmt.Sprintf("The Plot Armor index of linked project %s does not fit in this chat "+
-		"(%d entries shown only as a count). Show the list now? [q:%s]", name, k, tag)
-	options, _ := json.Marshal([]string{"Show me the list", unlink + name, "Not now"})
-
 	db, err := store.OpenWriteWait(path, a.lockWait)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	// One statement: another hook cannot add a question between test and insert.
-	res, err := db.Exec(`INSERT INTO questions (id, tag, chain, reasons, strict, text, options, status, asked_at)
-		SELECT ?, ?, ?, ?, 0, ?, ?, 'pending', ? WHERE `+linkedFullDue, append([]any{id, tag, chain,
-		string(reasonsJSON), text, string(options), a.now.Format(logx.TimeFormat)}, due...)...)
+	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
+	defer tx.Rollback()
+	var made []map[string]any
+	for _, f := range due {
+		id, tag := store.ULIDAfter(a.now, taken.newest), newTag(taken.tags)
+		// The name is a folder name: it is cleaned as other text that code takes.
+		name := cut(owner.Clean(owner.Printable(f.project.name, false)), nameCut)
+		text := fmt.Sprintf("The Plot Armor index of linked project %s does not fit in this chat "+
+			"(%d entries shown only as a count). Show the list now? [q:%s]", name, f.count, tag)
+		options, _ := json.Marshal([]string{"Show me the list", unlink + name, "Not now"}) // strings always encode
+		// The test runs again: another hook can have asked since the read.
+		res, err := tx.Exec(`INSERT INTO questions (id, tag, chain, reasons, strict, text, options, status, asked_at)
+			SELECT ?, ?, ?, ?, 0, ?, ?, 'pending', ? WHERE `+linkedFullDue, id, tag, chain, f.reasons, text,
+			string(options), a.now.Format(logx.TimeFormat), chain, f.reasons, recent)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			continue
+		}
+		taken.add([]map[string]any{{"id": id, "tag": tag}})
+		made = append(made, map[string]any{"chain": chain, "project": f.project.prefix, "question_id": id,
+			"entry_id": "", "reasons": json.RawMessage(f.reasons)})
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
-	a.logEvent("question", map[string]any{"chain": chain, "project": p.prefix, "question_id": id,
-		"entry_id": "", "reasons": reasons})
+	for _, fields := range made {
+		a.logEvent("question", fields)
+	}
 	return nil
 }
 
