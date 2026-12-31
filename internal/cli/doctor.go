@@ -405,12 +405,25 @@ func (a *app) checkOwnerSkipped() check {
 	return newCheck("owner_input_skipped", "ok", "", "counts", counts)
 }
 
+// checkLevelDuplicate gives the pairs of the newest level sweep, and, while the
+// log holds no `level_sweep` line, the number of `level_duplicate` lines that
+// count (4.7). It never fails.
 func (a *app) checkLevelDuplicate() check {
-	n := 0
+	n, swept := 0, -1
 	a.logLines(func(m map[string]any) {
-		if m["ev"] == "level_duplicate" {
-			n++
+		switch m["ev"] {
+		case "level_duplicate":
+			if m["kept_critical"] != true {
+				n++
+			}
+		case "level_sweep":
+			if pairs, ok := m["pairs"].(float64); ok {
+				swept = int(pairs)
+			}
 		}
 	})
+	if swept >= 0 {
+		n = swept
+	}
 	return newCheck("level_duplicate", "ok", "", "count", n)
 }
