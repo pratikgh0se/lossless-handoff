@@ -8,10 +8,10 @@ No new interface is defined here. Section G.1 of `../lld.md` lists the commands.
 
 ## Requirements
 
-Three notes for each line:
+Notes for each line:
 - When a work was split, the last part keeps the old line. An earlier part keeps only its own lines, so the old line is not complete before the last part.
 - A test that needs a race, a kill or a long wait can use a pause variable (as `PA_MD_SYNC_PAUSE_MS`). Such a variable is a test tool and no behaviour of the product.
-- `pending`, `moot`, `applied` and the other state words have the meaning of `../lld.md`.
+- `pending`, `moot`, `applied` and the other state words have the meaning of `../lld.md`. A quoted question text leaves out the ` [q:{tag}]` at its end.
 
 R-pa-1: When an answer would put an entry above the size cap of its level, the program shall change no entry and make the `level_full` question; an answer to a question with no entry shall be stored one time. (LLD 3.3, 4.10 to 4.12)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_1(_|$)'`
@@ -48,7 +48,7 @@ R-pa-7: When the program makes a critical question, it shall name the md file th
   - Check: `grep -rqE 'func TestR_pa_7(_|\()' internal`
 
 
-R-pa-8: When an answer moves one entry to another level, the program shall write the entry in the target file, archive the old one with `moved_to`, and never leave both active, also after a kill between the two writes. (LLD 10.3, 2.1, 3.3, 4.12)
+R-pa-8: When an answer moves one entry to another level, the program shall write the entry in the target file, archive the old one with `moved_to`, and leave only the new one active; after a kill between the two writes the recovery shall do that. (LLD 10.3, 2.1, 3.3, 4.12)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_8(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_8(_|\()' internal`
 
@@ -68,7 +68,7 @@ R-pa-11: When git does not ignore `CLAUDE.local.md`, or an entry has an unsafe `
   - Check: `grep -rqE 'func TestR_pa_11(_|\()' internal`
 
 
-R-pa-12: When the owner picks a critical option in the pop-up, the program shall make the entry critical at that level; when the command returns, the md file shall hold its line, or start block section 4 shall hold it where 10.4 gives the file no line. (LLD 3.2, 3.3, 4.12, 10.4)
+R-pa-12: When the owner picks a critical option in the pop-up, the program shall make the entry critical at that level; in mode `live`, when the command returns, the md file shall hold its line, or start block section 4 shall hold it where 10.4 gives the file no line. (LLD 3.2, 3.3, 4.12, 10.4)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_12(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_12(_|\()' internal`
 
@@ -182,7 +182,7 @@ R-pa-34: When `pa install --capture` runs, the program shall set the mode and li
   - Check: `grep -rqE 'func TestR_pa_34(_|\()' internal`
 
 
-R-pa-35: When the night job runs, the program shall do its steps in the order of the design, and it shall purge only after a good backup of the same run. (LLD 2.1, 4.10, G.1)
+R-pa-35: When the night job runs, the program shall do its steps in the order of section G.1 (recovery, spool replay, chain repair and drain, question clean-up, missed distill jobs, index catch-up, deferred questions, backup, delivery check, md sync, level sweep, views, purges, gate 2 checker), and it shall purge only after a good backup of the same run. (LLD 2.1, 4.10, G.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_35(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_35(_|\()' internal`
 
@@ -251,7 +251,7 @@ R-pa-48: When the rehearsal runs on a copy of the store, the script shall do the
   - Check: `python3 tools/pa/test_rehearsal.py`
 
 
-R-pa-49: When the quote of `pa answer` locates a typed input of the owner that is paste-suspect, the program shall refuse the answer with the reason `quote_in_paste`, shall leave the question pending and shall change no row of a store file; the same words in a typed input that is not paste-suspect shall be accepted. (LLD 4.11, 4.3)
+R-pa-49: When the quote of `pa answer` locates a typed input of the owner that is paste-suspect, the program shall refuse the answer with the reason `quote_in_paste`, shall leave the question pending and shall change no entry and shall leave no `consumed` row; the same words in a typed input that is not paste-suspect shall be accepted. (LLD 4.11, 4.3)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_49(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_49(_|\()' internal`
 
@@ -271,7 +271,7 @@ R-pa-52: When the program refuses a change with `level_full`, it shall make one 
   - Check: `grep -rqE 'func TestR_pa_52(_|\()' internal`
 
 
-R-pa-53: When the owner answers a `level_full` question with `Show me the list`, the result shall list the entries of the full level, oldest first, and the open tasks that did not change for 14 days, and no entry shall change; `Not now` shall close the question and change nothing else; the typed words `yes`, `ok`, `okay`, `show me` and `list` shall count for `Show me the list`, and `no`, `not now` and `later` for `Not now`. (LLD 4.12, 4.11)
+R-pa-53: When the owner answers a `level_full` question with `Show me the list`, the result shall list the entries of the full level, oldest first, and the open tasks that did not change for 14 days, and no entry shall change; `Not now` shall close the question and change nothing else; the typed words `yes`, `ok`, `okay`, `show me` and `list` shall count for `Show me the list`, and `no`, `not now` and `later` for `Not now`, in each question that has these options. (LLD 4.12, 4.11)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_53(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_53(_|\()' internal`
 
@@ -281,7 +281,7 @@ R-pa-54: When an answer names a question that shows no entry text, the program s
   - Check: `grep -rqE 'func TestR_pa_54(_|\()' internal`
 
 
-R-pa-55: When `pa handoff done` or `pa handoff --withdraw` is refused, the result shall name the reason: `author_cannot_close` for the chat that wrote the note when it gives no words of the owner, `not_author` for a withdraw by another chat, `not_open` for a note that is not open, and `not_handoff` for an entry of another kind; a refusal shall change no row. (LLD 6.4, G.1)
+R-pa-55: When `pa handoff done` or `pa handoff --withdraw` is refused, the result shall name the reason: `author_cannot_close` for the chat that wrote the note when it gives no words of the owner, `not_author` for a withdraw by another chat, `not_open` for a note that is not open, and `not_handoff` for an entry of another kind; a refusal shall change no entry and no note. (LLD 6.4, G.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_55(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_55(_|\()' internal`
 
@@ -291,12 +291,12 @@ R-pa-56: When a handoff note is closed, the note shall have the state `done` wit
   - Check: `grep -rqE 'func TestR_pa_56(_|\()' internal`
 
 
-R-pa-57: When the owner ended the entry of an open handoff note, the next `pa handoff write` of the same chat and project shall make a new note, and the ended entry shall stay archived. (LLD 6.2, 3.1)
+R-pa-57: When the owner ended the entry of an open handoff note, the next `pa handoff write` of the same chat and project shall make a new note, shall set the old note to `done`, and the ended entry shall stay archived. (LLD 6.2, 3.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_57(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_57(_|\()' internal`
 
 
-R-pa-58: When a secret is split over two fields of `pa handoff write`, so that only the joined prompt shows it, the program shall refuse the write as for a secret in one field, and shall change no row. (LLD 6.2, 6.3)
+R-pa-58: When a secret is split over two fields of `pa handoff write`, so that only the joined prompt shows it, the program shall refuse the write as for a secret in one field, and shall change no entry and no note. (LLD 6.2, 6.3)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_58(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_58(_|\()' internal`
 
@@ -326,12 +326,12 @@ R-pa-63: When `pa save --priority critical` gets md-unsafe text, the program sha
   - Check: `grep -rqE 'func TestR_pa_63(_|\()' internal`
 
 
-R-pa-64: When the owner answers `Only this project` on an entry of the common file, the program shall write the entry into the file of the primary project of the chat that made it, with a new id, the same kind, text, why, priority, status and sources and the origin `move`, shall archive the old entry with `moved_to` as the new id, and shall close the question as answered; when that chat has no primary project, it shall refuse with `no_project`. (LLD 10.3, 4.12)
+R-pa-64: When the owner answers `Only this project` on an entry of the common file, the program shall write the entry into the file of the primary project of the chat that made it (for an entry of the distiller: the chat of its window), with a new id, the status active, the same kind, text, why, priority, trust, labels and sources and the origin `move`, so that `pa recall` finds the new entry, shall archive the old entry with `moved_to` as the new id, and shall close the question as answered; when that chat has no primary project, it shall refuse with `no_project`. (LLD 10.3, 4.12)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_64(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_64(_|\()' internal`
 
 
-R-pa-65: If the program is killed between the two writes of a move, then the next write command shall archive the old entry with `moved_to`; if another process closes the question before the move, then the move shall leave no new entry in the target file. (LLD 2.1, 4.11)
+R-pa-65: If the program is killed between the two writes of a move, then the first write command that starts when the claim is older than 30 s shall archive the old entry with `moved_to`; if another process closes the question before the move, then the move shall leave no new entry in the target file. (LLD 2.1, 4.11)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_65(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_65(_|\()' internal`
 
@@ -341,12 +341,12 @@ R-pa-66: When a move is applied, the log shall get one `move` line with the old 
   - Check: `grep -rqE 'func TestR_pa_66(_|\()' internal`
 
 
-R-pa-67: When the owner answers `Save for all projects` or `All projects, important` on an entry of a project file, the program shall move the entry into the common file after the `COMMON_MAX` check, with the priority of the option; a full level shall refuse the move with `level_full` and change nothing. (LLD 4.12, 10.3, 3.3)
+R-pa-67: When the target file of a move holds a duplicate of the entry or an entry that contradicts it, or the entry has a pending conflict question, the program shall refuse the move with `duplicate:<id>`, `conflicts_with:<id>` or `answer_needed`, shall leave the question pending and shall consume no input of the owner. (LLD 10.3, 4.10, G.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_67(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_67(_|\()' internal`
 
 
-R-pa-68: When the target file of a move holds a duplicate of the entry or an entry that contradicts it, or the entry has a pending conflict question, the program shall refuse the move with `duplicate:<id>`, `conflicts_with:<id>` or `answer_needed`, shall leave the question pending and shall consume no input of the owner. (LLD 10.3, 4.10, G.1)
+R-pa-68: When the owner answers `Save for all projects` or `All projects, important` on an entry of a project file, the program shall move the entry into the common file after the `COMMON_MAX` check, with the priority of the option; a full level shall refuse the move with `level_full` and change nothing. (LLD 4.12, 10.3, 3.3)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_68(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_68(_|\()' internal`
 
@@ -361,22 +361,22 @@ R-pa-70: When `pa show` gets the id of an entry that moved, it shall print the o
   - Check: `grep -rqE 'func TestR_pa_70(_|\()' internal`
 
 
-R-pa-71: When the old entry of an open conflict moved, the conflict shall stay open, `pa ask` shall print its question, and the answer `Use new` shall archive the moved copy; when the moved copy is no longer active or proposed, the program shall no longer show the question, and the next write to the file of the question shall make it `moot`. (LLD 4.10, 2.1)
+R-pa-71: When the old entry of an open conflict moved, the conflict shall stay open, `pa ask` shall print its question, and the answer `Use new` shall archive the moved copy (reject it if it is only proposed); when the moved copy is no longer active or proposed, the program shall no longer show the question, and the next write to the file of the question shall make it `moot`. (LLD 4.10, 2.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_71(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_71(_|\()' internal`
 
 
-R-pa-72: When the owner answers `Link {name}`, the chat shall get the project as its primary project if it has none, else as a linked project, the log shall get one `link` line, and the next start block of the chat shall name the project; `Do not link` shall give the project the role `declined` for this chat. (LLD 10.2, 4.12, 5.2, Appendix D)
+R-pa-72: When the owner answers `Link {name}`, the chat shall get the project as its primary project if it has none, else as a linked project, the log shall get one `link` line, and the header of the next start block shall name a primary project; `Do not link` shall give the project the role `declined` for this chat. (LLD 10.2, 4.12, 5.2, Appendix D)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_72(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_72(_|\()' internal`
 
 
-R-pa-73: When a typed answer to a link question is `yes`, `ok`, `okay` or `link`, the program shall take `Link {name}`; for `no`, `don't`, `do not link`, `don't link` or `no link` it shall take `Do not link`; an answer from another live chat shall be refused with `wrong_chain`. (LLD 4.11)
+R-pa-73: When a typed answer to a link question is `yes`, `ok`, `okay` or `link`, the program shall take `Link {name}`; for `no`, `don't`, `do not link`, `don't link` or `no link` it shall take `Do not link`; while the chat of the question is not dead, an answer from another chat shall be refused with `wrong_chain`. (LLD 4.11)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_73(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_73(_|\()' internal`
 
 
-R-pa-74: When the md file of a project or of the user is over 1 MB, md sync shall not read it, shall write nothing and shall set the state `write_failed`; the test for a stale file after a write command shall not read such a file either. (LLD 10.4)
+R-pa-74: When the md file of a project or of the user is over 1 MB (1,000,000 bytes), md sync shall not read it, shall write nothing and shall set the state `write_failed`; the test for a stale file after a write command shall not read such a file either. (LLD 10.4)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_74(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_74(_|\()' internal`
 
@@ -386,7 +386,7 @@ R-pa-75: When md sync writes or checks a section, the `md_sync` log line shall h
   - Check: `grep -rqE 'func TestR_pa_75(_|\()' internal`
 
 
-R-pa-76: When md sync runs for an md file and the folder of that file holds a regular file `.pa-md-*` that is older than 1 hour, md sync shall remove that file before its write; it shall not remove a younger file, a folder or a link of that name. (LLD 10.4)
+R-pa-76: When md sync runs for an md file and the folder of that file holds a regular file `.pa-md-*` that is older than 1 hour, md sync shall remove that file before its write; it shall not remove a younger file, a folder or a link of that name; in mode `capture`, under the scratch guard, after a refusal and after a lock timeout it shall remove no file. (LLD 10.4)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_76(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_76(_|\()' internal`
 
@@ -416,7 +416,7 @@ R-pa-81: When the owner picks `Save as critical` in the pop-up, the program shal
   - Check: `grep -rqE 'func TestR_pa_81(_|\()' internal`
 
 
-R-pa-82: When a critical answer would put the md lines of a level above its cap, the program shall refuse it with `level_full` and the `level`, shall leave the bytes of the md file as they are and shall leave the question pending. (LLD 3.3, 4.12)
+R-pa-82: When a critical answer would put the md lines of the project above `PROJECT_MD_MAX`, the program shall refuse it with `level_full` and the `level`, shall leave the bytes of the md file as they are and shall leave the question pending. (LLD 3.3, 4.12)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_82(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_82(_|\()' internal`
 
@@ -426,12 +426,12 @@ R-pa-83: When the owner picks `Save as critical` on a question whose text names 
   - Check: `grep -rqE 'func TestR_pa_83(_|\()' internal`
 
 
-R-pa-84: When the owner picks `All projects, critical`, the entry shall become active and critical in the common file after the `USER_MD_MAX` check, and its line shall go into the Plot Armor section of `$PA_CLAUDE_HOME/CLAUDE.md`; when the owner picks `Only this project, critical`, the entry shall move into the project file and become critical there after the `PROJECT_MD_MAX` check. (LLD 4.12, 10.3, 3.3)
+R-pa-84: When the owner picks `All projects, critical`, the entry shall become active and critical in the common file after the `USER_MD_MAX` check, and in mode `live` its line shall go into the Plot Armor section of `$PA_CLAUDE_HOME/CLAUDE.md`; when the owner picks `Only this project, critical`, the entry shall move into the project file and become critical there after the `PROJECT_MD_MAX` check. (LLD 4.12, 10.3, 3.3)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_84(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_84(_|\()' internal`
 
 
-R-pa-85: When a merge is applied, the program shall archive only the listed entries that are active at the time of the answer, and an id that the question text does not show in full shall stay as it is; if the program is killed after the write to the first project file, then the next write command shall archive the other listed entries. (LLD 4.12, 2.1, 10.3)
+R-pa-85: When a merge is applied, the program shall archive only the listed entries that are active at the time of the answer, and an id that the question text does not show in full shall stay as it is; if the program is killed after the write to the first project file, then the first write command that starts when the claim is older than 30 s shall archive the other listed entries. (LLD 4.12, 2.1, 10.3)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_85(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_85(_|\()' internal`
 
@@ -471,7 +471,7 @@ R-pa-92: When the rule refuses a message for a question mark (`?` or `？`), it 
   - Check: `grep -rqE 'func TestR_pa_92(_|\()' internal`
 
 
-R-pa-93: When `pa` gets no command or an unknown command, it shall end with exit code 2 and a usage text that names each command of the program. (LLD G.1)
+R-pa-93: When `pa` gets no command or an unknown command, it shall end with exit code 2 and a usage text that names each command that the program has at that time. (LLD G.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_93(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_93(_|\()' internal`
 
@@ -491,7 +491,7 @@ R-pa-96: When a chat asks for its pending questions, the program shall show a qu
   - Check: `grep -rqE 'func TestR_pa_96(_|\()' internal`
 
 
-R-pa-97: When the program asks a review question, its text shall be `Review {id} ({kind}): "{text}" (why: {why})` with the full text and why, and its options shall be `Critical`, `Important`, `Normal` and `End`; the program shall apply an option only from a pop-up answer whose question text and labels equal the stored ones, and shall refuse a typed answer with `question_not_shown`. (LLD 4.10, 4.11)
+R-pa-97: When the program asks a review question, its text shall be `Review {id} ({kind}): "{text}" (why: {why})` with the full text and why, and its options shall be `Critical`, `Important`, `Normal` and `End`, with no `Critical` for md-unsafe text; the program shall apply an option only from a pop-up answer whose question text and labels equal the stored ones, and shall refuse a typed answer with `question_not_shown`. (LLD 4.10, 4.11)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_97(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_97(_|\()' internal`
 
@@ -506,12 +506,12 @@ R-pa-99: When the old entry of a conflict has the import mark, the program shall
   - Check: `grep -rqE 'func TestR_pa_99(_|\()' internal`
 
 
-R-pa-100: When the lines of a linked project are cut from the start block, the block shall show one count line for that project with its `pa list` command, the program shall make one `linked_full` question for this chat and this project in 7 days at most, and the log shall get one `linked_critical_cut` or `linked_index_cut` line. (LLD 5.2, 4.10)
+R-pa-100: When the lines of a linked project are cut from the start block, the block shall show one count line for that project with its `pa list` command (or one line for all linked projects in the last step of the cut), the program shall make one `linked_full` question for this chat and this project in 7 days at most, and the log shall get one `linked_critical_cut` or `linked_index_cut` line. (LLD 5.2, 4.10)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_100(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_100(_|\()' internal`
 
 
-R-pa-101: When the owner answers a `linked_full` question, `Show me the list` shall list the entries of the linked project, oldest first, `Unlink {name}` shall give the project the role `declined` for this chat, and `Not now` shall change nothing. (LLD 4.12, 4.11)
+R-pa-101: When the owner answers a `linked_full` question, `Show me the list` shall list the entries of the linked project, oldest first, and the open tasks that did not change for 14 days, and shall change no entry, `Unlink {name}` shall give the project the role `declined` for this chat, and `Not now` shall change nothing. (LLD 4.12, 4.11)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_101(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_101(_|\()' internal`
 
@@ -536,7 +536,7 @@ R-pa-105: When `PA_HOME` or a store file is missing, `pa statusline` shall print
   - Check: `grep -rqE 'func TestR_pa_105(_|\()' internal`
 
 
-R-pa-106: When the owner orders `pa end <id>` with typed words that pass the command-quote rule, the program shall archive the active entry with the owner source id as its source, but a critical entry never without a pop-up answer, and the result shall hold `status` `applied`, `id`, `from` and `to`; for an entry that is not active it shall refuse with `not_active`; a second `pa end` with the same words shall be refused with `quote_used`. (LLD 11.1, 3.1, G.1)
+R-pa-106: When the owner orders `pa end <id>` with typed words that pass the command-quote rule, the program shall archive the active entry with the owner source id as its source, but a critical entry never without a pop-up answer, and the result shall hold `status` `applied`, `id`, `from` and `to`; for an entry that is not active it shall refuse with `not_active`; a second `pa end` with the same words shall be refused with `quote_used` (the test of the words comes first). (LLD 11.1, 3.1, G.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_106(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_106(_|\()' internal`
 
@@ -581,7 +581,7 @@ R-pa-114: When `pa handoff` runs with no further word, it shall print the remind
   - Check: `grep -rqE 'func TestR_pa_114(_|\()' internal`
 
 
-R-pa-115: When the owner orders `pa set <id> --priority important` or `--priority normal` for an entry that is not critical, the program shall change the priority, and the result shall hold `status` `applied`, `id`, `field`, `old` and `new`; an order that gives an active entry its present value shall be `applied` with `old` equal to `new`, shall use the input of the owner and shall write nothing else; for a proposed entry it shall be refused with `no_change`. (LLD 11.1, G.1, 3.1)
+R-pa-115: When the owner orders `pa set <id> --priority important` or `--priority normal` for an entry that is not critical, the program shall change the priority, and the result shall hold `status` `applied`, `id`, `field`, `old` and `new`; an order that gives an active entry its present value shall be `applied` with `old` equal to `new`, shall use the input of the owner and shall write nothing else; for a proposed entry it shall be refused with `no_change`; for an active critical entry the command shall change no entry before a pop-up answer. (LLD 11.1, G.1, 3.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_115(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_115(_|\()' internal`
 
@@ -591,22 +591,22 @@ R-pa-116: When `pa set` names an entry with the import mark, the program shall r
   - Check: `grep -rqE 'func TestR_pa_116(_|\()' internal`
 
 
-R-pa-117: When the owner orders `pa set <id> --priority critical`, the program shall return `asked` with the critical question, whose options for an active entry are `Save as critical` and `Keep as it is`, and shall change nothing before the answer; it shall refuse with `not_allowed` for a handoff note or a guard line, and with `md_unsafe_text` for md-unsafe text. (LLD 3.2, 4.10, G.1)
+R-pa-117: When the owner orders `pa set <id> --priority critical`, the program shall return `asked` with the critical question, whose options are `Save as critical` and `Keep as it is` for an active entry of a project file, and `All projects, critical` and `Keep as it is` for an active entry of the common file, and shall change nothing before the answer; it shall refuse with `not_allowed` for a handoff note or a guard line, and with `md_unsafe_text` for md-unsafe text. (LLD 3.2, 4.10, G.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_117(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_117(_|\()' internal`
 
 
-R-pa-118: When the owner orders `pa set <id> --scope all`, the program shall return `asked` with the `all` question, whose options for an active entry are `Save for all projects` and `Keep as it is`, and shall move nothing before the pop-up answer; for an entry that is no rule and no decision it shall end with exit code 2. (LLD 10.3, 3.2, 4.10)
+R-pa-118: When the owner orders `pa set <id> --scope all`, the program shall return `asked` with the `all` question, whose options are `Save for all projects` and `Keep as it is` for an active entry that is not critical, and `All projects, critical` and `Keep as it is` for an active critical entry, and shall move nothing before the pop-up answer; for an entry that is no rule and no decision it shall end with exit code 2. (LLD 10.3, 3.2, 4.10)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_118(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_118(_|\()' internal`
 
 
-R-pa-119: When the owner orders `pa set <id> --scope project` for an entry of the common file that is not critical, the program shall move it into the file of the primary project of the chat, and the result shall hold `new_id`. (LLD 10.3, G.1)
+R-pa-119: When the owner orders `pa set <id> --scope project` for an entry of the common file that is not critical, the program shall move it into the file of the primary project of the chat, and the result shall hold `new_id`; for an active critical entry the command shall move nothing before a pop-up answer. (LLD 10.3, G.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_119(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_119(_|\()' internal`
 
 
-R-pa-120: When the owner orders `pa set <id> --project <PREFIX>`, the words of the owner shall name the project by its name or its prefix and shall hold the action `move`; the program shall refuse the move with `duplicate:<id>` or `conflicts_with:<id>` when the target file has such an entry, with `level_full` when the target level is full, and with `demote_first` for an active critical entry of a project file. (LLD 10.3, 11.1, G.1)
+R-pa-120: When the owner orders `pa set <id> --project <PREFIX>`, the words of the owner shall name the project by its name or its prefix and shall hold the action `move`; the program shall refuse the move with `duplicate:<id>` or `conflicts_with:<id>` when the target file has such an entry, and with `demote_first` for an active critical entry of a project file. (LLD 10.3, 11.1, G.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_120(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_120(_|\()' internal`
 
@@ -616,7 +616,7 @@ R-pa-121: When the program asks the `leave_critical` question for `pa set --prio
   - Check: `grep -rqE 'func TestR_pa_121(_|\()' internal`
 
 
-R-pa-122: When the owner picks `Yes, change it` in the pop-up, the program shall make the change that the question names, and in mode `live` the line of the entry shall be out of the md file that the question names when the command returns; an entry that moves shall stay critical in the target project after the `PROJECT_MD_MAX` check; `Keep as it is` shall change nothing; a typed answer shall be refused with `question_not_shown`. (LLD 4.12, 4.11, 10.4)
+R-pa-122: When the owner picks `Yes, change it` in the pop-up, the program shall make the change that the question names, and in mode `live` the line of the entry shall be out of the md file that the question names when the command returns; an entry that moves shall stay critical in the target project after the `PROJECT_MD_MAX` check; an entry of the common file that becomes important or normal shall pass the `COMMON_MAX` check; `Keep as it is` shall change nothing; a typed answer for `Yes, change it` shall be refused with `question_not_shown`. (LLD 4.12, 4.11, 10.4)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_122(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_122(_|\()' internal`
 
@@ -641,7 +641,7 @@ R-pa-126: When the import sets `num_floor`, the value shall be the highest numbe
   - Check: `grep -rqE 'func TestR_pa_126(_|\()' internal`
 
 
-R-pa-127: When `pa migrate run --delta` runs in a chat, the program shall refuse it with `in_chat`; with no finished import it shall refuse it with `wrong_stage`; a ledger line whose hash is in `import_seen` shall change nothing, and a second run with no new line shall change no entry. (LLD 12.5, 11.5, G.1)
+R-pa-127: When `pa migrate run --delta` runs in a chat, the program shall refuse it with `in_chat`; with no finished import it shall refuse it with `wrong_stage`; a ledger line whose hash is in `import_seen` shall change nothing, and a second run with no new line shall change no entry; a ledger that changes during the read shall be read again, two times at most, else the run shall end with `ledger_busy`. (LLD 12.5, 11.5, G.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_127(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_127(_|\()' internal`
 
@@ -741,17 +741,17 @@ R-pa-146: When `install.json` has the state `switching` and the mode is `live`, 
   - Check: `grep -rqE 'func TestR_pa_146(_|\()' internal`
 
 
-R-pa-147: When a hook cannot get the write lock in its wait time (40 ms for the prompt hook and the tool hooks, 200 ms for the start, compact and end hooks), it shall write all records of that run to one spool file, shall still print its output and shall log `spool_write`; the next `pa` process that gets the lock shall write each record one time. (LLD 1.2, 2.1, Appendix D)
+R-pa-147: When a hook cannot get the write lock in its wait time (40 ms for the prompt hook and the tool hooks, 200 ms for the start, compact and end hooks), it shall write all records of that run to one spool file, shall log `spool_write` and shall still print its output, but a SessionStart hook whose project, chain or session row does not exist yet shall print nothing, and the first prompt hook of that session shall print the start block; the next `pa` process that gets the lock shall write each record one time. (LLD 1.2, 2.1, Appendix D)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_147(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_147(_|\()' internal`
 
 
-R-pa-148: If a hook cannot open the common file for another reason than a lock, then it shall write the records of that run to one spool file in the same way, shall log the error and shall print nothing. (LLD 1.2, 2.1)
+R-pa-148: If a hook cannot open the common file for another reason than a lock, then it shall write the records of that run to one spool file in the same way, shall log the error and shall print no block; the PreToolUse hook shall still print the deny of a guard pattern; at the replay a typed record shall become an input of the owner only by the tests of LLD 4.3. (LLD 1.2, 2.1, 11.5)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_148(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_148(_|\()' internal`
 
 
-R-pa-149: When a command asks an `operation` question, the question shall be in the common file with the text `Plot Armor: {op_text} Proceed?` and the options `Proceed` and `Do not proceed`, each chat shall see it, and the command shall return `asked`; the program shall apply `Proceed` only from a pop-up answer. (LLD 15.3, 4.10, 4.11)
+R-pa-149: When a command asks an `operation` question, the question shall be in the common file with the text `Plot Armor: {op_text} Proceed?` and the options `Proceed` and `Do not proceed`, its chain shall be the chat of the command, or no chat for a command outside a chat; the chat of that chain shall see it whatever its projects are, and each chat shall see it when the chain is empty or dead; the command shall return `asked`; the program shall apply `Proceed` only from a pop-up answer. (LLD 15.3, 4.10, 4.11)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_149(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_149(_|\()' internal`
 
@@ -766,12 +766,12 @@ R-pa-151: When the night job checks the receipts of the last 24 hours, a receipt
   - Check: `grep -rqE 'func TestR_pa_151(_|\()' internal`
 
 
-R-pa-152: When the program writes a view, the file `views/<project_key>/decisions.md` shall have the mode 0400, the 2 header lines of the design and ids with no prefix; it shall hold the active entries and the proposed entries with no hold of the kinds rule, decision and task as `act` lines, archived entries with a successor as `sup` lines and each other archived entry as a `res` line; it shall leave out dead ends, handoff notes, entries of the common file and rejected entries, and shall log `view_skipped` for an entry that the old format cannot hold. (LLD 12.6)
+R-pa-152: When the program writes a view, the file `views/<project_key>/decisions.md` shall have the mode 0400, the 2 header lines of the design and ids with no prefix; it shall hold the active entries and the proposed entries with no hold of the kinds rule, decision and task as `act` lines, archived entries with a successor as `sup` lines and each other archived entry as a `res` line; it shall leave out dead ends, handoff notes, entries of the common file and rejected entries, and shall log `view_skipped` for an entry whose text the 0.25 reader would take for a malformed line. (LLD 12.6)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_152(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_152(_|\()' internal`
 
 
-R-pa-153: When `pa migrate plan` lists the active projects, a project shall be active when a main chat file under the Claude projects folder changed in the last 30 days, holds a typed record of the owner from an interactive entry point and has a cwd that resolves to the project root, also when the chat is older than the capture install; a project whose root folder is gone shall never be active. (LLD 12.4, 12.2)
+R-pa-153: When `pa migrate plan` lists the active projects, a project shall be active when it has a `sessions` row of an interactive main chat of the last 30 days, or when a main chat file under the Claude projects folder changed in the last 30 days, holds a typed record of the owner from an interactive entry point and has a cwd that resolves to the project root, also when the chat is older than the capture install; a project whose root folder is gone shall never be active. (LLD 12.4, 12.2)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_153(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_153(_|\()' internal`
 
@@ -786,7 +786,7 @@ R-pa-155: When the review makes its questions, it shall take the active projects
   - Check: `grep -rqE 'func TestR_pa_155(_|\()' internal`
 
 
-R-pa-156: When the owner answers `All projects` to a `review_level` question, the program shall move the entry into the common file by the rules of a merge, with the answered priority, the status active and the cap check of that level; `Only this project` shall change nothing; the program shall ask the `review_level` question only after a `Critical`, `Important` or `Normal` answer, for an entry that is a merge candidate. (LLD 12.4, 4.12, 10.3)
+R-pa-156: When the owner answers `All projects` to a `review_level` question, the program shall move the entry into the common file by the rules of a merge, with the answered priority, the status active and the cap check of that level; `Only this project` shall change nothing; the program shall ask the `review_level` question after a `Critical`, `Important` or `Normal` answer, for an entry that is a merge candidate. (LLD 12.4, 4.12, 10.3)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_156(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_156(_|\()' internal`
 
@@ -801,7 +801,7 @@ R-pa-158: When the set of entries changed between the question and the answer `K
   - Check: `grep -rqE 'func TestR_pa_158(_|\()' internal`
 
 
-R-pa-159: When the owner runs `pa migrate status`, the program shall print JSON with `ledgers`, `rules_total`, `rules_reviewed`, `active_projects_unreviewed` and `switch_ready`; `switch_ready` shall be true only when, in each active project, each imported rule has a `review` answer, is named by an applied `review_rest` answer or is archived, no `review` or `review_level` question of it is pending, and no new ledger is open. (LLD 12.4)
+R-pa-159: When the owner runs `pa migrate status`, the program shall print JSON with `ledgers`, `rules_total`, `rules_reviewed`, `active_projects_unreviewed` and `switch_ready`; `switch_ready` shall be true only when, in each active project, each imported rule has a `review` answer, is named by an applied `review_rest` answer or is archived, no `review` or `review_level` question of it is pending, and no new ledger is open; before the capture install and one finished import it shall be false. (LLD 12.4)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_159(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_159(_|\()' internal`
 
@@ -831,7 +831,7 @@ R-pa-164: When the checks of a switch pass, the program shall back up `settings.
   - Check: `grep -rqE 'func TestR_pa_164(_|\()' internal`
 
 
-R-pa-165: When the switch writes `settings.json`, it shall remove only the entries whose command holds `postcompact-inject.py`, `precompact-handoff.py`, `handoff-nudge.py`, `auto-recall.py` or `recall.py session-end`, shall keep each other handler, and shall keep a `statusLine` of another program and say so in its output; if `settings.json` changes during the write, then the program shall start the write again, 3 times at most, and then stop with the error `settings_changed`, exit code 1 and the state `switching`. (LLD 15.2, 11.3)
+R-pa-165: When the switch writes `settings.json`, it shall remove only the entries whose command holds `postcompact-inject.py`, `precompact-handoff.py`, `handoff-nudge.py`, `auto-recall.py` or `recall.py session-end`, shall keep each other handler, shall set the status line to `pa statusline` when `settings.json` has no `statusLine`, and shall keep a `statusLine` of another program and say so in its output; if `settings.json` changes during the write, then the program shall start the write again, 3 times at most, and then stop with the error `settings_changed`, exit code 1 and the state `switching`. (LLD 15.2, 11.3)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_165(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_165(_|\()' internal`
 
@@ -841,22 +841,22 @@ R-pa-166: When the switch has written the settings, it shall run md sync for eac
   - Check: `grep -rqE 'func TestR_pa_166(_|\()' internal`
 
 
-R-pa-167: If a switch was killed before live mode was set, then the next run shall start again at the checks, shall need a valid answer and shall leave out only the doctor check `switch_open`; after live mode was set, the run in a terminal shall first run the delta, and new questions of the delta shall not stop it; in a chat the run shall be refused with `in_chat`. (LLD 15.2)
+R-pa-167: When `install.json` has the state `live` and `config.json` is missing, damaged or in mode `capture`, `pa install --switch` in a terminal shall move a damaged file aside, shall make the file again with the values of the newest backup that can be read, shall set the mode `live`, shall list each key that has a default value and shall ask no question; in a chat it shall be refused with `in_chat`; with the state `live` and the mode `live` it shall be refused with `already_live`. (LLD 15.2)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_167(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_167(_|\()' internal`
 
 
-R-pa-168: When `install.json` has the state `live` and `config.json` is missing, damaged or in mode `capture`, `pa install --switch` in a terminal shall move a damaged file aside, shall make the file again with the values of the newest backup that can be read, shall set the mode `live`, shall list each key that has a default value and shall ask no question; in a chat it shall be refused with `in_chat`; with the state `live` and the mode `live` it shall be refused with `already_live`. (LLD 15.2)
+R-pa-168: If a switch was killed before live mode was set, then the next run shall start again at the checks, shall need a valid answer and shall leave out only the doctor check `switch_open`; after live mode was set, the run in a terminal shall first run the delta, and new questions of the delta shall not stop it; in a chat the run shall be refused with `in_chat`. (LLD 15.2)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_168(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_168(_|\()' internal`
 
 
-R-pa-169: When `pa uninstall` runs after a switch, the program shall add the recorded 0.25 entries again under their event and matcher and shall add no entry two times, shall put back the status line of before only if the present one is still the `pa` one, shall write the mode `capture`, and shall remove `commands/pa.md` and the launchd job; it shall work from the states `switching` and `live`. (LLD 15.2, 11.3)
+R-pa-169: When `pa uninstall` runs after a switch, the program shall add the recorded 0.25 entries again under their event and matcher and shall add no entry two times, shall put back the status line of before only if the present one is still the `pa` one, shall write the mode `capture`, and shall remove `commands/pa.md`, the launchd job and `install.json`; it shall work from the states `switching` and `live`. (LLD 15.2, 11.3)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_169(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_169(_|\()' internal`
 
 
-R-pa-170: When `pa uninstall --remove-md` or `pa uninstall --purge` runs with no `--confirm`, the program shall ask an `operation` question of its own and return `asked`; with `--confirm` in a chat it shall be refused with `in_chat`; `--remove-md` shall delete exactly the Plot Armor sections and no other byte of the md files. (LLD 15.2, 15.3, 12.7)
+R-pa-170: When `pa uninstall --remove-md` or `pa uninstall --purge` runs with no `--confirm`, the program shall ask an `operation` question of its own and return `asked`; with `--confirm` in a chat it shall be refused with `in_chat`; `--remove-md` shall take the markers, the heading and the marked lines out of the md files, shall keep the lines that the owner wrote in a section, and shall change no other byte. (LLD 15.2, 15.3, 12.7)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_170(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_170(_|\()' internal`
 
@@ -876,7 +876,7 @@ R-pa-173: When `pa migrate rollback` runs with no `--confirm`, the program shall
   - Check: `grep -rqE 'func TestR_pa_173(_|\()' internal`
 
 
-R-pa-174: When the rollback counts the lines of a ledger, it shall plan one `act` line for each rule, decision or task that was made or replaced under 1.0 and is active, and one `res` line and one `act` line `D<n> no longer holds: <text>` for each imported or added line whose entry is no longer active; an active entry of the common file that was made under 1.0 shall go into the ledger of each active project. (LLD 12.7)
+R-pa-174: When the rollback counts the lines of a ledger, it shall plan one `act` line for each rule, decision or task that was made or replaced under 1.0 and is active, and one `res` line and one `act` line `D<n> no longer holds: <text>` for each imported or added line whose entry is no longer active; an active entry of the common file that was made under 1.0 shall go into the ledger of each active project; a project with more than one ledger shall get each new line in each of them, a closing line only in a ledger that holds the old line, and the output shall name the projects that do not get it. (LLD 12.7)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_174(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_174(_|\()' internal`
 
