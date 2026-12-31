@@ -834,6 +834,19 @@ func (a *app) applyFiles(q *asked, eff effect, option string, w write) (done int
 	if len(rows) == 0 {
 		return 0, refusal("question_closed")
 	}
+	// Still pending with a move of its entry: a move stopped between its writes.
+	// The first answer wins and recovery finishes it.
+	files, err := store.Files(a.home, a.logEvent) // a stopped move can have made a file
+	if err != nil {
+		return 0, err
+	}
+	stopped, err := store.StoppedMove(files, q.entryID)
+	if err != nil {
+		return 0, err
+	}
+	if stopped {
+		return 0, refusal("question_closed")
+	}
 	for _, t := range slices.Concat(eff.before, []target{answered}, eff.after) {
 		if err := a.inFile(t, w); err != nil {
 			return done, err

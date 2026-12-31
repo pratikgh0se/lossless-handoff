@@ -154,6 +154,44 @@ func TestR_pa_65_AKillBetweenTheWritesIsRecovered(t *testing.T) {
 	}
 }
 
+// A second answer at once after a stopped move is refused, and recovery leaves
+// the copy in the project file as the one live entry.
+func TestR_pa_65_TheFirstAnswerWinsAfterAStoppedMove(t *testing.T) {
+	for _, second := range []string{"Do not save", "Save for all projects"} {
+		t.Run(second, func(t *testing.T) {
+			w := moveWorld(t)
+			w.exec(w.common, "CREATE TRIGGER kill BEFORE UPDATE ON questions BEGIN SELECT RAISE(ABORT, 'kill'); END")
+			var out, errs strings.Builder
+			Run([]string{"answer", "Q2", "--choice", "Only this project", "--quote", "Only this project"}, &out, &errs)
+			w.exec(w.common, "DROP TRIGGER kill")
+			id := w.movedID()
+			w.assistant(map[string]any{"type": "tool_use", "id": "toolu_2", "name": "AskUserQuestion", "input": map[string]any{
+				"questions": []any{map[string]any{"question": seamAll, "header": "Plot Armor", "options": []any{
+					map[string]any{"label": "Save for all projects"}, map[string]any{"label": "Only this project"},
+					map[string]any{"label": "Do not save"}}}}}})
+			w.input("popup:toolu_2:0", "popup", second, `["`+second+`"]`, 0)
+			before := w.rows()
+			if got := w.answer("Q2", second, second); got["reason"] != "question_closed" {
+				t.Fatal(got)
+			}
+			if after := w.rows(); after != before {
+				t.Fatalf("changed:\n%s\n%s", before, after)
+			}
+			now, err := time.Parse(time.RFC3339Nano, w.count(w.common, "SELECT ts AS v FROM consumed"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PA_NOW", now.Add(31*time.Second).Format(time.RFC3339))
+			w.answer("Q1", "Save", "never said") // any write command recovers first
+			old := w.count(w.common, "SELECT status || '|' || moved_to AS v FROM entries WHERE id = 'ALL-D4'")
+			live := w.count(w.ab, "SELECT group_concat(id) AS v FROM entries WHERE origin = 'move' AND status = 'active'")
+			if old != "archived|"+id || live != id {
+				t.Fatal(old, live, id)
+			}
+		})
+	}
+}
+
 // Do not save starts between the two writes of a move. It must not commit there
 // and leave the new entry with no owner.
 func TestR_pa_65_DoNotSaveCannotWinBetweenTheWrites(t *testing.T) {
