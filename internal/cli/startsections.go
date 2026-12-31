@@ -143,16 +143,9 @@ func (a *app) noteLine(r map[string]any) (string, time.Duration) {
 	field := func(column string) string { return owner.Deliver(text(column)) }
 	changed, _ := time.Parse(time.RFC3339, text("changed_at")) // a bad time counts as old
 	age := a.now.Sub(changed)
-	since := fmt.Sprintf("%dm", int(age/time.Minute))
-	switch {
-	case age >= 24*time.Hour:
-		since = fmt.Sprintf("%dd", int(age/(24*time.Hour)))
-	case age >= time.Hour:
-		since = fmt.Sprintf("%dh", int(age/time.Hour))
-	}
 	author := text("author_chain")
 	line := fmt.Sprintf("- %s [handoff by Claude, not owner-confirmed] from chat %s (%s): %s. Next: %s.",
-		text("id"), author[:min(8, len(author))], since, cut(field("title"), 60), cut(field("next_step"), 140))
+		text("id"), author[:min(8, len(author))], ageText(age), cut(field("title"), 60), cut(field("next_step"), 140))
 	if v := field("verify"); v != "" {
 		line += " Check: " + cut(v, 50) + "."
 	}

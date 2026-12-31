@@ -27,6 +27,10 @@ const (
 	pasteRows = 30
 )
 
+// HandoffLine is the fixed start of a handoff prompt (6.3); an input that holds
+// it at any place is pasted text.
+const HandoffLine = "Continue the work from Plot Armor handoff "
+
 // wrappers start a user text that the owner did not type (B.3).
 var wrappers = []string{"<task-notification", "[SYSTEM NOTIFICATION", "<command-name", "<local-command",
 	"<command-message", "<command-args", "Caveat:", "<artifact-content-authored-by-others", "<bash-input>",
@@ -54,7 +58,7 @@ func typed(message string) (words string, paste bool) {
 	} else if f := strings.Fields(text); len(f) > 0 && f[0] == "/pa" {
 		text = strings.TrimSpace(strings.TrimPrefix(text, "/pa"))
 	}
-	paste = len(text) > pasteSize || strings.Count(text, "\n") >= pasteRows
+	paste = len(text) > pasteSize || strings.Count(text, "\n") >= pasteRows || strings.Contains(text, HandoffLine)
 	return clean(quoted.ReplaceAllString(fenced.ReplaceAllString(text, " "), "")), paste
 }
 
@@ -122,6 +126,9 @@ func Popup(sid, chain, toolUseID string, asked Asked, now time.Time) []store.Rec
 		encoded, _ := json.Marshal(labels) // strings always encode
 		r := input(fmt.Sprintf("popup:%s:%d", toolUseID, i), sid, chain, "popup", words, now)
 		r.Payload["question"], r.Payload["labels"] = strings.Join(question, "\n"), string(encoded)
+		if strings.Contains(answer, HandoffLine) {
+			r.Payload["paste_suspect"] = 1
+		}
 		out = append(out, r)
 	}
 	return out
