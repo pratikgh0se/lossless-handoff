@@ -101,7 +101,7 @@ func importedLedgers(records []json.RawMessage) (map[string]string, error) {
 		}
 		if r.Status == "imported" {
 			// The key is joined to the --from folder.
-			if r.Key == "." || r.Key == ".." || r.Key != filepath.Base(r.Key) {
+			if r.Key == "." || r.Key == ".." || r.Key != filepath.Base(r.Key) || r.Key == "/" {
 				return nil, fmt.Errorf("run.json: the ledger key %q is not a folder name", r.Key)
 			}
 			prefixes[r.Key] = r.Prefix
@@ -209,6 +209,7 @@ func (a *app) deltaAllChanged(db *sql.DB, proj store.Project, changed []changedL
 type changedLine struct {
 	deltaLine
 	line fileLine
+	seen string // the hash that the read found
 }
 
 // compareLines returns the lines of fresh with no import and those with another
@@ -243,7 +244,7 @@ func compareLines(db *sql.DB, key string, fresh *ledger, out *deltaOutput) (adde
 			added = append(added, line)
 		} else if sha != lineSHA(owner.Mask(line.raw)) {
 			i := slices.IndexFunc(known, func(l deltaLine) bool { return l.OldID == old })
-			changed = append(changed, changedLine{known[i], line})
+			changed = append(changed, changedLine{known[i], line, sha})
 		}
 	}
 	for _, l := range known {
@@ -304,6 +305,10 @@ func (a *app) deltaChanged(db *sql.DB, proj store.Project, c changedLine) (made 
 		c.Key, c.OldID).Scan(&mapped, &sha); err != nil || sha == lineSHA(row.raw) { // another run did it
 		return made, false, err
 	}
+	// Another run stored another line since the read: do not put old text back.
+	if sha != c.seen {
+		return made, true, nil
+	}
 	old, err := a.mappedOf(proj, mapped)
 	if err != nil {
 		return made, false, err
@@ -323,13 +328,72 @@ func (a *app) deltaChanged(db *sql.DB, proj store.Project, c changedLine) (made 
 	default: // only the form differs, and the line is active again
 		return made, true, nil
 	}
+	var logs []func()
+	if err == nil {
+		logs, err = a.releaseHeld(tx, proj, old.id, at)
+	}
 	if err == nil {
 		err = seeLine(tx, c, row.raw, raw)
+	}
+	if err == nil {
+		err = tx.Commit()
 	}
 	if err != nil {
 		return made, false, err
 	}
-	return made, false, tx.Commit()
+	for _, log := range logs {
+		log()
+	}
+	return made, false, nil
+}
+
+// releaseHeld is 4.10 Moot and 3.1 for each entry whose conflict with old was
+// closed by the archive of old: its question becomes moot, then it gets a new
+// question for the reasons that stay, else its hold ends. logs writes the events
+// after the commit.
+func (a *app) releaseHeld(tx *sql.Tx, proj store.Project, old, at string) (logs []func(), err error) {
+	rows, err := store.Rows(tx, `SELECT q.id, c.close_source FROM questions q JOIN conflicts c ON c.id = q.conflict_id
+		WHERE q.status = 'pending' AND c.status = 'moot' AND c.old_id = ?`, old)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		if _, err := tx.Exec("UPDATE questions SET status = 'moot', answered_at = ?, answer_source = ? WHERE id = ?",
+			at, r["close_source"], r["id"]); err != nil {
+			return nil, err
+		}
+		q, err := readQuestion(store.Path(a.home, proj.Key), r["id"])
+		if err != nil {
+			return nil, err
+		}
+		if q.state != "proposed" || q.hold != 1 {
+			continue
+		}
+		var flags []string
+		if slices.Contains(q.reasons, "flag") {
+			flags = []string{"flag"}
+		}
+		event, fields := "status", map[string]any{"chain": q.chain, "project": proj.Prefix, "id": q.entryID,
+			"field": "hold", "from": 1, "to": 0, "actor": "code", "source": "code"}
+		if reasons := openReasons(false, q.priority, false, flags); len(reasons) > 0 {
+			chain, _ := q.chain.(string)
+			next, err := a.reask(q, reasons, chain)
+			if err != nil {
+				return nil, err
+			}
+			if err := insertQuestion(tx, next, q.entryID, nil, q.chain, at); err != nil {
+				return nil, err
+			}
+			event, fields = "question", map[string]any{"chain": q.chain, "project": proj.Prefix,
+				"question_id": next.ID, "entry_id": q.entryID, "reasons": next.Reasons}
+		} else if _, err := tx.Exec(`UPDATE entries SET hold = 0, changed_at = ?, changed_chain = 'migration',
+			status_source = 'code', content_hash = ? WHERE id = ?`, at,
+			store.ContentHash(q.kind, q.body, q.why, q.priority, q.state, 0, q.rev), q.entryID); err != nil {
+			return nil, err
+		}
+		logs = append(logs, func() { a.logEvent(event, fields) })
+	}
+	return logs, nil
 }
 
 // formOf is the 12.3 form that an import status_source stands for.

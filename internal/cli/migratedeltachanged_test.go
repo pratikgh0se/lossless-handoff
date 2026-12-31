@@ -220,6 +220,63 @@ func TestR_pa_130_AKillLeavesNoHalfState(t *testing.T) {
 	dKill(t, "import_seen", "- D1 [2026-11-01] [rule] use port 2 | why: w")
 }
 
+// dHeld adds a held save num that contradicts entry old, with its open conflict
+// and its pending question.
+func dHeld(t *testing.T, path, prefix, num, old, priority, reasons string) {
+	t.Helper()
+	id := prefix + "-D" + num
+	dExec(t, path, `INSERT INTO entries (id, project_id, num, kind, text, why, tokens, neg, priority, status, hold,
+		trust, origin, labels, created_at, changed_at, changed_chain, content_hash)
+		SELECT '`+id+`', project_id, `+num+`, 'rule', 'never use port `+num+`', '', '', 0, '`+priority+`', 'proposed', 1,
+		trust, origin, '', 'x', 'x', 'c', 'h' FROM entries WHERE num = 1`)
+	dExec(t, path, `INSERT INTO conflicts (id, new_id, old_id, type, score, reason, status, opened_at)
+		VALUES ('C`+num+`', '`+id+`', '`+prefix+`-D`+old+`', 'contradiction', 0.5, 'polarity', 'open', 'x')`)
+	dExec(t, path, `INSERT INTO questions (id, tag, entry_id, conflict_id, chain, reasons, strict, text, options,
+		status, asked_at) VALUES ('Q`+num+`', 'Q`+num+`', '`+id+`', 'C`+num+`', 'c', '`+reasons+`', 0, 't',
+		'["a","b"]', 'pending', 'x')`)
+}
+
+func TestR_pa_130_AHeldSaveOfAClosedConflictIsReleasedOrAskedAgain(t *testing.T) {
+	for name, line := range map[string]string{"archive": dSup, "replace": "- D1 [2026-11-01] [rule] use port 2 | why: w"} {
+		t.Run(name, func(t *testing.T) {
+			e, path, prefix := dSetup(t, dRule, "- D2 [2026-11-01] [rule] use port 7 | why: w")
+			dHeld(t, path, prefix, "500", "1", "important", `["conflict"]`)
+			dHeld(t, path, prefix, "501", "1", "critical", `["conflict","critical"]`)
+			dHeld(t, path, prefix, "502", "2", "important", `["conflict"]`)
+			dChange(t, e, path, line, "- D2 [2026-11-01] [rule] use port 7 | why: w")
+
+			rows := f28Rows(t, path, `SELECT num, status, hold, COALESCE(status_source, '') AS source, content_hash, text
+				FROM entries WHERE num BETWEEN 500 AND 502 ORDER BY num`)
+			hash := store.ContentHash("rule", "never use port 500", "", "important", "proposed", 0, 1)
+			if rows[0]["hold"] != int64(0) || rows[0]["status"] != "proposed" || rows[0]["source"] != "code" ||
+				rows[0]["content_hash"] != hash || rows[1]["hold"] != int64(1) || rows[2]["hold"] != int64(1) {
+				t.Fatalf("entries %v", rows)
+			}
+			q := f28Rows(t, path, `SELECT entry_id, status, reasons, COALESCE(chain, '') AS chain FROM questions
+				WHERE status = 'pending' ORDER BY entry_id`)
+			if len(q) != 2 || q[0]["entry_id"] != prefix+"-D501" || q[0]["reasons"] != `["critical"]` ||
+				q[0]["chain"] != "c" || q[1]["entry_id"] != prefix+"-D502" || q[1]["reasons"] != `["conflict"]` {
+				t.Fatalf("questions %v", q)
+			}
+		})
+	}
+}
+
+// A newer run stores its line between the read and the write of this one.
+func TestR_pa_130_ALineThatAnotherRunStoredIsLeft(t *testing.T) {
+	e, path, prefix := dSetup(t, dRule)
+	dExec(t, path, `CREATE TRIGGER other AFTER INSERT ON entries
+		BEGIN UPDATE import_seen SET line_sha = 'newer' WHERE old_id = 'D1'; END`)
+	s9Ledger(t, "r-key", e.root, "- D1 [2026-11-01] [rule] use port 2 | why: w", "- D2 [2026-11-01] [rule] use port 7 | why: w")
+	code, got, raw := dDelta(t)
+	if want := []deltaLine{{"r-key", "D1", prefix + "-D1"}}; code != 0 || !reflect.DeepEqual(got.Changed, want) {
+		t.Fatalf("delta: exit %d %s", code, raw)
+	}
+	if rows := f28Rows(t, path, "SELECT 1 FROM entries WHERE text = 'use port 2'"); len(rows) != 0 {
+		t.Fatalf("the older line was written")
+	}
+}
+
 func TestR_pa_127_APipeForALedgerIsNotRead(t *testing.T) {
 	dSetup(t, s9Line(1, "one"))
 	if err := os.Remove(dLedger("r-key")); err != nil {
@@ -240,10 +297,12 @@ func TestR_pa_127_AKeyThatIsNoFolderNameIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(run, []byte(strings.Replace(string(data), `"r-key"`, `"../r-key"`, 1)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if code, out := f28Pa("migrate", "run", "--delta"); code == 0 || strings.Contains(out, "applied") {
-		t.Fatalf("delta: exit %d %s", code, out)
+	for _, key := range []string{`"../r-key"`, `"/"`} {
+		if err := os.WriteFile(run, []byte(strings.Replace(string(data), `"r-key"`, key, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code, out := f28Pa("migrate", "run", "--delta"); code == 0 || strings.Contains(out, "applied") {
+			t.Fatalf("delta %s: exit %d %s", key, code, out)
+		}
 	}
 }
