@@ -210,3 +210,22 @@ func TestR_pa_86_TheCapOfTheLevelRefusesTheMerge(t *testing.T) {
 		}
 	}
 }
+
+// A critical rule leaves its level only by its own question (R-pa-28).
+func TestR_pa_85_ACriticalDuplicateStaysUnlessTheNewEntryIsCritical(t *testing.T) {
+	for option, want := range map[string]string{"All projects, important": "active|", "All projects, critical": "archived|ALL-D4"} {
+		t.Run(option, func(t *testing.T) {
+			w, cd := mergeWorld(t, "AB-D5, CD-D1", option, []string{option, "Do not save"})
+			w.exec(w.ab, "UPDATE entries SET priority = 'critical' WHERE id = 'AB-D5'")
+			if got := w.answer("Q2", option, option); got["status"] != "applied" {
+				t.Fatal(got)
+			}
+			if s := w.old(w.ab, "AB-D5"); s != want {
+				t.Fatal(s)
+			}
+			if s := w.old(cd, "CD-D1"); s != "archived|ALL-D4" {
+				t.Fatal(s)
+			}
+		})
+	}
+}

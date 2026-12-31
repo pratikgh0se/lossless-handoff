@@ -45,8 +45,12 @@ func (a *app) filesOf(ids []string) (map[string][]string, error) {
 	return files, nil
 }
 
-func isActive(db store.Querier, id string) (bool, error) {
-	rows, err := store.Rows(db, "SELECT 1 FROM entries WHERE id = ? AND status = 'active'", id)
+// canReplace is true for an active entry that an entry with priority can take
+// the place of. A critical entry does not leave its level without the
+// leave_critical question (3.2), so it stays active.
+func canReplace(db store.Querier, id, priority string) (bool, error) {
+	rows, err := store.Rows(db, `SELECT 1 FROM entries WHERE id = ? AND status = 'active'
+		AND (priority <> 'critical' OR ? = 'critical')`, id, priority)
 	return len(rows) > 0, err
 }
 
@@ -65,12 +69,12 @@ func (a *app) mergeEffect(q *asked, option, priority string) (effect, error) {
 		if err := entry(tx, w); err != nil {
 			return err
 		}
-		return linkActive(tx, q.entryID, files, live, w)
+		return linkActive(tx, q.entryID, priority, files, live, w)
 	}
 	for _, path := range slices.Sorted(maps.Keys(files)) {
 		ids := files[path]
 		e.after = append(e.after, target{path, func(tx *sql.Tx, w write) error {
-			return archiveMerged(tx, q.entryID, ids, live, w)
+			return archiveMerged(tx, q.entryID, priority, ids, live, w)
 		}})
 	}
 	e.done = func(w write) {
@@ -85,9 +89,9 @@ func (a *app) mergeEffect(q *asked, option, priority string) (effect, error) {
 	return e, nil
 }
 
-// linkActive writes the links row of each listed entry that is active and adds
-// it to live.
-func linkActive(tx *sql.Tx, newID string, files map[string][]string, live map[string]string, w write) error {
+// linkActive writes the links row of each listed entry that the new one can
+// replace and adds it to live.
+func linkActive(tx *sql.Tx, newID, priority string, files map[string][]string, live map[string]string, w write) error {
 	for path, ids := range files {
 		db, err := store.OpenRead(path)
 		if err != nil {
@@ -95,7 +99,7 @@ func linkActive(tx *sql.Tx, newID string, files map[string][]string, live map[st
 		}
 		defer db.Close()
 		for _, id := range ids {
-			active, err := isActive(db, id)
+			active, err := canReplace(db, id, priority)
 			if err != nil {
 				return err
 			}
@@ -114,12 +118,12 @@ func linkActive(tx *sql.Tx, newID string, files map[string][]string, live map[st
 
 // archiveMerged archives each live entry of ids with moved_to = newID. Its
 // pending question becomes moot.
-func archiveMerged(tx *sql.Tx, newID string, ids []string, live map[string]string, w write) error {
+func archiveMerged(tx *sql.Tx, newID, priority string, ids []string, live map[string]string, w write) error {
 	for _, id := range ids {
 		if _, ok := live[id]; !ok {
 			continue
 		}
-		active, err := isActive(tx, id)
+		active, err := canReplace(tx, id, priority)
 		if err != nil {
 			return err
 		}
