@@ -15,6 +15,8 @@ dir=$HOME/.local/bin
 target=$dir/pa
 before=$dir/pa.before
 
+# A rename onto a folder, or onto a link to one, puts the file into that folder
+# and not at the fixed path.
 for f in "$target" "$before"; do
 	if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then
 		fail "$f is a link or not a regular file"
@@ -42,7 +44,6 @@ if [ -f "$target" ] && cmp -s "$tmp/pa" "$target"; then
 fi
 
 chmod 0755 "$tmp/pa"
-sum=$(shasum -a 256 "$tmp/pa")
 had_before=
 if [ -f "$target" ]; then
 	# A copy and a rename, so that pa is never missing.
@@ -55,10 +56,8 @@ fi
 mv -f "$tmp/pa" "$target"
 
 echo "placed: $target"
-echo "sha256: ${sum%% *}"
 if [ -n "$had_before" ]; then
 	echo "version before: $before"
-	printf 'put it back: mv -f %q %q\n' "$before" "$target"
 else
 	echo "version before: none"
 fi
