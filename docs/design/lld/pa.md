@@ -351,7 +351,7 @@ R-pa-68: When the owner answers `Save for all projects` or `All projects, import
   - Check: `grep -rqE 'func TestR_pa_68(_|\()' internal`
 
 
-R-pa-69: When a move is applied to an entry that still has a reason for a question, the new entry shall get a new question, and the question of the old entry shall be closed. (LLD 10.3, 4.10)
+R-pa-69: When an answer moves an entry, no question of the old entry shall stay pending. (LLD 10.3, 4.10)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_69(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_69(_|\()' internal`
 
@@ -441,7 +441,7 @@ R-pa-86: When the owner picks `All projects, important` or `All projects, critic
   - Check: `grep -rqE 'func TestR_pa_86(_|\()' internal`
 
 
-R-pa-87: When the program makes the `demote` question, its text shall give the number of important entries that are not shown, its options shall be `Show me the list` and `Not now`, and each chat of the project shall see it; `Show me the list` shall list the open tasks that did not change for 14 days and the entries of the index, oldest first, and shall change no entry. (LLD 4.10, 4.12, 5.2)
+R-pa-87: When the program makes the `demote` question, its text shall give the number of important entries that are not shown, or, when none is hidden, the number of active critical entries in the file of the project, its options shall be `Show me the list` and `Not now`, and each chat of the project shall see it; `Show me the list` shall list the open tasks that did not change for 14 days and the entries of the index, oldest first, with the active critical entries of the project first when the text gives their number, and shall change no entry; if the write of the question fails, the hook shall still print the block. (LLD 2.1, 4.10, 4.12, 5.2)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_87(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_87(_|\()' internal`
 
@@ -917,8 +917,28 @@ R-pa-182: When the free-text answer of a pop-up is over 2,000 bytes or over 30 l
   - Check: `go test ./internal/... -count=1 -run 'R_pa_182(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_182(_|\()' internal`
 
+R-pa-183: When `pa set --scope project` or `pa set --project` moves an entry that still has a reason for a question, the new entry shall get a new question for that reason, and the pending question of the old entry shall become `moot`. (LLD 10.3, 4.10)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_183(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_183(_|\()' internal`
+
+R-pa-184: When a command of the command-quote rule reads the words of the owner, an entry number, an action phrase or a list N word shall not count only if the whole of it lies inside one match of the project name; a name or a prefix that has no word outside the class of LLD 11.1 (numbers, entry ids, action phrases, list N words, words of the list of test 3b), and a name that holds a list N word or a phrase of the rows `reject` or `link --decline`, shall not count as the name or the prefix of the project; words of more than 2,000 bytes shall be refused with `owner_words_too_long`. (LLD 11.1)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_184(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_184(_|\()' internal`
+
+R-pa-185: When `config.json` holds a `mode` that is not exactly the JSON string `live`, or holds none, the program shall act as in the mode `capture`. (LLD 15.2, G.3)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_185(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_185(_|\()' internal`
+
+R-pa-186: When the level sweep ends, the night job shall log one line `level_sweep` with the number of pairs, also for 0 pairs; `pa doctor` shall report the number of the newest such line as the `level_duplicate` count, and, while the log holds no such line, the number of `level_duplicate` lines. (LLD 4.7, Appendix D, G.1)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_186(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_186(_|\()' internal`
+
+R-pa-187: When an md file that `pa save` or a start block reads cannot be read, is no regular file or is over 1,000,000 bytes, the program shall go on, shall take that file as a file with no lines and shall log `md_not_read`; when a write of md sync would make a file of more than 1,000,000 bytes, md sync shall write nothing and shall set the state `write_failed`. (LLD 4.7, 5.2, 10.4)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_187(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_187(_|\()' internal`
+
 ## Test plan
 Each requirement has at least one test with its id in the test name, for example `TestR_pa_3_AuthorCannotClose`. The tests of a work also cover the sections in brackets.
 
 ## Decisions
-ADR-0019 to ADR-0022. Not here: the tools of gates 1 to 3, the review pass by a model, and the pane (S10).
+ADR-0019 to ADR-0023. Not here: the tools of gates 1 to 3, the review pass by a model, and the pane (S10).
