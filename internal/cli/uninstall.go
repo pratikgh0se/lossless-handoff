@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/config"
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 )
 
@@ -164,9 +165,12 @@ func (a *app) uninstall(args []string) error {
 		"restart_list": a.restartList(uninstallReason)})
 }
 
-// finishUninstall removes the command file, unloads the nightly job when it
-// is on, and removes install.json, in this order.
+// finishUninstall sets the mode capture, removes the command file, unloads the
+// nightly job when it is on, and removes install.json, in this order.
 func (a *app) finishUninstall(rec *installRec) (string, map[string]any, error) {
+	if err := config.SetCapture(a.home); err != nil {
+		return "", nil, err
+	}
 	commandFile, err := removeCommandFile(rec)
 	if err != nil {
 		return "", nil, err

@@ -30,24 +30,53 @@ func Ensure(home string) error {
 	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	data, err := json.MarshalIndent(defaults, "", "  ")
+	// A temp file and a link: no reader sees half a file.
+	tmp, err := writeTemp(home, defaults)
 	if err != nil {
 		return err
 	}
-	// A temp file (mode 0600) and a link: no reader sees half a file.
-	f, err := os.CreateTemp(filepath.Join(home, "tmp"), "config-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(append(data, '\n'))
-	if err = errors.Join(err, f.Chmod(0o600), f.Close()); err != nil {
-		return err
-	}
-	if err := os.Link(f.Name(), path); !errors.Is(err, fs.ErrExist) {
+	defer os.Remove(tmp)
+	if err := os.Link(tmp, path); !errors.Is(err, fs.ErrExist) {
 		return err
 	}
 	return nil
+}
+
+// SetCapture writes mode "capture" to config.json (15.2). The other keys of a
+// file that holds a JSON object stay. A file that cannot be read as one is
+// written again with the defaults.
+func SetCapture(home string) error {
+	var value any = defaults // its mode is capture
+	var all map[string]json.RawMessage
+	path := filepath.Join(home, "config.json")
+	if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &all) == nil && all != nil {
+		all["mode"] = json.RawMessage(`"capture"`)
+		value = all
+	}
+	tmp, err := writeTemp(home, value)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp) // gone after the rename
+	return os.Rename(tmp, path)
+}
+
+// writeTemp writes value to a new file (mode 0600) in PA_HOME/tmp and returns its path.
+func writeTemp(home string, value any) (string, error) {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(filepath.Join(home, "tmp"), "config-*")
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(append(data, '\n'))
+	if err = errors.Join(err, f.Chmod(0o600), f.Close()); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }
 
 // read gives the value of one key of config.json, or its default.

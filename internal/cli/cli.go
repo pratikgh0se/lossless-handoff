@@ -114,7 +114,7 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 	if err := config.Ensure(home); err != nil {
 		return fail(err)
 	}
-	files, err := openStores(home, now, logEvent)
+	files, err := openStores(args, home, now, logEvent)
 	// The guard of pre-tool reads no store file, so a bad one must not stop it.
 	preTool := isHook && len(args) == 2 && args[1] == "pre-tool"
 	// The doctor reports a bad store file as a check, so it runs on one.
@@ -156,7 +156,12 @@ func newLogger(home string, now time.Time, stderr io.Writer) func(string, map[st
 }
 
 // openStores creates the common file if it is missing and returns the store files.
-func openStores(home string, now time.Time, logEvent func(string, map[string]any)) ([]string, error) {
+func openStores(args []string, home string, now time.Time, logEvent func(string, map[string]any)) ([]string, error) {
+	// Uninstall opens no store file, so a damaged one never stops it (15.2).
+	// --purge and --remove-md are not built; the work that builds them needs the files.
+	if len(args) > 0 && args[0] == "uninstall" {
+		return nil, nil
+	}
 	// Every file is checked before any file is written.
 	if _, err := store.Files(home, logEvent); err != nil {
 		return nil, err
