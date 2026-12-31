@@ -147,9 +147,12 @@ func (a *app) deadChain(chain any) (bool, error) {
 	return len(rows) == 0, err
 }
 
-// holds reports a text that carries the tag and the full entry text.
+// holds reports a text that carries the tag and the full entry text, as it is
+// stored or as build shows it.
 func (q *asked) holds(s string) bool {
-	return strings.Contains(s, "[q:"+q.tag+"]") && strings.Contains(owner.Norm(s), owner.Norm(q.body))
+	shown := owner.Norm(s)
+	return strings.Contains(s, "[q:"+q.tag+"]") &&
+		(strings.Contains(shown, owner.Norm(q.body)) || strings.Contains(shown, owner.Norm(unlabel(q.body))))
 }
 
 // popupShows reports a pop-up question that is a shown record of q (4.11). A

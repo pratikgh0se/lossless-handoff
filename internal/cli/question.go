@@ -81,7 +81,7 @@ func (p questionParts) quotePart() string {
 }
 
 // ownerLabel is the label of a verified quote, as another text can copy it.
-var ownerLabel = regexp.MustCompile(`(?i)your\s+words(\s*[:="'“”‘’])`)
+var ownerLabel = regexp.MustCompile(`(?i)your[\s\p{Z}\p{Cf}]+words([\s\p{Z}\p{Cf}]*[:：="'“”‘’])`)
 
 // unlabel takes that label out of a text that the owner did not write, so that
 // only quotePart can show it (4.10).
@@ -93,7 +93,8 @@ func (p questionParts) build(reasons []string, tag string) (text string, options
 	strict = reasons[0] == "critical" || reasons[0] == "all"
 	old := *cmp.Or(p.conflict, &conflict{})
 	flags := unlabel(strings.Join(p.flags, ", "))
-	for _, s := range []*string{&p.text, &p.why, &old.OldText, &old.OldWhy} {
+	safe := mdSafe(p.text, p.why) // of the stored text, as the md file gets it
+	for _, s := range []*string{&p.name, &p.text, &p.why, &old.OldText, &old.OldWhy} {
 		*s = unlabel(*s)
 	}
 	if !p.verified {
@@ -110,7 +111,7 @@ func (p questionParts) build(reasons []string, tag string) (text string, options
 			}
 			body = fmt.Sprintf(`%s conflicts with %s. Old: "%s" (why: %s). New: "%s" (why: %s; %s). Which stays?`,
 				p.id, old.With, old.OldText, old.OldWhy, p.text, p.why, quote)
-		case reasons[0] == "critical" && !mdSafe(p.text, p.why): // strict: never cut
+		case reasons[0] == "critical" && !safe: // strict: never cut
 			body, options = p.noCritical(slices.Contains(reasons, "all"), quote)
 		case reasons[0] == "critical" && slices.Contains(reasons, "all"):
 			options = []string{"All projects, critical", "All projects, important", "Only this project, critical", "Do not save"}
