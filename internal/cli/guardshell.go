@@ -531,7 +531,7 @@ func talks(words []string) bool {
 	}
 	commands, ok := talkers[words[0]]
 	rest := words[1:]
-	for words[0] == "git" && len(rest) > 2 && rest[0] == "-C" { // git -C <folder> commit
+	if words[0] == "git" && len(rest) > 2 && rest[0] == "-C" { // git -C <folder> commit
 		rest = rest[2:]
 	}
 	return ok && (commands == nil || len(rest) > 0 && slices.Contains(commands, rest[0]))

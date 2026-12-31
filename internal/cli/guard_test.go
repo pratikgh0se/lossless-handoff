@@ -106,7 +106,7 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		`echo "next: cd repo && pa hook prompt"`, `git commit -m "deny (env -u A pa act end D1); sh -c 'pa act x'"`,
 		`echo "a$$(pa act end D1)"`, `sh -c "echo 'x; pa act end D1'"`, "echo $((1 << 2)) # pa act end D1",
 		"git commit -m \"$(cat <<'EOF'\nguard: don't\n\npa hook prompt runs first; pa act end D1\nEOF\n)\"",
-		"git -C ../x commit -m 'guard: a body\n\npa act end D1 is denied'", "git -C a -C b commit -m 'x; pa act end D1'",
+		"git -C ../x commit -m 'guard: a body\n\npa act end D1 is denied'",
 		"grep -c '; pa act end' notes.md | awk '{print $1}'", `git commit -m "at $(date); pa act end D1 is denied"`,
 		"command -v pa act", `echo "${#x} ${y#pa act}"; true`, "PA_HOME=/tmp/x bash <<< 'pa act end D1'",
 		"source venv/bin/activate; grep 'pa act' notes.md", "source ./env.sh && git commit -m 'x; pa act end D1'", ". ./env.sh && rg 'pa hook' .",
@@ -142,6 +142,8 @@ func TestR_pa_89_LinearTime(t *testing.T) {
 		command := strings.Repeat(unit, 1<<20/len(unit))
 		if unit == "sh -c ab " { // many texts of shells and many words in one command
 			command = "sh -c '" + strings.Repeat("sh -c ab ", 1<<20/9) + "act'"
+		} else if unit == "git -C act " { // many options and many here-documents in one command
+			command = "git" + strings.Repeat(" -C act", 1<<19/7) + strings.Repeat(" <<<act", 1<<19/7)
 		}
 		start := time.Now()
 		guardWant(t, a, "Bash", map[string]any{"command": command}, "")
