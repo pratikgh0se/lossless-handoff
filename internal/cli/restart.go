@@ -87,8 +87,9 @@ func (c *chatStart) add(line []byte, sid string) {
 }
 
 // shownText makes text of a file or folder safe to print: secrets are masked
-// and no control character stays.
-func shownText(s string) string { return owner.Printable(owner.Clean(s), false) }
+// and no control character stays. The control characters go first: they could
+// hide a secret from the mask.
+func shownText(s string) string { return owner.Clean(owner.Printable(s, false)) }
 
 // restartLister holds what the chats of one list share.
 type restartLister struct {

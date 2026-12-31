@@ -214,6 +214,14 @@ func s9Pa(t *testing.T, bin string, args ...string) map[string]any {
 	return got
 }
 
+func TestR_pa_138_NoControlCharacterHidesASecret(t *testing.T) {
+	for _, sign := range []string{"\u200b", "\u0085", "\ufeff"} {
+		if got := shownText("password" + sign + "is" + sign + "hunter2horse"); strings.Contains(got, "hunter2") {
+			t.Errorf("%q: %q", sign, got)
+		}
+	}
+}
+
 func TestR_pa_34_InstallSetsTheModeAndUninstallWorks(t *testing.T) {
 	bin := s9Binary(t) // before the fixture changes HOME, which the go command reads
 	home, claude := s9Env(t)
