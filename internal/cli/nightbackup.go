@@ -141,12 +141,17 @@ func (a *app) lostStores(dir string, sets []string) error {
 	newest := map[string]string{} // lost file -> set
 	var errs []error
 	for _, set := range sets {
-		copies, err := filepath.Glob(filepath.Join(dir, set, "*.db"))
+		files, err := os.ReadDir(filepath.Join(dir, set))
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			continue
 		}
-		for _, copied := range copies {
-			name := filepath.Base(copied)
+		for _, file := range files {
+			name := file.Name()
+			if filepath.Ext(name) != ".db" {
+				continue
+			}
+			copied := filepath.Join(dir, set, name)
 			lost, err := lostStore(filepath.Join(a.home, "stores", name), copied)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s in backups/%s: %w", name, set, err))

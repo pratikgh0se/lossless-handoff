@@ -142,6 +142,30 @@ func TestR_pa_193_ALostCommonFileStopsRemovalAndPurge(t *testing.T) {
 
 // The set of the run in between holds the file that was made again. It is not a
 // lost file when the old one is back.
+func TestR_pa_193_ASetThatCannotBeReadStopsRemovalAndPurge(t *testing.T) {
+	home := lostHome(t)
+	set := filepath.Join(home, "backups", nightTS)
+	if err := os.Chmod(set, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(set, 0o700) })
+	before := nightNames(t, home)
+	var errs strings.Builder
+	if code := Run([]string{"nightly"}, io.Discard, &errs); code == 0 || !strings.Contains(errs.String(), nightTS+": permission denied") {
+		t.Errorf("exit %d: %s", code, errs.String())
+	}
+	if after := nightNames(t, home); len(after) != len(before)+1 {
+		t.Errorf("sets %v", after)
+	}
+	if got := lateWords(t, home); got != "late words" {
+		t.Errorf("late words: %q", got)
+	}
+	if err := os.Chmod(set, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	passed(t, home)
+}
+
 func TestR_pa_193_AFileMadeAgainIsLostUntilItIsPutBack(t *testing.T) {
 	home := lostHome(t)
 	removeStore(t, home, "ab")
