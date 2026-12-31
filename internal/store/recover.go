@@ -57,14 +57,15 @@ func RecoverClaims(home string, files []string, now time.Time, logEvent func(str
 		return err // an unread file must not release a claim
 	}
 	// Before the common file is locked: it can be the second target.
-	if err := finishEdges(home, files, dead, applied); err != nil {
+	if err := finishEdges(home, files, dead, applied, logEvent); err != nil {
 		return err
 	}
 	return settleClaims(db, dead, applied, logEvent)
 }
 
 // finishEdges does the rest of the writes of each claim that a file applied.
-func finishEdges(home string, files, claims []string, applied map[string]bool) error {
+func finishEdges(home string, files, claims []string, applied map[string]bool,
+	logEvent func(string, map[string]any)) error {
 	for _, claim := range claims {
 		if !applied[claim] {
 			continue
@@ -72,7 +73,7 @@ func finishEdges(home string, files, claims []string, applied map[string]bool) e
 		if err := finishArchive(home, files, claim); err != nil {
 			return err
 		}
-		if err := finishMove(home, files, claim); err != nil {
+		if err := finishMove(home, files, claim, logEvent); err != nil {
 			return err
 		}
 	}
@@ -191,8 +192,9 @@ func writeIn(home, path string, edit func(*sql.Tx, time.Time) error) error {
 
 // finishMove does the archive edge of a move or a merge (2.1): each entry that a
 // links row with the mark of claim names, only in the file that the prefix of
-// its id names. The row is in the file of the new entry.
-func finishMove(home string, files []string, claim string) error {
+// its id names. The row is in the file of the new entry. Each entry that it
+// archives gets its log lines.
+func finishMove(home string, files []string, claim string, logEvent func(string, map[string]any)) error {
 	for _, path := range files {
 		db, err := OpenRead(path)
 		if err != nil {
@@ -212,43 +214,49 @@ func finishMove(home string, files []string, claim string) error {
 			if !slices.Contains(files, target) {
 				continue
 			}
-			if err := writeIn(home, target, func(tx *sql.Tx, now time.Time) error {
-				return archiveMoved(tx, claim, m, now)
+			changed := false
+			if err := writeIn(home, target, func(tx *sql.Tx, now time.Time) (err error) {
+				changed, err = archiveMoved(tx, claim, m, now)
+				return err
 			}); err != nil {
 				return err
+			}
+			if changed {
+				logMove(m, logEvent)
 			}
 		}
 	}
 	return nil
 }
 
+// logMove writes the two log lines of a move that recovery finished, as pa
+// answer writes them. move is a row of finishMove.
+func logMove(move map[string]any, logEvent func(string, map[string]any)) {
+	newID, old := fmt.Sprint(move["id"]), fmt.Sprint(move["to_id"])
+	project, _, _ := strings.Cut(newID, "-")
+	logEvent("move", map[string]any{"chain": move["changed_chain"], "project": project, "old_id": old, "new_id": newID})
+	project, _, _ = strings.Cut(old, "-")
+	logEvent("status", map[string]any{"chain": move["changed_chain"], "project": project, "id": old,
+		"field": "moved_to", "from": "", "to": newID, "actor": "owner", "source": move["status_source"]})
+}
+
 // archiveMoved archives the old entry move["to_id"] with moved_to = the new
-// entry move["id"] and marks claim applied in this file. It closes no conflict,
-// so it is not Retire. An entry that is not active or proposed stays.
-func archiveMoved(tx *sql.Tx, claim string, move map[string]any, now time.Time) error {
-	old := move["to_id"]
-	var kind, text, why, priority string
-	var rev int
-	err := tx.QueryRow(`SELECT kind, text, why, priority, rev FROM entries
-		WHERE id = ? AND status IN ('active', 'proposed')`, old).Scan(&kind, &text, &why, &priority, &rev)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
+// entry move["id"], marks claim applied in this file and reports true. An entry
+// that is not active or proposed stays. It closes no conflict, so it is not
+// Retire.
+func archiveMoved(tx *sql.Tx, claim string, move map[string]any, now time.Time) (bool, error) {
+	old, source := move["to_id"], move["status_source"]
 	at := now.Format(logx.TimeFormat)
-	if _, err := tx.Exec(`UPDATE entries SET status = 'archived', hold = 0, moved_to = ?, changed_at = ?,
-		changed_chain = ?, status_source = ?, content_hash = ? WHERE id = ?`, move["id"], at, move["changed_chain"],
-		move["status_source"], ContentHash(kind, text, why, priority, "archived", 0, rev), old); err != nil {
-		return err
+	changed, err := archiveEdge(tx, edge{old, move["id"], move["changed_chain"], source, at})
+	if err != nil || !changed {
+		return false, err
 	}
 	if _, err := tx.Exec(`UPDATE questions SET status = 'moot', answered_at = ?, answer_source = ?
-		WHERE entry_id = ? AND status = 'pending'`, at, move["status_source"], old); err != nil {
-		return err
+		WHERE entry_id = ? AND status = 'pending'`, at, source, old); err != nil {
+		return false, err
 	}
 	_, err = tx.Exec("INSERT OR IGNORE INTO applied (claim, ts) VALUES (?, ?)", claim, at)
-	return err
+	return err == nil, err
 }
 
 // Retire takes a replaced entry out of use: active to archived, proposed to
