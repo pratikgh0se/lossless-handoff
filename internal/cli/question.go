@@ -234,12 +234,16 @@ type askQuestion struct {
 
 // isOpen reports a question that is still pending. oldID is the old entry of
 // its conflict, which can be in another file and closes the question before its
-// own file says so (4.10 Moot).
+// own file says so (4.10 Moot). A moved old entry counts as its copy.
 func (a *app) isOpen(status, oldID any) (bool, error) {
 	if status != "pending" || oldID == nil {
 		return status == "pending", nil
 	}
-	old, err := a.queryAll("SELECT status FROM entries WHERE id = ?", oldID)
+	id, err := store.FollowMoved(fmt.Sprint(oldID), a.queryAll)
+	if err != nil {
+		return false, err
+	}
+	old, err := a.queryAll("SELECT status FROM entries WHERE id = ?", id)
 	if err != nil {
 		return false, err
 	}

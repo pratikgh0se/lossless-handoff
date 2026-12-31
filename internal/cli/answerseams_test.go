@@ -65,8 +65,13 @@ func (w *seamWorld) exec(path, q string, args ...any) {
 
 // assistant appends one assistant record to the transcript.
 func (w *seamWorld) assistant(content map[string]any) {
-	line, err := json.Marshal(map[string]any{"type": "assistant", "uuid": "u1", "sessionId": "s1",
+	w.record(map[string]any{"type": "assistant", "uuid": "u1", "sessionId": "s1",
 		"timestamp": "2026-12-02T09:59:00.000Z", "message": map[string]any{"role": "assistant", "content": []any{content}}})
+}
+
+// record appends one record to the transcript.
+func (w *seamWorld) record(rec map[string]any) {
+	line, err := json.Marshal(rec)
 	if err != nil {
 		w.t.Fatal(err)
 	}

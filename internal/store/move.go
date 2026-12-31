@@ -90,26 +90,6 @@ func ArchiveOld(tx *sql.Tx, m Move, id string) error {
 	return err
 }
 
-// StoppedMove reports a file with the links row of a move of the entry id. For
-// an entry whose question is still pending, under the answer lock, that move
-// stopped before the write in the file of id.
-func StoppedMove(files []string, id string) (bool, error) {
-	for _, path := range files {
-		db, err := OpenRead(path)
-		if err != nil {
-			return false, err
-		}
-		rows, err := column(db, "SELECT from_id FROM links WHERE to_id = ? AND source GLOB 'move:*'", id)
-		if err := errors.Join(err, db.Close()); err != nil {
-			return false, err
-		}
-		if len(rows) > 0 {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 // edge is the archive edge of a move: old goes to moved_to = id.
 type edge struct {
 	old, id, chain, source any

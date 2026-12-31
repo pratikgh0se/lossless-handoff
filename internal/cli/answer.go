@@ -65,7 +65,7 @@ func (a *app) firstQuestion(paths []string, where string, value any) (*asked, er
 			return readPlain(path, rows[0]["id"])
 		}
 		if len(rows) > 0 {
-			return readQuestion(path, rows[0]["id"])
+			return a.movedQuestion(path, rows[0]["id"])
 		}
 	}
 	return nil, nil
@@ -114,6 +114,17 @@ func (a *app) findQuestion(ref, chain string) (*asked, error) {
 	if err == nil && q == nil {
 		err = usageError("unknown_id: " + echo(ref))
 	}
+	return q, err
+}
+
+// movedQuestion reads a question; the old entry of its conflict is the one that
+// moved_to names (4.10).
+func (a *app) movedQuestion(path string, id any) (*asked, error) {
+	q, err := readQuestion(path, id)
+	if err != nil || q.oldID == nil {
+		return q, err
+	}
+	q.oldID, err = store.FollowMoved(fmt.Sprint(q.oldID), a.queryAll)
 	return q, err
 }
 
@@ -438,7 +449,7 @@ func (a *app) answer(args []string) error {
 	if sid == "" {
 		return usageError("no_session: CLAUDE_CODE_SESSION_ID is not set")
 	}
-	if err := store.RecoverClaims(a.home, a.files, a.now, a.logEvent); err != nil {
+	if err := a.recoverClaims(); err != nil {
 		return err
 	}
 	if err := store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent); err != nil {
@@ -505,7 +516,7 @@ func (a *app) answer(args []string) error {
 		return refuse("quote_not_found")
 	}
 	log["answer_source"] = match.SourceID
-	if match.Paste && match.Kind == "typed" { // pasted text answers no question
+	if match.Paste { // pasted text answers no question
 		return refuse("quote_in_paste")
 	}
 	common := store.Path(a.home, "common")
@@ -638,6 +649,16 @@ func (a *app) applied(q *asked, eff effect, w write, log map[string]any) error {
 	if q.plain() {
 		out["entry_id"] = nil
 		delete(out, "transition")
+	}
+	if !q.plain() {
+		moved, err := query(q.path, `SELECT moved_to FROM entries WHERE id = ? AND status = 'archived'
+			AND status_source = ? AND moved_to IS NOT NULL`, q.entryID, w.in.SourceID)
+		if err != nil {
+			return err
+		}
+		if len(moved) > 0 {
+			out["new_id"] = moved[0]["moved_to"]
+		}
 	}
 	maps.Copy(out, eff.out)
 	return a.printJSON(out)
@@ -834,18 +855,8 @@ func (a *app) applyFiles(q *asked, eff effect, option string, w write) (done int
 	if len(rows) == 0 {
 		return 0, refusal("question_closed")
 	}
-	// Still pending with a move of its entry: a move stopped between its writes.
-	// The first answer wins and recovery finishes it.
-	files, err := store.Files(a.home, a.logEvent) // a stopped move can have made a file
-	if err != nil {
+	if err := a.entriesStay(q, eff.conflict); err != nil {
 		return 0, err
-	}
-	stopped, err := store.StoppedMove(files, q.entryID)
-	if err != nil {
-		return 0, err
-	}
-	if stopped {
-		return 0, refusal("question_closed")
 	}
 	for _, t := range slices.Concat(eff.before, []target{answered}, eff.after) {
 		if err := a.inFile(t, w); err != nil {
@@ -854,6 +865,43 @@ func (a *app) applyFiles(q *asked, eff effect, option string, w write) (done int
 		done++
 	}
 	return done, nil
+}
+
+// entriesStay refuses an answer about an entry that moves. Still pending with a
+// move of its entry: a move stopped between its writes. The first answer wins and
+// recovery finishes it.
+func (a *app) entriesStay(q *asked, conflict string) error {
+	files, err := store.Files(a.home, a.logEvent) // a stopped move can have made a file
+	if err != nil {
+		return err
+	}
+	touched := []any{q.entryID}
+	if conflict == "use_new" { // the old entry too: its copy must not stay live
+		touched = append(touched, q.oldID)
+	}
+	for _, id := range touched {
+		stopped, err := store.StoppedWrite(a.home, files, fmt.Sprint(id))
+		if err != nil {
+			return err
+		}
+		if stopped {
+			return refusal("question_closed")
+		}
+	}
+	if conflict != "use_new" {
+		return nil
+	}
+	// A move that ended since q was read left no claim: follow again, and after the
+	// claims, because recovery can finish a move at any time.
+	a.files = files
+	id, err := store.FollowMoved(fmt.Sprint(q.oldID), a.queryAll)
+	if err != nil {
+		return err
+	}
+	if id != fmt.Sprint(q.oldID) {
+		return refusal("question_closed")
+	}
+	return nil
 }
 
 // inFile runs one target transaction with its cap check and its applied row.
