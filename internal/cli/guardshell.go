@@ -17,15 +17,27 @@ const shellNest = 100
 type shellParser struct {
 	text     string
 	at, nest int
-	commands [][]string // the words of each command, without their quotes
-	docs     []string   // the here-documents
+	from     int // the first command of the open pipeline, by place in commands
+	commands []shellCommand
+	docs     []shellDoc // the here-documents and the words of redirects
 	waiting  []hereDoc  // here-documents that start at the next line
 	bad      bool       // the text is no whole command: a quote or a group has no end
+}
+
+type shellCommand struct {
+	words []string // without their quotes
+	from  int      // the first command of its pipeline, by place in commands
+}
+
+type shellDoc struct {
+	text string
+	of   int // the place of its command in commands, or of one just before it
 }
 
 type hereDoc struct {
 	end          string
 	tabs, quoted bool // <<-, and an end word in quotes
+	of           int
 }
 
 // parseShell reads text; ok is false when it is no whole command.
@@ -55,11 +67,26 @@ func (p *shellParser) inner(end string) {
 func (p *shellParser) list(end string) {
 	var words []string
 	cases := 0 // the open case parts: in one, a ) ends a pattern
+	// The pipeline that is open: the loops and groups in it, and if its last sign
+	// was a pipe. A group after a pipe reads from it: all its commands belong to it.
+	open, piped := 0, false
+	if outer := p.from; outer < len(p.commands) {
+		open = 1
+	} else {
+		defer func() { p.from = outer }()
+	}
 	flush := func() {
 		if len(words) > 0 {
-			p.commands = append(p.commands, words)
+			p.commands = append(p.commands, shellCommand{words, p.from})
+			piped = false
 		}
 		words = nil
+	}
+	endPipe := func() { // the end of a pipeline, but not in a loop or a group
+		flush()
+		if open == 0 && !piped {
+			p.from = len(p.commands)
+		}
 	}
 	for p.more() {
 		switch c := p.text[p.at]; {
@@ -69,7 +96,7 @@ func (p *shellParser) list(end string) {
 			return
 		case c == '\n':
 			p.at++
-			flush()
+			endPipe()
 			p.hereDocs()
 		case c == ' ' || c == '\t' || c == '\r':
 			p.at++
@@ -83,9 +110,19 @@ func (p *shellParser) list(end string) {
 			p.at++
 		case c == '<' || c == '>':
 			p.redirect()
-		case c == ';' || c == '&' || c == '|' || c == ')':
+		case c == '|' && !p.has("||"):
 			p.at++
 			flush()
+			piped = true
+			if p.has("&") {
+				p.at++
+			}
+		case c == ';' || c == '&' || c == '|' || c == ')':
+			p.at++
+			if c == '|' {
+				p.at++
+			}
+			endPipe()
 		case p.has("(("):
 			p.at += 2
 			p.arithmetic(false)
@@ -93,6 +130,7 @@ func (p *shellParser) list(end string) {
 			p.at++
 			flush()
 			p.inner(")")
+			piped = false
 		default:
 			word, _ := p.word()
 			// The number of a stream belongs to the redirect after it.
@@ -103,8 +141,14 @@ func (p *shellParser) list(end string) {
 				switch word { // as the first word of a command
 				case "case":
 					cases++
+					open++
 				case "esac":
 					cases = max(0, cases-1)
+					open = max(0, open-1)
+				case "if", "for", "while", "until", "select", "{":
+					open++
+				case "fi", "done", "}":
+					open = max(0, open-1)
 				}
 			}
 			words = append(words, word)
@@ -131,11 +175,12 @@ func (p *shellParser) redirect() {
 	if !p.more() || strings.IndexByte("\r\n;&|()<>", p.text[p.at]) >= 0 {
 		return // such as 2>&-, or a sign that list reads
 	}
+	of := len(p.commands)
 	word, quoted := p.word()
 	if doc {
-		p.waiting = append(p.waiting, hereDoc{word, tabs, quoted})
+		p.waiting = append(p.waiting, hereDoc{word, tabs, quoted, of})
 	} else {
-		p.docs = append(p.docs, word) // <<< gives a text; a file name does no harm
+		p.docs = append(p.docs, shellDoc{word, of}) // <<< gives a text; a file name does no harm
 	}
 }
 
@@ -162,7 +207,7 @@ func (p *shellParser) hereDocs() {
 			return
 		}
 		body := p.text[from:to]
-		p.docs = append(p.docs, body)
+		p.docs = append(p.docs, shellDoc{body, doc.of})
 		if !doc.quoted {
 			p.sub(body, func(q *shellParser) { q.double("") })
 		}
@@ -175,7 +220,7 @@ func (p *shellParser) sub(text string, read func(*shellParser)) {
 		p.bad = true
 		return
 	}
-	q := &shellParser{text: text, nest: p.nest + 1, commands: p.commands, docs: p.docs}
+	q := &shellParser{text: text, nest: p.nest + 1, from: p.from, commands: p.commands, docs: p.docs}
 	read(q)
 	p.commands, p.docs = q.commands, q.docs
 	p.bad = p.bad || q.bad || len(q.waiting) > 0
@@ -364,6 +409,7 @@ func (p *shellParser) ansi() string {
 }
 
 var (
+	noQuotes     = strings.NewReplacer("\\\n", "", `\`, "", `'`, "", `"`, "")
 	redirectSign = regexp.MustCompile(`^(?:<<<|<<-|<<|<>|<&|>>\||>>|>&|>\||<|>)`)
 	// An expansion with a pattern: ${x%...}, ${x#...} or ${x/...}.
 	bracePattern = regexp.MustCompile(`^!?(?:\w{1,99}|[@*])(?:\[[^\]]{0,99}\])?[%#/]`)
@@ -385,7 +431,11 @@ var (
 // is no whole command is read by runsPA, which trusts no quote. A call that costs
 // too much counts as true: past its time limit the hook would allow it.
 func (g guardPaths) shellRunsPA(text string, elsewhere bool, depth int) bool {
-	if depth > shellDepth || !strings.Contains(text, "act") && !strings.Contains(text, "hook") {
+	bare := text
+	if strings.ContainsAny(text, `'"\`) {
+		bare = noQuotes.Replace(text) // the shell reads a'c't as act
+	}
+	if depth > shellDepth || !strings.Contains(bare, "act") && !strings.Contains(bare, "hook") {
 		return false
 	}
 	if *g.budget -= len(text); *g.budget < 0 {
@@ -395,30 +445,35 @@ func (g guardPaths) shellRunsPA(text string, elsewhere bool, depth int) bool {
 	if !ok {
 		return g.runsPA(text, elsewhere, depth)
 	}
-	// reads: a shell reads its commands from another part of the call, or a
-	// command makes the whole text of one: bash -c "$(cat <<E ...)".
-	reads, away := depth > 0 && (strings.HasPrefix(text, "$(") || strings.HasPrefix(text, "`")), true
-	if reads {
-		away = elsewhere
+	docs := map[int][]string{}
+	for _, doc := range p.docs {
+		docs[doc.of] = append(docs[doc.of], doc.text)
 	}
-	for _, words := range p.commands {
-		words, other := g.front(words, elsewhere)
+	// input reads the words and the here-documents of a pipeline as commands. next
+	// is the first place that no shell before it has read.
+	next := map[bool]int{}
+	input := func(from, to int, away bool) bool {
+		runs := func(part string) bool { return g.shellRunsPA(part, away, depth+1) }
+		for i := max(from, next[away]); i <= to; i++ {
+			if i < len(p.commands) && slices.ContainsFunc(p.commands[i].words, runs) || slices.ContainsFunc(docs[i], runs) {
+				return true
+			}
+		}
+		next[away] = max(next[away], to)
+		return false
+	}
+	for i, c := range p.commands {
+		words, away := g.front(c.words, elsewhere)
 		if len(words) == 0 {
 			continue
 		}
-		if g.commandRunsPA(words, other, depth) {
+		if g.commandRunsPA(words, away, depth) || readsCommands(words) && input(c.from, i, away) {
 			return true
 		}
-		if readsCommands(words) {
-			reads, away = true, away && other
-		}
 	}
-	if !reads {
-		return false
-	}
-	runs := func(part string) bool { return g.shellRunsPA(part, away, depth+1) }
-	return slices.ContainsFunc(p.docs, runs) ||
-		slices.ContainsFunc(p.commands, func(words []string) bool { return slices.ContainsFunc(words, runs) })
+	// A command makes the whole text of a shell: bash -c "$(cat <<E ...)".
+	made := depth > 0 && (strings.HasPrefix(text, "$(") || strings.HasPrefix(text, "`"))
+	return made && input(0, len(p.commands), elsewhere)
 }
 
 // readsCommands is true for a shell or source that reads a pipe, a here-document
@@ -496,6 +551,10 @@ func (g guardPaths) front(words []string, away bool) (rest []string, elsewhere b
 				away = m[2] == "" && m[3] != "" && g.full(m[3]) != g.home
 			}
 			words = words[1:]
+			continue
+		}
+		if word == "function" { // function name { ...
+			words = words[min(2, len(words)):]
 			continue
 		}
 		if wrapper != "" && strings.HasPrefix(word, "-") {
