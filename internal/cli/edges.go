@@ -10,8 +10,21 @@ import (
 	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
+	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
 )
+
+// typedOrder is the command-quote rule with no --quote (11.1): the newest typed
+// message of the chain, when it orders c. reason is "" then, and in.SourceID is
+// the source of the change. say is as of textrules.Quote.
+func (a *app) typedOrder(chain string, c textrules.Command) (in owner.Input, reason, say string, err error) {
+	in, reason, err = a.scanner().Newest(chain)
+	if err == nil && reason == "" {
+		reason, say = textrules.Quote(in.Words, c)
+	}
+	return in, reason, say, err
+}
 
 // ownerEdge is what the owner sets on one entry. source is the owner source id.
 type ownerEdge struct {

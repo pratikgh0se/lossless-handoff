@@ -66,12 +66,15 @@ const (
 	ambiguous  = "ambiguous_owner_words"
 	tooLong    = "owner_words_too_long"
 	marks      = ` ,.;:!"()`
+	maxBytes   = 2000 // of the words
 )
 
 var (
 	digits = regexp.MustCompile(`[0-9]+`)
 	// idForm is the "d" or "PREFIX-d" right before an entry number.
 	idForm = regexp.MustCompile(`(?:^|[^a-z0-9])(?:([a-z][a-z0-9]*)-)?d$`)
+	// numberOrID is a word that is a number or an entry id.
+	numberOrID = regexp.MustCompile(`^(?:(?:[a-z][a-z0-9]*-)?d)?[0-9]+$`)
 )
 
 // orderWords are the words that an order may hold beside its phrases, its number
@@ -94,6 +97,9 @@ var orderWords = func() map[Action]map[string]bool {
 // one owner input. reason is "" when the words order c. say is set when the
 // owner must type the command first, or alone.
 func Quote(words string, c Command) (reason, say string) {
+	if len(words) > maxBytes {
+		return tooLong, typeFirst
+	}
 	// norm strips a final "?", so this test reads the words as typed.
 	if strings.ContainsAny(words, "?？") {
 		return "owner_question", typeFirst
@@ -102,9 +108,12 @@ func Quote(words string, c Command) (reason, say string) {
 	if len(strings.Fields(s)) > 40 {
 		return tooLong, typeFirst
 	}
-	found, rest := matchActions(s)
+	c.Named = slices.DeleteFunc(slices.Clone(c.Named), func(n string) bool { return !namesProject(n) })
+	names := projectMatches(s, c)
+	inName := covered(len(s), names)
+	found, rest := matchActions(s, inName)
 	own := found[c.Action]
-	ids, reason := target(s, c, own)
+	ids, reason := target(s, c, own, inName)
 	end := 0
 	if len(ids) > 0 {
 		end = ids[0].end
@@ -118,7 +127,7 @@ func Quote(words string, c Command) (reason, say string) {
 		return ambiguous, typeAlone
 	case len(strings.Fields(s[:max(end, slices.MinFunc(own, byEnd).end)])) > 8:
 		return tooLong, typeFirst
-	case !alone(s, rest, c, own, ids):
+	case !alone(s, rest, c, own, ids, names):
 		return ambiguous, typeAlone
 	}
 	return "", ""
@@ -128,8 +137,8 @@ func byEnd(a, b span) int { return cmp.Compare(a.end, b.end) }
 
 // alone is test 3b: the words hold the command and nothing else. rest is s with
 // each phrase blanked, own are the phrases of the command, ids the accepted
-// forms of the target number.
-func alone(s, rest string, c Command, own, ids []span) bool {
+// forms of the target number, names the matches of the project.
+func alone(s, rest string, c Command, own, ids, names []span) bool {
 	left := []byte(s)
 	blank := func(m span) { copy(left[m.start:m.end], strings.Repeat(" ", m.end-m.start)) }
 	for i := range left {
@@ -137,18 +146,12 @@ func alone(s, rest string, c Command, own, ids []span) bool {
 			left[i] = ' '
 		}
 	}
-	inName := make([]bool, len(s))
-	for _, m := range projectMatches(s, c) {
+	for _, m := range names {
 		blank(m)
-		for i := m.start; i < m.end; i++ {
-			inName[i] = true
-		}
 	}
-	var said []string // the phrases of the command outside the project name
+	var said []string // the phrases of the command
 	for _, p := range own {
-		if slices.Contains(inName[p.start:p.end], false) {
-			said = append(said, s[p.start:p.end])
-		}
+		said = append(said, s[p.start:p.end])
 	}
 	soft := !slices.ContainsFunc(said, func(p string) bool { return !softYes(p) })
 	for _, id := range ids {
@@ -201,12 +204,53 @@ func projectMatches(s string, c Command) (found []span) {
 	return found
 }
 
+// namesProject reports that a name or a prefix counts as such (11.1): it holds
+// no list N word and no phrase of the two refusing rows, and it has a word that
+// is no number, entry id, phrase or word of test 3b.
+func namesProject(name string) bool {
+	n := owner.Norm(name)
+	refusing := slices.Concat(actionPhrases[Reject], actionPhrases[LinkDecline])
+	if Negative(n) || slices.ContainsFunc(refusing, func(p string) bool { return wordAt(n, p) >= 0 }) {
+		return false
+	}
+	_, rest := matchActions(n, nil)
+	return slices.ContainsFunc(strings.Fields(rest), func(w string) bool {
+		w = strings.Trim(w, marks+"|") // "|" is a blanked phrase
+		if w == "" || numberOrID.MatchString(w) {
+			return false
+		}
+		for _, list := range orderWords {
+			if list[w] {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// covered holds, for each place i of a text of n bytes, the furthest end of a
+// match that starts at or before i. So within needs no pass over the matches.
+func covered(n int, matches []span) []int {
+	reach := make([]int, n)
+	for _, m := range matches {
+		reach[m.start] = max(reach[m.start], m.end)
+	}
+	for i := 1; i < n; i++ {
+		reach[i] = max(reach[i], reach[i-1])
+	}
+	return reach
+}
+
+// within reports that the whole of m lies inside one match of reach.
+func within(reach []int, m span) bool { return reach != nil && m.end <= reach[m.start] }
+
 func softYes(p string) bool { return p == "yes" || p == "ok" || p == "okay" }
 
 // matchActions finds the phrases of all rows, longest first. found holds, for
-// each row that matches, where its phrases lie in s. rest is s with each matched
-// span blanked, so the offsets stay.
-func matchActions(s string) (found map[Action][]span, rest string) {
+// each row that matches, where its phrases lie in s; a phrase inside a match of
+// the project name does not count. rest is s with each matched span blanked, so
+// the offsets stay.
+func matchActions(s string, inName []int) (found map[Action][]span, rest string) {
 	type phrase struct {
 		text   string
 		action Action
@@ -226,6 +270,9 @@ func matchActions(s string) (found map[Action][]span, rest string) {
 		for i := wordAt(rest, p.text); i >= 0; i = wordAt(rest, p.text) {
 			end := i + len(p.text)
 			rest = rest[:i] + strings.Repeat("|", len(p.text)) + rest[end:]
+			if within(inName, span{i, end}) {
+				continue
+			}
 			if softYes(p.text) {
 				soft = append(soft, span{i, end})
 			} else {
@@ -246,26 +293,26 @@ func matchActions(s string) (found map[Action][]span, rest string) {
 
 // target is test 2. ids are the forms of the entry number that count, none for a
 // command with no number. own are the phrases of the command.
-func target(s string, c Command, own []span) (ids []span, reason string) {
+func target(s string, c Command, own []span, inName []int) (ids []span, reason string) {
 	named := func(n string) bool { return owner.Norm(n) != "" && HasWord(s, n) }
 	switch {
 	case c.Action != Link && c.Action != LinkDecline && c.Action != SetProject:
-		return number(s, c, own)
+		return number(s, c, own, inName)
 	case !slices.ContainsFunc(c.Named, named):
 		return nil, notCommand
 	case c.Action == SetProject:
-		return number(s, c, own)
+		return number(s, c, own, inName)
 	}
 	return nil, ""
 }
 
 // number is the entry number test of target.
-func number(s string, c Command, own []span) (ids []span, reason string) {
+func number(s string, c Command, own []span, inName []int) (ids []span, reason string) {
 	want := strconv.FormatInt(c.Number, 10)
 	held, prefixed := false, false
 	for _, at := range digits.FindAllStringIndex(s, -1) {
 		i, j := at[0], at[1]
-		if s[i:j] != want {
+		if s[i:j] != want || within(inName, span{i, j}) {
 			continue
 		}
 		held = true

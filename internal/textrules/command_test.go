@@ -62,7 +62,7 @@ func TestR_pa_17_RequiredCases(t *testing.T) {
 		{"end D17", shared(End, "LH", 17), ambiguous},
 		{"end D17", shared(End, "ALL", 17), ambiguous},
 	})
-	if found, _ := matchActions("check the token"); len(found) != 0 {
+	if found, _ := matchActions("check the token", nil); len(found) != 0 {
 		t.Errorf("check the token matches %v", found)
 	}
 }
@@ -322,8 +322,9 @@ func TestR_pa_180_ProjectNames(t *testing.T) {
 		{"link big my big app", project(Link, long...), ambiguous},
 		{"link c++ (tools)", project(Link, marked...), ""},
 		{"move D17 to move fast", project(SetProject, move...), ""},
-		{"move fast D17", project(SetProject, move...), ambiguous},
-		{"unlink unlink box", project(LinkDecline, box...), ""},
+		{"move fast D17", project(SetProject, move...), notCommand},
+		{"unlink unlink box", project(LinkDecline, box...), notCommand}, // a name with "unlink" is none
+		{"unlink UB", project(LinkDecline, box...), ""},
 		{"end D17 EA", Command{Action: End, Prefix: "LH", Number: 17, Named: app}, ambiguous},
 	})
 }
