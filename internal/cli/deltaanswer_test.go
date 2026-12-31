@@ -375,6 +375,33 @@ func TestR_pa_198_WithNothingLeftToReplaceTheAnswerApplies(t *testing.T) {
 	}
 }
 
+func TestR_pa_198_AnEntryReplacedDuringTheAnswerStopsIt(t *testing.T) {
+	w, e, prefix := daWorld(t, dRule)
+	old, x := prefix+"-D1", prefix+"-D900"
+	w.exec(w.ab, "UPDATE entries SET status = 'active', status_source = 'typed:owner' WHERE id = ?", old)
+	dChange(t, e, w.ab, daChanged)
+	id := daNew(t, w.ab)
+	q, _ := w.askReview(w.ab, id)
+	beforeAnswerLock = func() {
+		daEntry(w, w.ab, x, 900, "use port 9", "active", 0)
+		w.exec(w.ab, "UPDATE entries SET status = 'archived' WHERE id = ?", old)
+		w.exec(w.ab, "INSERT INTO links (from_id, to_id, type, created_at, source) VALUES (?, ?, 'replaces', 'x', 'typed:x')",
+			x, old)
+	}
+	defer func() { beforeAnswerLock = func() {} }()
+	w.showPick(q.Text, q.Options, "Normal")
+	if got := w.answer(q.ID, "Normal", "Normal"); got["reason"] != "question_closed" {
+		t.Fatal(got)
+	}
+	if got := []string{daStatus(t, w.ab, id), daStatus(t, w.ab, x)}; !reflect.DeepEqual(got,
+		[]string{"proposed important", "active important"}) {
+		t.Fatalf("applied: %v", got)
+	}
+	if got := f28Rows(t, w.ab, "SELECT id FROM questions WHERE status = 'pending'"); len(got) != 1 {
+		t.Fatalf("pending %v", got)
+	}
+}
+
 func TestR_pa_198_OldTextsThatDoNotFitAreNamedByID(t *testing.T) {
 	long := strings.Repeat("a", 300)
 	old := []mappedEntry{{id: "AB-D1", text: long}, {id: "AB-D2", text: long}, {id: "AB-D3", text: long}}

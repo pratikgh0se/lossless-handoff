@@ -117,14 +117,15 @@ func (a *app) askEnded(tx *sql.Tx, proj store.Project, old mappedEntry) (logs []
 // line the archive of each entry that it replaces. When the question does not
 // name the entries of now, nothing is applied and a new one asks (R-pa-198).
 func (a *app) archiveReplaced(q *asked, eff *effect) error {
-	old, err := func() ([]mappedEntry, error) {
+	read := func() ([]mappedEntry, error) {
 		db, err := store.OpenRead(q.path)
 		if err != nil {
 			return nil, err
 		}
 		defer db.Close()
 		return a.replacedNow(db, q.entryID)
-	}()
+	}
+	old, err := read()
 	if err != nil {
 		return err
 	}
@@ -135,6 +136,26 @@ func (a *app) archiveReplaced(q *asked, eff *effect) error {
 		}
 		next.Options, next.Reasons = q.options, q.reasons
 		*eff = a.askInstead(q, next)
+		return nil
+	}
+	// Another answer can have replaced or moved one since the read.
+	eff.still = func() error {
+		now, err := read()
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(now, old) {
+			return refusal("question_closed")
+		}
+		for _, e := range old {
+			stopped, err := store.StoppedWrite(a.home, a.files, e.id)
+			if err != nil {
+				return err
+			}
+			if stopped {
+				return refusal("question_closed")
+			}
+		}
 		return nil
 	}
 	files := map[string][]string{}
