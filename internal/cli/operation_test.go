@@ -266,3 +266,14 @@ func TestR_pa_150_TheSameOperationLessThan30MinutesOld(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// The program can use an old pick much later: the 30 minutes count from the pick.
+func TestR_pa_150_AnOldPickThatIsUsedLate(t *testing.T) {
+	w := newLinkWorld(t)
+	id, text := w.askOp(opName, opText)
+	w.popOp(id, text, "Proceed")
+	sqlRun(t, w.common, "UPDATE owner_inputs SET ts = '2026-12-02T09:30:00.000Z' WHERE kind = 'popup'")
+	if w.confirm(id, opName) {
+		t.Fatal("an old pick permitted a run")
+	}
+}

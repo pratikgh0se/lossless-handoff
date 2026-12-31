@@ -82,23 +82,26 @@ func (a *app) consumeOperation(qid, op string) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
-	var source, answered string
-	err = tx.QueryRow(`SELECT answer_source, answered_at FROM questions
-		WHERE id = ? AND reasons = '["operation"]' AND op = ? AND status = 'answered' AND answer = ?`,
-		qid, op, proceed).Scan(&source, &answered)
+	var source, answered, given string
+	err = tx.QueryRow(`SELECT q.answer_source, q.answered_at, i.ts FROM questions q
+		JOIN owner_inputs i ON i.source_id = q.answer_source
+		WHERE q.id = ? AND q.reasons = '["operation"]' AND q.op = ? AND q.status = 'answered' AND q.answer = ?`,
+		qid, op, proceed).Scan(&source, &answered, &given)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	at, err := time.Parse(logx.TimeFormat, answered)
-	if err != nil {
-		return false, err
-	}
-	now := a.clock() // read after the lock (F10-5)
-	if age := now.Sub(at); age < 0 || age >= confirmFor {
-		return false, nil
+	now := a.clock()                               // read after the lock (F10-5)
+	for _, ts := range []string{given, answered} { // the pick of the owner and its use as the answer
+		at, err := time.Parse(time.RFC3339, ts)
+		if err != nil {
+			return false, err
+		}
+		if age := now.Sub(at); age < 0 || age >= confirmFor {
+			return false, nil
+		}
 	}
 	res, err := tx.Exec(`INSERT OR IGNORE INTO consumed (source_id, command, target, ts, state, claim)
 		VALUES (?, 'op', ?, ?, 'done', ?)`, source, op, now.Format(logx.TimeFormat), store.NewULID(now))
