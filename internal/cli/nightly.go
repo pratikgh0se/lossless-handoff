@@ -17,7 +17,7 @@ const spoolLimit = 200
 const purgeDays = 30
 
 // skippedParts are the nightly parts (G.1) that this stage does not build.
-var skippedParts = []string{"question_normalisation", "delivery_check", "view_refresh", "gate2_checker"}
+var skippedParts = []string{"delivery_check", "view_refresh"}
 
 type nightStep struct {
 	name string
@@ -66,6 +66,7 @@ func (a *app) nightSteps(backup bool, backedUp *bool) []nightStep {
 		{"spool_replay", func() error { return store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent) }},
 		// After the replay, which can make provisional chains.
 		{"chain_repair", a.repairChains},
+		{"question_normalisation", a.cleanQuestions},
 		{"missed_distill", a.missedDistill},
 		{"deferred_questions", a.deferredQuestions},
 		{"backup", func() (err error) {
@@ -85,6 +86,7 @@ func (a *app) nightSteps(backup bool, backedUp *bool) []nightStep {
 		}},
 		// After the other parts, so that a long index run delays none of them.
 		{"index_catch_up", a.indexCatchUp},
+		{"gate2_checker", a.startChecker},
 	}
 }
 
