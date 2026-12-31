@@ -7,11 +7,12 @@ import json
 import os
 import unittest
 
-from pa_harness import NOW, PaCase
+from pa_harness import NOW, PROBES, PaCase
 
 NAMES = ["binary", "claude", "stores", "hooks", "spool", "ollama", "pane", "distiller_flags", "md_files", "origin",
          "owner_input_skipped", "level_duplicate"]
-SKIPPED = {"ollama", "pane", "distiller_flags"}
+# R-pa-143: no embed server answers, and the stub runs no settings hook
+STATUS = {"ollama": "warn", "pane": "not available", "distiller_flags": "warn"}
 STUBS = ("launchctl", "pkill", "killall", "kill", "osascript", "open")
 
 EVENTS = (("SessionStart", "startup|resume|clear|compact", "session-start"), ("UserPromptSubmit", None, "prompt"),
@@ -74,7 +75,8 @@ class S4Case(PaCase):
     def stub(self, name, body):
         path = os.path.join(self.bin_dir, name)
         with open(path, "w", encoding="utf-8") as f:
-            f.write('#!/bin/sh\necho "$@" >> "%s/%s"\n%s\n' % (self.calls, name, body))
+            f.write('#!/bin/sh\necho "${ANTHROPIC_BASE_URL:+${ANTHROPIC_BASE_URL%%:*} }$@" >> "%s/%s"\n%s\n'
+                    % (self.calls, name, body))
         os.chmod(path, 0o755)
 
     def env(self, now=NOW, **extra):
@@ -90,7 +92,7 @@ class S4Case(PaCase):
         record = os.path.join(self.calls, "claude")
         if os.path.exists(record):
             with open(record, encoding="utf-8") as f:
-                self.assertEqual({line.strip() for line in f}, {"--version"})
+                self.assertEqual({line.strip() for line in f} - set(PROBES), {"--version"})
         self.assertFalse(os.path.exists(os.path.join(self.fake_home, "Library")))
 
 
@@ -116,16 +118,14 @@ class S4Step4Example(S4Case):
         self.assertEqual((code, got["ok"]), (0, True))
         for name, check in checks.items():
             self.assertIsInstance(check["detail"], str)
-            self.assertEqual(check["status"], "skipped" if name in SKIPPED else "ok", name)
-            if name in SKIPPED:
-                self.assertEqual(check["detail"], "not_built")
+            self.assertEqual(check["status"], STATUS.get(name, "ok"), name)
         self.assertNotEqual(checks["binary"]["detail"], "")
         self.assertEqual((checks["claude"]["version"], checks["hooks"]["state"]), ("2.1.326", "not_installed"))
         code, out, _ = self.pa("doctor")
         lines = out.splitlines()
         self.assertEqual((code, lines[-1]), (0, "doctor: ok"))
         for name, line in zip(NAMES, lines):
-            self.assertTrue(line.startswith("%s: %s" % (name, "skipped" if name in SKIPPED else "ok")), line)
+            self.assertTrue(line.startswith("%s: %s" % (name, STATUS.get(name, "ok"))), line)
         self.assert_no_stub_ran()
 
     def test_i4_old_claude_fails(self):
