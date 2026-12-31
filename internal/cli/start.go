@@ -362,7 +362,7 @@ func (a *app) startBlock(chain, cwd string) (b startBlock, err error) {
 			return b, err
 		}
 	}
-	b.fit(parts)
+	a.askDemote(primary, b.fit(parts))
 	return b, nil
 }
 

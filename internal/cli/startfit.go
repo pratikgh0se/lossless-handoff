@@ -212,8 +212,9 @@ func (b *startBlock) size(sections []section) int {
 }
 
 // fit runs the adaptive steps of 5.2 until the block is inside blockMax, and
-// sets the sections, items and step of the block.
-func (b *startBlock) fit(p startParts) {
+// sets the sections, items and step of the block. It gives the number of
+// important lines that step 3 leaves out.
+func (b *startBlock) fit(p startParts) (hidden int) {
 	critical := b.criticalSection(p.critical)
 	var sections []section
 	cut5 := 0
@@ -221,13 +222,18 @@ func (b *startBlock) fit(p startParts) {
 	// render puts back the lines of group 1 that fit, in score order.
 	render := func() {
 		sections = p.sectionsAt(critical, b.step, 0, cut5)
-		for m := 1; b.step >= 3 && m <= len(p.important); m++ {
-			next := p.sectionsAt(critical, b.step, m, cut5)
+		if b.step < 3 {
+			return
+		}
+		m := 0
+		for ; m < len(p.important); m++ {
+			next := p.sectionsAt(critical, b.step, m+1, cut5)
 			if b.size(next) > blockMax {
 				break
 			}
 			sections = next
 		}
+		hidden = len(p.important) - m
 	}
 	b.step = 1
 	render()
@@ -256,4 +262,5 @@ func (b *startBlock) fit(p startParts) {
 		b.sections = append(b.sections, s.text)
 		b.items = append(b.items, s.items...)
 	}
+	return hidden
 }
