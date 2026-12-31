@@ -121,6 +121,7 @@ class Step1(Case):
         self.assertEqual(self.state(2), ("done", 1))
 
     def test_W2_1C_running_scan_row_does_not_block_distill_of_same_session(self):
+        self.live()
         self.session()
         self.empty_window()
         self.seed_running(1, "scan")
@@ -140,6 +141,7 @@ class Step1(Case):
         self.back_to_queued("scan")
 
     def test_W2_1D_expired_distill_row_goes_back_to_queued(self):
+        self.live()
         self.back_to_queued("distill")
 
     def test_W2_1D_expired_guard_line_row_goes_back_to_queued(self):
@@ -239,6 +241,7 @@ class Step1(Case):
         self.assertEqual(self.job(1), before)
 
     def test_W2_1F_no_model_program_stops_distill_claims_only(self):
+        self.live()
         self.session()
         self.empty_window()
         self.seed_job(1, "distill")
@@ -249,6 +252,7 @@ class Step1(Case):
         self.assertEqual(self.drains(), [(2, "no_program")])
 
     def test_W2_1G_daily_cap_stops_distill_claims_only(self):
+        self.live()
         self.session()
         self.session(SID2, OWNER2)
         self.empty_window(SID)
@@ -279,6 +283,7 @@ class Step1(Case):
         self.assertEqual(self.order(), [job_id(3), job_id(2), job_id(1)])
 
     def test_W2_1H_oldest_created_at_first_across_types(self):
+        self.live()
         self.session()
         self.empty_window()
         self.seed_job(1, "scan", created_at=ms(30))
