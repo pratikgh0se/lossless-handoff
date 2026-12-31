@@ -242,7 +242,8 @@ func private(path string) bool {
 }
 
 // repoGit runs git in dir as project.Detect does: 2 s, and without the variables
-// that name a repo or its index.
+// that name a repo or its index. It fetches nothing: a fetch of a missing object
+// runs a command that the config of the repo names.
 func repoGit(dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -252,6 +253,7 @@ func repoGit(dir string, args ...string) (string, error) {
 		name, _, _ := strings.Cut(v, "=")
 		return slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_INDEX_FILE"}, name)
 	})
+	cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
 	out, err := cmd.Output()
 	return strings.TrimSuffix(string(out), "\n"), err
 }
