@@ -811,6 +811,9 @@ func (a *app) entryWrites(q *asked, eff *effect, option string) error {
 			return w.retire(tx, fmt.Sprint(q.oldID))
 		}})
 	}
+	if firstReason(q) == "review" && eff.status == "active" {
+		return a.archiveReplaced(q, eff)
+	}
 	return nil
 }
 

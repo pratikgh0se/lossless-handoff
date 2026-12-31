@@ -17,10 +17,16 @@ import (
 // for the distiller and pa nightly. q is nil when the entry needs no review: it
 // has no import mark, or it is not active or proposed. It changes no entry.
 func (a *app) askReview(path, id string, chain any) (q *question, made bool, err error) {
-	taken, err := a.askedBefore("")
-	if err != nil {
-		return nil, false, err
+	q, made, err = a.reviewIn(path, id, chain, false)
+	if q != nil {
+		q.Text, q.Options = forPopup(q.Text, q.Options)
 	}
+	return q, made, err
+}
+
+// reviewIn is addReview in its own transaction, with the log line. It gives the
+// question as stored.
+func (a *app) reviewIn(path, id string, chain any, acted bool) (q *question, made bool, err error) {
 	db, err := store.OpenWrite(path)
 	if err != nil {
 		return nil, false, err
@@ -31,40 +37,55 @@ func (a *app) askReview(path, id string, chain any) (q *question, made bool, err
 		return nil, false, err
 	}
 	defer tx.Rollback()
-	if q, err = pendingQuestion(tx, id); err != nil {
+	q, made, err = a.addReview(tx, id, chain, acted)
+	if err != nil || !made {
+		return q, false, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, false, err
 	}
-	if q == nil {
-		q, err = reviewQuestion(tx, id, store.ULIDAfter(a.now, taken.newest), newTag(taken.tags))
-		if err != nil || q == nil {
-			return nil, false, err
-		}
-		if err := insertQuestion(tx, q, id, nil, chain, a.clock().Format(logx.TimeFormat)); err != nil {
-			return nil, false, err
-		}
-		if err := tx.Commit(); err != nil {
-			return nil, false, err
-		}
-		made = true
-		prefix, _, _ := strings.Cut(id, "-")
-		line := map[string]any{"chain": "", "project": prefix, "question_id": q.ID, "entry_id": id, "reasons": q.Reasons}
-		if chain != nil {
-			line["chain"] = chain
-		}
-		a.logEvent("question", line)
-	}
-	q.Text, q.Options = forPopup(q.Text, q.Options)
-	return q, made, nil
+	a.logReview(q, id, chain)
+	return q, true, nil
 }
 
-// reviewQuestion builds the review question of a marked entry, or nil. The text
-// is stored as the pop-up shows it, so that the answer can equal it.
-func reviewQuestion(tx *sql.Tx, id, qid, tag string) (*question, error) {
+// addReview gives the pending question of the entry, or adds its review question
+// in tx. acted asks also about an entry that has no import mark any more: a
+// changed 0.25 line can ask for it again (12.5).
+func (a *app) addReview(tx *sql.Tx, id string, chain any, acted bool) (q *question, made bool, err error) {
+	if q, err = pendingQuestion(tx, id); err != nil || q != nil {
+		return q, false, err
+	}
+	taken, err := a.askedBefore("")
+	if err != nil {
+		return nil, false, err
+	}
+	q, err = reviewQuestion(tx, id, store.ULIDAfter(a.now, taken.newest), newTag(taken.tags), acted)
+	if err != nil || q == nil {
+		return nil, false, err
+	}
+	err = insertQuestion(tx, q, id, nil, chain, a.clock().Format(logx.TimeFormat))
+	return q, err == nil, err
+}
+
+// logReview logs a new review question, after its commit.
+func (a *app) logReview(q *question, id string, chain any) {
+	prefix, _, _ := strings.Cut(id, "-")
+	line := map[string]any{"chain": "", "project": prefix, "question_id": q.ID, "entry_id": id, "reasons": q.Reasons}
+	if chain != nil {
+		line["chain"] = chain
+	}
+	a.logEvent("question", line)
+}
+
+// reviewQuestion builds the review question of a marked entry, or of any open
+// one with acted, else nil. The text is stored as the pop-up shows it, so that
+// the answer can equal it.
+func reviewQuestion(tx *sql.Tx, id, qid, tag string, acted bool) (*question, error) {
 	var kind, text, why string
 	var marked bool
 	err := tx.QueryRow("SELECT kind, text, why, "+unreviewedCol+
 		" FROM entries WHERE id = ? AND status IN ('active', 'proposed')", id).Scan(&kind, &text, &why, &marked)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && !marked {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !marked && !acted {
 		return nil, nil
 	}
 	if err != nil {
