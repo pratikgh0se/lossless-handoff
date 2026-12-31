@@ -106,6 +106,17 @@ func modelProgram() string {
 	return "claude"
 }
 
+// modelCommand is the one place that prepares a start of the model program: in dir,
+// with stdin as its input. The end of ctx kills the whole process group.
+func modelCommand(ctx context.Context, dir, stdin string, args []string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, modelProgram(), args...)
+	cmd.Dir, cmd.Stdin = dir, strings.NewReader(stdin)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
+	return cmd
+}
+
 // call is one finished model call: the piece that it read and what came back.
 type call struct {
 	piece   piece
@@ -144,12 +155,8 @@ func (a *app) callModel(j *job, p piece) (c call, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), a.seam("PA_DISTILL_TIMEOUT_S", distillTimeout))
 	defer cancel()
 	out := &capBuffer{max: maxCallOut}
-	cmd := exec.CommandContext(ctx, modelProgram(), modelArgs...)
-	cmd.Dir, cmd.Stdin, cmd.Stdout = dir, strings.NewReader(in.String()), out
-	cmd.Env = append(os.Environ(), "PA_DISTILLER=1")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) } // the whole group
-	cmd.WaitDelay = time.Second
+	cmd := modelCommand(ctx, dir, in.String(), modelArgs)
+	cmd.Stdout, cmd.Env = out, append(os.Environ(), "PA_DISTILLER=1")
 	runErr := cmd.Run() // exit not 0, timeout or no program
 	if out.over {
 		c.class = badAnswer

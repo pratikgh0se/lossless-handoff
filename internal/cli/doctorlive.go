@@ -10,11 +10,9 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/config"
@@ -135,14 +133,10 @@ func (a *app) probeRun(p flagProbe, args []string) (bool, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), a.seam("PA_DOCTOR_TIMEOUT_S", probeTimeout))
 	defer cancel()
-	cmd := exec.CommandContext(ctx, modelProgram(), args...)
-	cmd.Dir, cmd.Stdin = p.dir, strings.NewReader("pa doctor\n")
+	cmd := modelCommand(ctx, p.dir, "pa doctor\n", args)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + p.dir,
 		"CLAUDE_CONFIG_DIR=" + filepath.Join(p.dir, "cfg"), "ANTHROPIC_BASE_URL=" + p.url,
 		"ANTHROPIC_API_KEY=pa-doctor-no-key", "PA_DISTILLER=1"}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) } // the whole group
-	cmd.WaitDelay = time.Second
 	_ = cmd.Run()
 	_, err := os.Stat(p.marker())
 	return err == nil, nil
