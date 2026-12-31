@@ -44,6 +44,10 @@ func newSeamWorld(t *testing.T) *seamWorld {
 		VALUES ('Q1', 'aaaaaaaa', 'ALL-D3', '["flag"]', 0, ?, '["Save","Do not save"]', 'pending', 'then'),
 		('Q2', 'bbbbbbbb', 'ALL-D4', '["all"]', 1, ?, '["Save for all projects","Only this project","Do not save"]',
 		'pending', 'then')`, seamFlag, seamAll)
+	// "then" is after each real time, so md sync would take the entries as new.
+	for _, path := range []string{w.common, w.ab} {
+		w.exec(path, "UPDATE entries SET changed_at = '2026-12-01T10:00:00.000Z' WHERE changed_at = 'then'")
+	}
 	return w
 }
 
