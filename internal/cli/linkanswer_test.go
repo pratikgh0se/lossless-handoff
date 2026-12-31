@@ -25,6 +25,8 @@ func newLinkWorld(t *testing.T) *capWorld {
 	sqlRun(t, w.common, "UPDATE sessions SET transcript = ? WHERE sid = 's1'", w.path)
 	sqlRun(t, w.common, `INSERT INTO projects (id, root, prefix, name, project_key, created_at)
 		VALUES (3, '/x/cd', 'CD', 'cd', 'cd', 'then')`)
+	// The names of a project count only after it was registered (R-pa-188).
+	sqlRun(t, w.common, "UPDATE projects SET created_at = '2026-12-01T10:00:00.000Z' WHERE id <> 1")
 	return w
 }
 

@@ -84,8 +84,7 @@ func (a *app) orderLink(o linkOrder) error {
 	if err != nil {
 		return err
 	}
-	c := textrules.Command{Action: textrules.Link, Prefix: p.Prefix,
-		Named: []string{cut(owner.Clean(owner.Printable(p.Name, false)), nameCut), p.Prefix}}
+	c := textrules.Command{Action: textrules.Link, Prefix: p.Prefix, Project: p.Prefix}
 	if o.decline {
 		c.Action = textrules.LinkDecline
 	}
@@ -165,29 +164,6 @@ func (a *app) linkTarget(o linkOrder) (p store.Project, err error) {
 	return p, usageError("ambiguous_project: " + strings.Join(prefixes, ", "))
 }
 
-// quotedOrder is the command-quote rule with --quote (11.1): the quote locates
-// one of the last 10 confirmed owner inputs of the chain, and the tests run on
-// its full words. say is as of textrules.Quote.
-func (a *app) quotedOrder(chain, quote string, c textrules.Command) (in owner.Input, reason, say string, err error) {
-	match, found, err := a.scanner().Lookup(chain, quote)
-	if err != nil || !found {
-		return in, "quote_not_found", "", err
-	}
-	rows, err := query(store.Path(a.home, "common"), `SELECT words FROM (SELECT source_id, words FROM owner_inputs
-		WHERE chain = ? AND confirmed = 1 ORDER BY ts DESC, rowid DESC LIMIT 10) WHERE source_id = ?`, chain, match.SourceID)
-	switch {
-	case err != nil || len(rows) == 0:
-		return in, "quote_not_found", "", err
-	case match.Paste:
-		return in, "quote_in_paste", "", nil
-	}
-	words, _ := rows[0]["words"].(string)
-	if reason, say = textrules.Quote(words, c); reason == "" {
-		in.SourceID = match.SourceID
-	}
-	return in, reason, say, nil
-}
-
 // applyLink uses up the owner input and writes the role in one transaction of
 // the common file, which holds both. A refusal reason means nothing changed.
 func (a *app) applyLink(chain string, p store.Project, action textrules.Action, source string) (role, reason string, err error) {
@@ -223,6 +199,9 @@ func (a *app) applyLink(chain string, p store.Project, action textrules.Action, 
 			return "", "", err
 		}
 	}
+	if err := settleLink(tx, chain, p.ID, source, now); err != nil {
+		return "", "", err
+	}
 	if err := tx.Commit(); err != nil {
 		return "", "", err
 	}
@@ -250,14 +229,16 @@ func linkRoles(tx *sql.Tx, chain string, project int64, action textrules.Action)
 	return was, role, err
 }
 
-// writeRole sets the role and makes moot the pending questions about it (4.10).
 func writeRole(tx *sql.Tx, chain string, project int64, role, source, now string) error {
-	if _, err := tx.Exec(`INSERT INTO chat_projects (chain, project_id, role, source, created_at)
+	_, err := tx.Exec(`INSERT INTO chat_projects (chain, project_id, role, source, created_at)
 		VALUES (?, ?, ?, ?, ?) ON CONFLICT (chain, project_id)
 		DO UPDATE SET role = excluded.role, source = excluded.source, created_at = excluded.created_at`,
-		chain, project, role, source, now); err != nil {
-		return err
-	}
+		chain, project, role, source, now)
+	return err
+}
+
+// settleLink makes moot the pending questions of the chain about the project (4.10).
+func settleLink(tx *sql.Tx, chain string, project int64, source, now string) error {
 	_, err := tx.Exec(`UPDATE questions SET status = 'moot', answered_at = ?, answer = NULL, answer_source = ?
 		WHERE chain = ? AND status = 'pending' AND reasons IN (?, ?)`, now, source, chain,
 		fmt.Sprintf(`["link","project:%d"]`, project), fmt.Sprintf(`["linked_full","project:%d"]`, project))

@@ -75,13 +75,81 @@ func TestR_pa_102_ADeclinedProjectIsLinkedAgain(t *testing.T) {
 func TestR_pa_103_ANameOfTwoProjectsIsAmbiguous(t *testing.T) {
 	w := newLinkWorld(t)
 	sqlRun(t, w.common, `INSERT INTO projects (id, root, prefix, name, project_key, created_at)
-		VALUES (4, '/y/cd', 'CD2', 'cd', 'cd2', 'then')`)
+		VALUES (4, '/y/cd', 'CD2', 'cd', 'cd2', '2026-12-01T10:00:00.000Z')`)
 	w.typed(1, "link cd", 0)
 	code, out, errs := linkRun("cd")
 	if code != 2 || out != nil || errs != "pa: ambiguous_project: CD, CD2\n" {
 		t.Fatal(code, out, errs)
 	}
+	w.typed(2, "link CD2", 0)
 	w.applied("CD2", "linked", "CD2") // a prefix names one project
+}
+
+func TestR_pa_188_LinkNameOfTwoProjectsNeedsThePrefix(t *testing.T) {
+	w := newLinkWorld(t)
+	sqlRun(t, w.common, `INSERT INTO projects (id, root, prefix, name, project_key, created_at) VALUES
+		(4, '/y/a', 'API', 'api', 'a1', '2026-12-01T10:00:00.000Z'),
+		(5, '/y/b', 'AP2', 'api', 'a2', '2026-12-01T10:00:00.000Z')`)
+	w.typed(1, "link api", 0)
+	w.refused("quote_not_owner_command", "API")
+	w.refused("quote_not_owner_command", "AP2")
+	w.typed(2, "link AP2", 0)
+	w.applied("AP2", "linked", "AP2")
+}
+
+func TestR_pa_188_LinkTakesAProjectWithItsNameAsPrefix(t *testing.T) {
+	w := newLinkWorld(t)
+	sqlRun(t, w.common, `INSERT INTO projects (id, root, prefix, name, project_key, created_at)
+		VALUES (4, '/y/a', 'API', 'api', 'a1', '2026-12-01T10:00:00.000Z')`)
+	w.typed(1, "link api", 0)
+	w.applied("API", "linked", "api")
+}
+
+func TestR_pa_188_LinkOfAProjectRegisteredAfterTheMessage(t *testing.T) {
+	w := newLinkWorld(t)
+	sqlRun(t, w.common, "UPDATE projects SET created_at = '2026-12-02T10:00:30.000Z' WHERE prefix = 'CD'")
+	w.typed(1, "link cd", 0)
+	w.refused("quote_not_owner_command", "cd")
+	w.refused("quote_not_owner_command", "cd", "--quote", "link cd")
+}
+
+func TestR_pa_102_LinkAndDeclineMakeThePendingQuestionsMoot(t *testing.T) {
+	for _, c := range []struct {
+		words string
+		args  []string
+	}{
+		{"link cd", []string{"cd"}},
+		{"don't link cd", []string{"--decline", "cd"}},
+	} {
+		t.Run(c.words, func(t *testing.T) {
+			w := newLinkWorld(t)
+			w.askFor("c1", 3, "cd")
+			sqlRun(t, w.common, `INSERT INTO questions (id, tag, chain, reasons, strict, text, options, status, asked_at)
+				VALUES ('QF', 'bbbbbbbb', 'c1', '["linked_full","project:3"]', 0, 'q', '[]', 'pending', 'then')`)
+			w.typed(1, c.words, 0)
+			if code, out, errs := linkRun(c.args...); code != 0 {
+				t.Fatal(code, out, errs)
+			}
+			got := w.column(`SELECT status || ' ' || COALESCE(answer_source, '-') AS v FROM questions
+				WHERE reasons LIKE '%"project:3"%'`)
+			if got != "moot prompt:1,moot prompt:1" {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestR_pa_102_ALinkedProjectAlsoSettlesItsQuestion(t *testing.T) {
+	w := newLinkWorld(t)
+	w.typed(1, "link cd", 0)
+	w.applied("CD", "linked", "cd")
+	sqlRun(t, w.common, `INSERT INTO questions (id, tag, chain, reasons, strict, text, options, status, asked_at)
+		VALUES ('QF', 'bbbbbbbb', 'c1', '["linked_full","project:3"]', 0, 'q', '[]', 'pending', 'then')`)
+	w.typed(2, "link CD", 0)
+	w.applied("CD", "linked", "cd")
+	if got := w.column("SELECT status AS v FROM questions WHERE id = 'QF'"); got != "moot" {
+		t.Fatal(got)
+	}
 }
 
 func TestR_pa_103_AnUnknownProjectAndUsage(t *testing.T) {
