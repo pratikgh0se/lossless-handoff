@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/paths"
+	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
 // leaveWorld is cdWorld with the critical entries AB-D17 and ALL-D30.
@@ -295,6 +299,35 @@ func TestR_pa_123_UseNewNeedsAPopup(t *testing.T) {
 	}
 	if s := w.statusOf(w.ab, "AB-D17"); !strings.HasPrefix(s, "archived critical popup:") {
 		t.Fatal(s)
+	}
+}
+
+// The old entry became critical after the test of the typed words and before
+// the answer lock.
+func TestR_pa_123_UseNewTestsTheOldEntryAgainUnderTheLock(t *testing.T) {
+	w, _ := leaveWorld(t)
+	ask := w.conflicted()
+	w.assistant(map[string]any{"type": "text", "text": ask["text"]})
+	w.input("prompt:u", "typed", "use new D40", "", 0)
+	home := os.Getenv("PA_HOME")
+	now, _ := paths.Now(home)
+	files, err := store.Files(home, func(string, map[string]any) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{home: home, now: now, files: files, logEvent: func(string, map[string]any) {}}
+	q, err := a.findQuestion("Q7", "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := a.ownerInput("prompt:u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := a.applyFiles(q, effect{conflict: "use_new"}, "Use new", write{claim: "x", chain: "c1", in: in})
+	var no refusal
+	if done != 0 || !errors.As(err, &no) || no != "question_not_shown" {
+		t.Fatal(done, err)
 	}
 }
 

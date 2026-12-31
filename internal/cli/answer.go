@@ -622,6 +622,19 @@ func (a *app) strictChoice(q *asked, choice string) (bool, error) {
 	return a.replacesCritical(q)
 }
 
+// strictStays tests step 5 of 4.11 again under the answer lock.
+func (a *app) strictStays(q *asked, option string, w write) error {
+	strict, err := a.strictChoice(q, option)
+	if err != nil || !strict {
+		return err
+	}
+	seen, _, err := a.shown(q, w.chain, w.in, true)
+	if err == nil && !seen {
+		err = refusal("question_not_shown")
+	}
+	return err
+}
+
 // boundOption is steps 4 to 8 of 4.11: the option that the owner input in gives,
 // which must be choice.
 func (a *app) boundOption(q *asked, chain, choice string, in owner.Input) (string, error) {
@@ -953,6 +966,11 @@ func (a *app) applyFiles(q *asked, eff effect, option string, w write) (done int
 	}
 	if err := a.entriesStay(q, eff.conflict); err != nil {
 		return 0, err
+	}
+	if eff.conflict == "use_new" { // the old entry can have become critical since step 5
+		if err := a.strictStays(q, option, w); err != nil {
+			return 0, err
+		}
 	}
 	for _, t := range slices.Concat(eff.before, []target{answered}, eff.after) {
 		if err := a.inFile(t, w); err != nil {
