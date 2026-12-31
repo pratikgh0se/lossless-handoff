@@ -80,12 +80,25 @@ func (p questionParts) quotePart() string {
 	return `UNCONFIRMED quote, maybe not yours: "` + p.quote + `"`
 }
 
+// ownerLabel is the label of a verified quote, as another text can copy it.
+var ownerLabel = regexp.MustCompile(`(?i)your\s+words(\s*[:="'“”‘’])`)
+
+// unlabel takes that label out of a text that the owner did not write, so that
+// only quotePart can show it (4.10).
+func unlabel(s string) string { return ownerLabel.ReplaceAllString(s, "[x]$1") }
+
 // build gives the text, options and strict mark of the question for the open
 // reasons of a proposed entry. The first reason picks the template.
 func (p questionParts) build(reasons []string, tag string) (text string, options []string, strict bool) {
 	strict = reasons[0] == "critical" || reasons[0] == "all"
 	old := *cmp.Or(p.conflict, &conflict{})
-	flags := strings.Join(p.flags, ", ")
+	flags := unlabel(strings.Join(p.flags, ", "))
+	for _, s := range []*string{&p.text, &p.why, &old.OldText, &old.OldWhy} {
+		*s = unlabel(*s)
+	}
+	if !p.verified {
+		p.quote = unlabel(p.quote)
+	}
 	render := func() string {
 		quote := p.quotePart()
 		var body string
