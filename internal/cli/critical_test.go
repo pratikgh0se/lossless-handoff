@@ -55,9 +55,9 @@ func critWorld(t *testing.T, id, text, pick string, options []string) (*seamWorl
 	return w, path
 }
 
-func saveCrit(t *testing.T) *seamWorld {
-	w, _ := critWorld(t, "AB-D5", critProject, "Save as critical", saveOptions)
-	return w
+func saveCrit(t *testing.T) (w *seamWorld) {
+	w, _ = critWorld(t, "AB-D5", critProject, "Save as critical", saveOptions)
+	return
 }
 
 func allCrit(t *testing.T, id, pick string) (*seamWorld, string) {
@@ -92,19 +92,13 @@ func (w *seamWorld) state(path, id string) string {
 // critical4 is section 4 of the start block of a chat of AB whose cwd is cwd.
 func (w *seamWorld) critical4(cwd string) string {
 	w.t.Helper()
-	input, err := json.Marshal(map[string]any{"session_id": "s1", "transcript_path": w.path, "cwd": cwd,
-		"hook_event_name": "SessionStart", "source": "startup"})
+	in, feed, err := os.Pipe()
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	path := filepath.Join(w.t.TempDir(), "hook.json")
-	if err := os.WriteFile(path, input, 0o600); err != nil {
-		w.t.Fatal(err)
-	}
-	in, err := os.Open(path)
-	if err != nil {
-		w.t.Fatal(err)
-	}
+	fmt.Fprintf(feed, `{"session_id": "s1", "transcript_path": %q, "cwd": %q, "hook_event_name": "SessionStart",
+		"source": "startup"}`, w.path, cwd) // less than a pipe holds
+	feed.Close()
 	old := os.Stdin
 	os.Stdin = in
 	defer func() { os.Stdin = old; in.Close() }()
@@ -241,18 +235,8 @@ func TestR_pa_83_MDUnsafeTextIsRefused(t *testing.T) {
 			if pick == "Save as critical" {
 				id = "AB-D5"
 			}
-			w, path := critWorld(t, id, critAll, pick, options)
+			w, path := critWorld(t, id, "Save it? \"read @notes first\" [q:cccccccc]", pick, options)
 			w.exec(path, "UPDATE entries SET text = 'read @notes first' WHERE id = ?", id)
-			// The stored question shows the text that it asked about.
-			shown := "Save it? \"read @notes first\" [q:cccccccc]"
-			w.exec(path, "UPDATE questions SET text = ? WHERE id = 'Q3'", shown)
-			labels := []any{}
-			for _, o := range options {
-				labels = append(labels, map[string]any{"label": o})
-			}
-			w.assistant(map[string]any{"type": "tool_use", "id": "toolu_2", "name": "AskUserQuestion",
-				"input": map[string]any{"questions": []any{map[string]any{"question": shown, "options": labels}}}})
-			w.exec(w.common, "UPDATE owner_inputs SET source_id = 'popup:toolu_2:0'")
 			before := w.kept()
 			if got := w.up(pick); got["reason"] != "md_unsafe_text" {
 				t.Fatal(got)
@@ -264,27 +248,20 @@ func TestR_pa_83_MDUnsafeTextIsRefused(t *testing.T) {
 	}
 }
 
-func TestR_pa_84_AProjectEntryMovesToAllProjectsAsCritical(t *testing.T) {
-	w, _ := allCrit(t, "AB-D5", "All projects, critical")
-	got := w.up("All projects, critical")
-	id := w.upID()
-	if got["status"] != "applied" || w.state(w.common, id) != "active|critical|0" {
-		t.Fatal(got, id)
-	}
-	if !strings.Contains(userMD(t), critLine+id+" -->") || strings.Contains(w.md(), critLine) {
-		t.Fatalf("user %q\nproject %q", userMD(t), w.md())
-	}
-}
-
-func TestR_pa_84_ACommonEntryMovesIntoTheProjectAsCritical(t *testing.T) {
-	w, _ := allCrit(t, "ALL-D4", "Only this project, critical")
-	got := w.up("Only this project, critical")
-	id := w.movedID()
-	if got["status"] != "applied" || w.state(w.ab, id) != "active|critical|0" {
-		t.Fatal(got, id)
-	}
-	if !strings.Contains(w.md(), critLine+id+" -->") || strings.Contains(userMD(t), critLine) {
-		t.Fatalf("project %q\nuser %q", w.md(), userMD(t))
+func TestR_pa_84_AMovedEntryIsCriticalInItsNewLevelOnly(t *testing.T) {
+	for old, pick := range map[string]string{"AB-D5": "All projects, critical", "ALL-D4": "Only this project, critical"} {
+		t.Run(pick, func(t *testing.T) {
+			w, _ := allCrit(t, old, pick)
+			got := w.up(pick)
+			path, newID, file, other := w.ab, w.movedID, w.md(), userMD(t)
+			if old == "AB-D5" {
+				path, newID, file, other = w.common, w.upID, other, file
+			}
+			if id := newID(); got["status"] != "applied" || w.state(path, id) != "active|critical|0" ||
+				!strings.Contains(file, critLine+id+" -->") || strings.Contains(other, critLine) {
+				t.Fatalf("%v %s\n%q\n%q", got, id, file, other)
+			}
+		})
 	}
 }
 

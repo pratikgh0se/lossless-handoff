@@ -480,8 +480,8 @@ func (a *app) duplicated(res *saveResult, dup candidate, target string, db store
 	if dup.unreviewed {
 		res.Reason = "import_review_needed" // only the owner ends the mark (5.2)
 	}
+	// The duplicate is in the target file, or in another one.
 	if dup.status == "proposed" && dup.hold == 1 {
-		// The duplicate is in the target file, or in another one.
 		if dup.path != target {
 			file, err := store.OpenRead(dup.path)
 			if err != nil {
