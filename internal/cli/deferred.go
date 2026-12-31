@@ -172,7 +172,10 @@ func (a *app) openConflict(db store.Querier, id string) (*conflict, error) {
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	c := &conflict{ID: fmt.Sprint(rows[0]["id"]), With: fmt.Sprint(rows[0]["old_id"]), Type: fmt.Sprint(rows[0]["type"])}
+	c := &conflict{ID: fmt.Sprint(rows[0]["id"]), Type: fmt.Sprint(rows[0]["type"])}
+	if c.With, err = store.FollowMoved(fmt.Sprint(rows[0]["old_id"]), a.queryAll); err != nil {
+		return nil, err
+	}
 	old, err := a.queryAll("SELECT text, why, status FROM entries WHERE id = ?", c.With)
 	if err != nil || len(old) == 0 {
 		return nil, err

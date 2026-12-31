@@ -97,7 +97,7 @@ func (a *app) noteSession() (sid, chain string, err error) {
 		return "", "", usageError("no_session: CLAUDE_CODE_SESSION_ID is not set")
 	}
 	// Claim recovery and the spool go before the command's own work (2.1).
-	if err := store.RecoverClaims(a.home, a.files, a.now, a.logEvent); err != nil {
+	if err := a.recoverClaims(); err != nil {
 		return "", "", err
 	}
 	if err := store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent); err != nil {

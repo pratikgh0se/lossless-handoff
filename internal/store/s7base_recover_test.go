@@ -89,3 +89,19 @@ func TestI21_MoveRecoveryLeavesOneLiveCopy(t *testing.T) {
 	wantValue(t, common, "SELECT id || ' ' || status FROM entries", "ALL-D1 active")
 	wantValue(t, common, "SELECT count(*) FROM consumed WHERE state = 'claimed'", "0")
 }
+
+func TestR_pa_9_OneFailedClaimDoesNotStopTheOthers(t *testing.T) {
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	home, common, old := halfMove(t, now)
+	// The claim C cannot finish; B has no applied row and A has nothing to do.
+	mustExec(t, old, "CREATE TRIGGER kill BEFORE UPDATE ON entries BEGIN SELECT RAISE(ABORT, 'kill'); END")
+	mustExec(t, common, "INSERT INTO applied VALUES ('A', 'then')")
+	mustExec(t, common, `INSERT INTO consumed VALUES ('a', 'answer', '*', '2026-12-02T09:59:00.000Z', 'claimed', 'A'),
+		('b', 'answer', '*', '2026-12-02T09:59:00.000Z', 'claimed', 'B')`)
+	files := []string{Path(home, "common"), Path(home, "ab")}
+	if err := RecoverClaims(home, files, now, func(string, map[string]any) {}); err == nil {
+		t.Fatal("no error")
+	}
+	wantValue(t, common, `SELECT group_concat(claim || '=' || state, ' ' ORDER BY claim) FROM consumed`,
+		"A=done C=claimed")
+}

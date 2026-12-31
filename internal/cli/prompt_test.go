@@ -29,6 +29,15 @@ func TestR_pa_4_PastedHandoffPromptPrintsNoReminder(t *testing.T) {
 	}
 }
 
+func TestR_pa_182_TheHandoffLineInAnyCaseBringsNoReminder(t *testing.T) {
+	a := app{home: noteFixture(t)}
+	input := "do handoff CONTINUE the  work\nfrom plot armor\u00a0Handoff AB-D2"
+	head, err := a.promptHead(&startBlock{}, input, "c1", nil, nil)
+	if err != nil || len(head) != 0 {
+		t.Fatal(head, err)
+	}
+}
+
 func TestR_pa_4_AHandoffPromptStartsWithTheLineOfThePasteTest(t *testing.T) {
 	if got := (note{title: "Finish the parser"}).prompt("AB-D2", "ab"); !strings.HasPrefix(got, owner.HandoffLine) {
 		t.Error(got)

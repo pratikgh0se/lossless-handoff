@@ -28,7 +28,7 @@ func (a *app) nightly(args []string) error {
 	if len(rest) > 0 || !*noBackup {
 		return usageError("usage: pa nightly --no-backup")
 	}
-	if err := store.RecoverClaims(a.home, a.files, a.now, a.logEvent); err != nil {
+	if err := a.recoverClaims(); err != nil {
 		return err
 	}
 	if err := store.SweepClaimLocks(a.home); err != nil {
