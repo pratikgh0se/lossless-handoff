@@ -54,6 +54,7 @@ func (p *shellParser) inner(end string) {
 // list reads commands up to end, or to the end of the text for "".
 func (p *shellParser) list(end string) {
 	var words []string
+	cases := 0 // the open case parts: in one, a ) ends a pattern
 	flush := func() {
 		if len(words) > 0 {
 			p.commands = append(p.commands, words)
@@ -62,7 +63,7 @@ func (p *shellParser) list(end string) {
 	}
 	for p.more() {
 		switch c := p.text[p.at]; {
-		case end != "" && p.has(end):
+		case end != "" && p.has(end) && cases == 0:
 			p.at++
 			flush()
 			return
@@ -85,6 +86,9 @@ func (p *shellParser) list(end string) {
 		case c == ';' || c == '&' || c == '|' || c == ')':
 			p.at++
 			flush()
+		case p.has("(("):
+			p.at += 2
+			p.arithmetic(false)
 		case c == '(':
 			p.at++
 			flush()
@@ -94,6 +98,14 @@ func (p *shellParser) list(end string) {
 			// The number of a stream belongs to the redirect after it.
 			if (p.has("<") || p.has(">")) && strings.Trim(word, "0123456789") == "" {
 				continue
+			}
+			if !slices.ContainsFunc(words, func(w string) bool { return !slices.Contains(keywords, w) }) {
+				switch word { // as the first word of a command
+				case "case":
+					cases++
+				case "esac":
+					cases = max(0, cases-1)
+				}
 			}
 			words = append(words, word)
 		}
@@ -112,9 +124,7 @@ func (p *shellParser) redirect() {
 		return
 	}
 	doc, tabs := p.has("<<") && !p.has("<<<"), p.has("<<-")
-	for p.more() && strings.IndexByte("<>|&-", p.text[p.at]) >= 0 {
-		p.at++
-	}
+	p.at += len(redirectSign.FindString(p.text[p.at:]))
 	for p.more() && (p.text[p.at] == ' ' || p.text[p.at] == '\t') {
 		p.at++
 	}
@@ -201,22 +211,26 @@ func (p *shellParser) word() (word string, quoted bool) {
 			}
 			p.at += 2
 		default:
-			out.WriteString(p.plain())
+			out.WriteString(p.plain(false))
 		}
 	}
 	return out.String(), quoted
 }
 
-// plain takes one sign that is no quote, or a whole expansion.
-func (p *shellParser) plain() string {
+// plain takes one sign that is no quote, or a whole expansion. inDouble says that
+// it is in double quotes.
+func (p *shellParser) plain(inDouble bool) string {
 	from := p.at
 	switch {
+	case p.has("$(("):
+		p.at += 3
+		p.arithmetic(inDouble)
 	case p.has("$("):
 		p.at += 2
 		p.inner(")")
 	case p.has("${"):
 		p.at += 2
-		p.brace()
+		p.brace(inDouble)
 	case p.has("$$"):
 		p.at += 2
 	case p.text[p.at] == '`':
@@ -244,24 +258,57 @@ func (p *shellParser) backtick() {
 	p.sub(body.String(), func(q *shellParser) { q.list("") })
 }
 
-// brace reads the rest of a ${...}.
-func (p *shellParser) brace() {
+// arithmetic reads up to the )) that ends it. A text such as $((a); b), which is
+// a substitution, counts as bad: to read it a second time could cost too much.
+func (p *shellParser) arithmetic(inDouble bool) {
 	if p.nest++; p.nest > shellNest {
 		p.bad = true
 	}
-	for p.more() {
+	for open := 0; p.more(); {
 		switch p.text[p.at] {
-		case '}':
+		case '(':
+			open++
+			p.at++
+		case ')':
+			if open == 0 {
+				p.bad = !p.has("))")
+				p.at += 2
+				p.nest--
+				return
+			}
+			open--
+			p.at++
+		default:
+			p.plain(inDouble)
+		}
+	}
+	p.bad = true
+}
+
+// brace reads the rest of a ${...}. In double quotes a single quote is a plain
+// sign, but not in a pattern.
+func (p *shellParser) brace(inDouble bool) {
+	if p.nest++; p.nest > shellNest {
+		p.bad = true
+	}
+	quotes := !inDouble || bracePattern.MatchString(p.text[p.at:])
+	for p.more() {
+		switch c := p.text[p.at]; {
+		case c == '}':
 			p.at++
 			p.nest--
 			return
-		case '\\':
+		case c == '\\':
 			p.at += 2
-		case '"':
+		case c == '\'' && quotes:
+			body, _, ok := strings.Cut(p.text[p.at+1:], "'")
+			p.bad = p.bad || !ok
+			p.at += len(body) + 2
+		case c == '"':
 			p.at++
 			p.double(`"`)
 		default:
-			p.plain()
+			p.plain(inDouble)
 		}
 	}
 	p.bad = true
@@ -285,7 +332,7 @@ func (p *shellParser) double(end string) string {
 			}
 			p.at += 2
 		default:
-			out.WriteString(p.plain())
+			out.WriteString(p.plain(true))
 		}
 	}
 	p.bad = p.bad || end != ""
@@ -317,14 +364,15 @@ func (p *shellParser) ansi() string {
 }
 
 var (
-	assignment = regexp.MustCompile(`(?s)^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$`)
-	// The option -c of a shell, also together with others: -lc.
-	shellFlag = regexp.MustCompile(`^[-+][A-Za-z]*c[A-Za-z]*$`)
+	redirectSign = regexp.MustCompile(`^(?:<<<|<<-|<<|<>|<&|>>\||>>|>&|>\||<|>)`)
+	// An expansion with a pattern: ${x%...}, ${x#...} or ${x/...}.
+	bracePattern = regexp.MustCompile(`^!?(?:\w{1,99}|[@*])(?:\[[^\]]{0,99}\])?[%#/]`)
+	assignment   = regexp.MustCompile(`(?s)^([A-Za-z_][A-Za-z0-9_]*)(\+?)=(.*)$`)
 	// A program that can run a text of its own language or as a command.
 	textRunner = regexp.MustCompile(`^(?:ssh|su|script|watch|parallel|osascript|tclsh|expect|g?awk|(?:python|perl|ruby|node|php|lua)[\d.]*)$`)
 
 	keywords = []string{"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc"}
-	shells   = []string{"sh", "bash", "zsh", "dash", "ksh"}
+	shells   = []string{"sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish"}
 	// These print, search or store their words and run none.
 	talkers = []string{"echo", "printf", "grep", "egrep", "fgrep", "rg", "git", "gh"}
 	// The wrapper words, each with its options that take the next word.
@@ -334,16 +382,25 @@ var (
 
 // shellRunsPA is true when a Bash command runs pa act or pa hook on the live
 // store. elsewhere says that a PA_HOME word aims it at another one. A text that
-// is no whole command is read by runsPA, which trusts no quote.
+// is no whole command is read by runsPA, which trusts no quote. A call that costs
+// too much counts as true: past its time limit the hook would allow it.
 func (g guardPaths) shellRunsPA(text string, elsewhere bool, depth int) bool {
 	if depth > shellDepth || !strings.Contains(text, "act") && !strings.Contains(text, "hook") {
 		return false
+	}
+	if *g.budget -= len(text); *g.budget < 0 {
+		return true
 	}
 	p, ok := parseShell(text)
 	if !ok {
 		return g.runsPA(text, elsewhere, depth)
 	}
-	reads, away := false, true // a shell reads commands from another part of the call
+	// reads: a shell reads its commands from another part of the call, or a
+	// command makes the whole text of one: bash -c "$(cat <<E ...)".
+	reads, away := depth > 0 && (strings.HasPrefix(text, "$(") || strings.HasPrefix(text, "`")), true
+	if reads {
+		away = elsewhere
+	}
 	for _, words := range p.commands {
 		words, other := g.front(words, elsewhere)
 		if len(words) == 0 {
@@ -364,12 +421,42 @@ func (g guardPaths) shellRunsPA(text string, elsewhere bool, depth int) bool {
 		slices.ContainsFunc(p.commands, func(words []string) bool { return slices.ContainsFunc(words, runs) })
 }
 
-// readsCommands is true for source, and for a shell with no script and no -c: it
-// reads a pipe or a here-document.
+// readsCommands is true for a shell or source that reads a pipe, a here-document
+// or a process substitution, and no script file.
 func readsCommands(words []string) bool {
 	name := filepath.Base(words[0])
-	return name == "source" || name == "." || slices.Contains(shells, name) &&
-		!slices.ContainsFunc(words[1:], func(w string) bool { return shellFlag.MatchString(w) || !strings.HasPrefix(w, "-") })
+	if name == "source" || name == "." {
+		return len(words) == 1 || strings.HasPrefix(words[1], "/dev/")
+	}
+	if !slices.Contains(shells, name) {
+		return false
+	}
+	_, reads := shellText(words[1:])
+	return reads
+}
+
+// shellText reads the words after a shell: the text of its option -c, or reads
+// when it takes its commands from the standard input.
+func shellText(words []string) (text string, reads bool) {
+	given, stdin := false, false
+	// At most 50 options: many shell words in one command could make this slow.
+	for n := 0; n < 50 && len(words) > 0 && words[0] != "" && (words[0][0] == '-' || words[0][0] == '+'); n++ {
+		option := words[0]
+		words = words[1:]
+		if option == "--" || option == "-" {
+			break
+		}
+		long := strings.HasPrefix(option, "--")
+		given = given || !long && strings.Contains(option, "c")
+		stdin = stdin || !long && strings.Contains(option, "s")
+		if len(words) > 0 && (!long && strings.ContainsAny(option, "oO") || option == "--rcfile" || option == "--init-file") {
+			words = words[1:] // the value of the option
+		}
+	}
+	if given {
+		return strings.Join(words[:min(1, len(words))], ""), false
+	}
+	return "", stdin || len(words) == 0 || strings.HasPrefix(words[0], "/dev/")
 }
 
 // commandRunsPA reads one command that has nothing in front of it.
@@ -385,11 +472,7 @@ func (g guardPaths) commandRunsPA(words []string, away bool, depth int) bool {
 		if !slices.Contains(shells, filepath.Base(word)) {
 			continue
 		}
-		rest := words[i+1:]
-		for len(rest) > 0 && len(rest[0]) > 1 && (rest[0][0] == '-' || rest[0][0] == '+') && !shellFlag.MatchString(rest[0]) {
-			rest = rest[1:]
-		}
-		if len(rest) > 1 && shellFlag.MatchString(rest[0]) && g.shellRunsPA(rest[1], away, depth+1) {
+		if text, _ := shellText(words[i+1:]); g.shellRunsPA(text, away, depth+1) {
 			return true
 		}
 	}
@@ -409,7 +492,8 @@ func (g guardPaths) front(words []string, away bool) (rest []string, elsewhere b
 		word := words[0]
 		if m := assignment.FindStringSubmatch(word); m != nil {
 			if m[1] == "PA_HOME" {
-				away = m[2] != "" && g.full(m[2]) != g.home // pa reads an empty value as the default
+				// pa reads an empty value as the default; += is no exception.
+				away = m[2] == "" && m[3] != "" && g.full(m[3]) != g.home
 			}
 			words = words[1:]
 			continue

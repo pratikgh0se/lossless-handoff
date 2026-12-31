@@ -57,6 +57,15 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		"find . -exec sh -c 'env pa act end D1' \\;", "echo D1 | xargs -n1 pa act end", "env -i pa act end D1", "time -p pa act end D1",
 		"exec -a n pa act x", "env PA_HOME=/tmp/x -u PA_HOME pa act", "2>/dev/null pa act end D1", "pa act end D1 &>/dev/null", `"pa" 'act' end D1`,
 		"pa \\\n act end D1", `echo "${x:-$(pa act end D1)}"`, "case x in x) pa act end D1;; esac", "echo 'x' > 'a; b'; pa act end D1 'unfinished",
+		"true 2>&-&&pa hook prompt", "cat <<--E\nfoo\n-E\npa hook prompt\nE", "cat <<-E\n\tfoo\n\tE\npa act x",
+		"bash -euo pipefail <<'E'\npa hook prompt\nE", "bash -s -- D1 <<'E'\npa act end $1\nE", "bash -euo pipefail -c 'x; pa act end D1'",
+		"bash -c \"$(cat <<'E'\npa hook prompt\nE\n)\"", "tcsh -c 'cd /x; pa hook prompt'", "eval \"$(cat <<'E'\npa act end D1\nE\n)\"",
+		`{ a=${x//'"'/}; pa hook prompt | tr -d '"'; }`, "echo ${x%'}'}; pa hook prompt # don't", `echo "${x%'}'}"; pa hook prompt # don't`,
+		`echo "${x:-don't}"; pa act end D1 # '`, "echo $((1 << 2))\npa hook prompt\n2", "((n << 2)); pa act x", "echo $((a); (pa act end D1))",
+		"for ((i=0; i<2; i++)); do pa act end D1; done", "echo \"$(case x in\nx)\npa hook prompt;;\nesac)\"",
+		"x=$(case y in (y) echo 1;; esac); pa act end D1", "PA_HOME+=/ pa act", "while pa act x; do :; done 'open",
+		// A call that takes too long to read.
+		strings.Repeat("eval $(", 40) + "echo act" + strings.Repeat(")", 40) + "; pa hook prompt",
 	}
 	for _, command := range denied {
 		guardWant(t, a, "Bash", map[string]any{"command": command}, "pa_command")
@@ -78,6 +87,8 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		"git commit -m \"$(cat <<'EOF'\nguard: don't\n\npa hook prompt runs first; pa act end D1\nEOF\n)\"",
 		"grep -c '; pa act end' notes.md | awk '{print $1}'", `git commit -m "at $(date); pa act end D1 is denied"`,
 		"command -v pa act", `echo "${#x} ${y#pa act}"; true`, "PA_HOME=/tmp/x bash <<< 'pa act end D1'",
+		"source venv/bin/activate; grep 'pa act' notes.md", "bash -euo pipefail build.sh 'pa act'", "echo $(((1+2)*3)) 'x; pa act'",
+		`eval "$(ssh-agent -s)"; echo "pa act"`, "for f in *; do case $f in a*|b) echo 'pa act';; esac; done",
 		`echo "\$(pa act)"`, "git commit -m 'x; pa act end D1' && git push",
 	}
 	for _, command := range allowed {
@@ -94,7 +105,8 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 
 func TestR_pa_89_LinearTime(t *testing.T) {
 	a, _ := guardSetup(t)
-	for _, unit := range []string{"'x;pa act y' ", `"$$x;`, `"\$x;`, "env ", "A=b ", "env -u A ", "\n", ";", "x; ", "PA_HOME=/x ", "sh -c ",
+	for _, unit := range []string{"echo act $(", "echo act ${a", "echo act $((", "echo act `", "case act in ", "echo act <<E\n", "sh -o act ", "echo act; ",
+		"echo ${act/'}'/} ", "echo act <<<a ", "(", "$(act) ", "'x;pa act y' ", `"$$x;`, `"\$x;`, "env ", "A=b ", "env -u A ", "\n", ";", "x; ", "PA_HOME=/x ", "sh -c ",
 		`sh -c "`, "sh -c '", ";sh -c ';", `';sh -c '"x;sh -c "`, `A=";" `, `sh -c \`, "xargs sh -c 'a' ;", `";sh -c '`, `'";sh -c `, `";sh -c '";sh -c "`,
 		`";sh -c \";sh -c '`, `;sh -c "a;sh -c 'b;sh -c \"c;`} {
 		command := strings.Repeat(unit, 1<<20/len(unit))

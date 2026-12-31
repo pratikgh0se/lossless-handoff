@@ -32,7 +32,7 @@ var (
 	// Only blanks before the command: a line end is a position of its own.
 	// Group 1 holds the words in front, group 2 the sign after pa hook; group 3
 	// is set for a shell with -c.
-	paCommand = regexp.MustCompile("^[ \t]*((?:(?:" + assignWord + "|" + wrapperWord + ")[ \t]+)*)" + pathPrefix +
+	paCommand = regexp.MustCompile("^[ \t]*(?:(?:if|then|elif|else|while|until|do|!|\\{)[ \t]+)*((?:(?:" + assignWord + "|" + wrapperWord + ")[ \t]+)*)" + pathPrefix +
 		"(?:(?:pa|plotarmor)\\s+(?:act|hook)([\\s;&|()`<>]|$)|((?:sh|bash|zsh)[ \t]+-c[ \t]+))")
 	// One shell word, its quoted parts, and an escape inside double quotes.
 	shellWord    = regexp.MustCompile("^(?:'[^']*'|\"(?:\\\\[\\s\\S]|[^\"\\\\])*\"|\\\\[\\s\\S]|[^\\s;&|<>()'\"\\\\])+")
@@ -174,6 +174,7 @@ func guardFields(tool string, input map[string]any) (command, file, content stri
 type guardPaths struct {
 	home, claude, user string
 	written            bool // the text is the content of a Write or an Edit
+	budget             *int // the bytes that shellRunsPA may still read
 }
 
 // full writes out the variable or ~ at the start of a path, and resolves "."
@@ -217,6 +218,8 @@ func (g guardPaths) stored(p string) bool {
 // textRule gives the rule word that a command or a written text matches: pa at
 // a command position, a store path, or a loader that runs the pa binary.
 func (g guardPaths) textRule(text string) string {
+	budget := 16*len(text) + 1<<16
+	g.budget = &budget
 	if g.written && g.runsPA(text, false, 0) || !g.written && g.shellRunsPA(text, false, 0) {
 		return "pa_command"
 	}
@@ -234,8 +237,8 @@ func (g guardPaths) textRule(text string) string {
 
 // runsPA is the rule for written text, which can be a script or prose, and for a
 // command that shellRunsPA cannot read. It is true when pa act or pa hook is at a
-// command position of text, or of the quoted text of a shell in it. elsewhere says that a PA_HOME word in front
-// of that shell aims the command at another store.
+// command position of text, or of the quoted text of a shell in it. elsewhere says
+// that a PA_HOME word in front of that shell aims the command at another store.
 func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
 	read := 0 // the end of the last shell text, whose own positions are read there
 	for _, at := range commandStart.FindAllStringIndex(text, -1) {
