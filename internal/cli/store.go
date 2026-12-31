@@ -80,7 +80,7 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 	if err != nil {
 		return "", err
 	}
-	mdDup, mdConflict, err := a.mdLines(in, info, common)
+	mdDup, mdConflict, err := a.mdLines(in, info, common, func(f string) ([]byte, error) { return a.readMD(f, info.prefix), nil })
 	if err != nil {
 		return "", err
 	}

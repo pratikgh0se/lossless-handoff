@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -215,21 +214,17 @@ func (a *app) mdLoaded(projects []scoped, cwd string) (map[int64]mdFile, error) 
 		if state != mdsync.OK {
 			continue
 		}
-		f.lines = mdSection(f.path)
+		f.lines = mdSection(string(a.readMD(f.path, p.prefix)))
 		out[p.id] = f
 	}
 	return out, nil
 }
 
 // mdSection gives the lines between the one begin and the one end marker line.
-// A file that cannot be read or has no such pair gives none, so its entries go
-// into the block in full.
-func mdSection(path string) []string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+// A text with no such pair gives none, also the empty text of a file that is not
+// usable, so its entries go into the block in full.
+func mdSection(data string) []string {
+	lines := strings.Split(strings.ReplaceAll(data, "\r\n", "\n"), "\n")
 	begin, end, begins, ends := 0, 0, 0, 0
 	for i, line := range lines {
 		switch strings.TrimSpace(line) {

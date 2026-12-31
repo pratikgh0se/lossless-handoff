@@ -83,7 +83,7 @@ func (a *app) runChecks() (checks []check, failed []string) {
 		a.checkStores(),
 		a.checkHooks(),
 		a.checkSpool(),
-		skipped("ollama"), skipped("pane"), skipped("distiller_flags"), skipped("md_files"),
+		skipped("ollama"), skipped("pane"), skipped("distiller_flags"), a.checkMD(),
 		a.checkOrigin(),
 		a.checkOwnerSkipped(),
 		a.checkLevelDuplicate(),

@@ -11,7 +11,7 @@ from pa_harness import NOW, PaCase
 
 NAMES = ["binary", "claude", "stores", "hooks", "spool", "ollama", "pane", "distiller_flags", "md_files", "origin",
          "owner_input_skipped", "level_duplicate"]
-SKIPPED = {"ollama", "pane", "distiller_flags", "md_files"}
+SKIPPED = {"ollama", "pane", "distiller_flags"}
 STUBS = ("launchctl", "pkill", "killall", "kill", "osascript", "open")
 
 EVENTS = (("SessionStart", "startup|resume|clear|compact", "session-start"), ("UserPromptSubmit", None, "prompt"),

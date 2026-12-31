@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -188,15 +190,72 @@ func (a *app) syncFile(t mdTarget) error {
 	case a.guarded(t.path):
 		r.State = scratchGuard
 	default:
-		r = f.Sync()
+		r = a.writeSection(t, f)
 	}
 	a.logSync(t, r)
-	if r.State == mdsync.OK && t.root != "" && filepath.Base(t.path) == localMD {
-		if err := excludeLocal(t.root); err != nil {
-			a.logEvent("error", map[string]any{"message": err.Error()})
+	return a.setMDRow(t, r, at)
+}
+
+// writeSection syncs the section of f. A CLAUDE.local.md that git does not
+// ignore gets no marked line (10.4).
+func (a *app) writeSection(t mdTarget, f mdsync.File) mdsync.Result {
+	if t.root == "" || filepath.Base(t.path) != localMD {
+		return f.Sync()
+	}
+	if r := f.Check(); r.State != "" {
+		return r // no exclude line after a refusal
+	}
+	if err := excludeLocal(t.root); err != nil {
+		a.logEvent("error", map[string]any{"message": err.Error()})
+	}
+	if private(t.path) {
+		return f.Sync()
+	}
+	a.logEvent("md_not_private", map[string]any{"file": t.path, "project": t.prefix})
+	f.Entries = nil // a section that is there loses its marked lines
+	var r mdsync.Result
+	if !f.Idle() {
+		r = f.Sync()
+	}
+	if r.State == "" || r.State == mdsync.OK {
+		r.State = mdsync.WriteFailed
+	}
+	return r
+}
+
+// private reports an md file that can hold rules: any file but a CLAUDE.local.md
+// in a repo, and one there that git ignores. A failure of git is not private.
+func private(path string) bool {
+	if filepath.Base(path) != localMD {
+		return true
+	}
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if dir == filepath.Dir(dir) {
+			return true
 		}
 	}
-	return a.setMDRow(t, r, at)
+	_, err := repoGit(filepath.Dir(path), "check-ignore", "-q", "--", localMD)
+	return err == nil
+}
+
+// repoGit runs git in dir as project.Detect does: 2 s, and without the variables
+// that name a repo or its index. It fetches nothing: a fetch of a missing object
+// runs a command that the config of the repo names.
+func repoGit(dir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-C", dir}, args...)...)
+	cmd.WaitDelay = 200 * time.Millisecond // a child that keeps stdout open
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool {
+		name, _, _ := strings.Cut(v, "=")
+		return slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_INDEX_FILE"}, name)
+	})
+	cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
+	out, err := cmd.Output()
+	return strings.TrimSuffix(string(out), "\n"), err
 }
 
 // guarded reports a target that the scratch guard keeps: PA_HOME is under a
@@ -258,18 +317,35 @@ func (a *app) logSync(t mdTarget, r mdsync.Result) {
 		"outside_sha_before": r.Before, "outside_sha_after": r.After})
 }
 
-// excludeLocal adds CLAUDE.local.md to .git/info/exclude of a repo whose .git is
-// a folder. It writes through no link.
-func excludeLocal(root string) error {
+// excludeFile is the exclude file of the repo of root: in its .git folder, or for
+// a .git file where git names it. It is "" for a root with no .git entry and for
+// a .git link.
+func excludeFile(root string) string {
 	git := filepath.Join(root, ".git")
-	if info, err := os.Lstat(git); err != nil || !info.IsDir() {
+	info, err := os.Lstat(git)
+	switch {
+	case err == nil && info.IsDir():
+		return filepath.Join(git, "info", "exclude")
+	case err == nil && info.Mode().IsRegular():
+		// A failure gives "": the private test decides then.
+		if path, err := repoGit(root, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"); err == nil {
+			return path
+		}
+	}
+	return ""
+}
+
+// excludeLocal adds CLAUDE.local.md to the exclude file of the repo of root. It
+// writes through no link.
+func excludeLocal(root string) error {
+	path := excludeFile(root)
+	if path == "" {
 		return nil
 	}
-	dir := filepath.Join(git, "info")
+	dir := filepath.Dir(path)
 	if info, err := os.Lstat(dir); err == nil && !info.IsDir() {
 		return nil
 	}
-	path := filepath.Join(dir, "exclude")
 	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
 		return nil
 	}

@@ -26,7 +26,7 @@ def test_i4_c4a_shape():
         ck([c["name"] for c in d["checks"]] == CHECK_NAMES)
         for c in d["checks"]:
             ck(isinstance(c["detail"], str) and c["status"] in ("ok", "fail", "skipped"))
-            if c["name"] in ("ollama", "pane", "distiller_flags", "md_files"):
+            if c["name"] in ("ollama", "pane", "distiller_flags"):
                 ck(c["status"] == "skipped" and c["detail"] == "not_built")
             else:
                 ck(c["status"] == "ok")

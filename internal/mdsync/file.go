@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -59,6 +60,30 @@ func (f File) TooBig() bool {
 	return err == nil && info.Mode().IsRegular() && info.Size() > maxSize
 }
 
+// ReadText gives the bytes of an md file for a save or a start block (10.4). It
+// takes only a regular file of at most maxSize bytes and waits for no pipe; an
+// absent file gives none and no error.
+func ReadText(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	switch {
+	case err != nil:
+		return nil, err
+	case !info.Mode().IsRegular():
+		return nil, errors.New("not a regular file")
+	case info.Size() > maxSize:
+		return nil, errTooBig
+	}
+	return io.ReadAll(io.LimitReader(f, maxSize))
+}
+
 // Idle reports a file with nothing to manage: its store has no entry and the
 // file has no marker line.
 func (f File) Idle() bool {
@@ -74,7 +99,10 @@ func (f File) Idle() bool {
 	return err == nil && ok && len(begins)+len(ends) == 0
 }
 
-var errChanged = errors.New("the file changed during the sync")
+var (
+	errChanged = errors.New("the file changed during the sync")
+	errTooBig  = errors.New("over 1 MB")
+)
 
 // Sync writes the section of the file. The caller holds the lock of the file.
 func (f File) Sync() Result {
@@ -107,7 +135,7 @@ func read(path string) (data []byte, info fs.FileInfo, err error) {
 	case stat != nil && stat.Nlink > 1:
 		return nil, nil, errors.New("more than one hard link")
 	case info.Size() > maxSize:
-		return nil, nil, errors.New("over 1 MB")
+		return nil, nil, errTooBig
 	}
 	// A file system that ignores letter case finds the file under another name.
 	names, err := os.ReadDir(filepath.Dir(path))
@@ -129,6 +157,9 @@ func (f File) try() (Result, error) {
 	b, ok := rebuild(old, f.Entries)
 	if !ok {
 		return Result{State: MarkersBad}, nil
+	}
+	if len(b.data) > maxSize {
+		return Result{}, errTooBig
 	}
 	f.Sweep()                // after each refusal of the file, before its write
 	made, _ := split(b.data) // rebuild has checked it
