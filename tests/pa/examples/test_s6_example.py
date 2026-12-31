@@ -45,7 +45,7 @@ class S6Example(PaCase):
         self.assertEqual(ask["options"], ["Save as critical", "Save as important", "Do not save"])
         self.assertEqual(
             ask["text"],
-            'Save LH-D1 as critical? It goes into the Plot Armor section of CLAUDE.md for every chat of '
+            'Save LH-D1 as critical? It goes into the Plot Armor section of CLAUDE.local.md for every chat of '
             'lossless-handoff. "%s" (why: %s; your words: "%s") [q:%s]' % (TEXT, WHY, OWNER, ask["tag"]))
 
         entry = self.rows(self.project_db(self.root), "SELECT status, hold FROM entries WHERE id = 'LH-D1'")

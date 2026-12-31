@@ -20,7 +20,7 @@ from test_f15_example import F15Case
 # One typed owner message. Only its first sentence is the quote of a fixture.
 OWNER = "please look at the login page tomorrow. the release is on friday"
 
-CRITICAL = ('Save %s as critical? It goes into the Plot Armor section of CLAUDE.md for every chat of '
+CRITICAL = ('Save %s as critical? It goes into the Plot Armor section of CLAUDE.local.md for every chat of '
             'lossless-handoff. "%s" (why: %s; %s) [q:%s]')
 
 

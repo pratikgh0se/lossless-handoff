@@ -9,7 +9,7 @@ LOGIN = "please look at the login page tomorrow. the release is on friday"
 F15_OWNER = ("always run the smoke test before each release. never run the smoke test on a friday release. "
              "never skip the changelog")
 
-CRITICAL = ('Save %s as critical? It goes into the Plot Armor section of CLAUDE.md for every chat of '
+CRITICAL = ('Save %s as critical? It goes into the Plot Armor section of CLAUDE.local.md for every chat of '
             'lossless-handoff. "%s" (why: %s; %s) [q:%s]')
 CRIT_ALL = ('Save %s as a critical rule for all your projects? It goes into ~/.claude/CLAUDE.md and reaches every '
             'Claude Code run, also subagents and headless runs. "%s" (why: %s; %s) [q:%s]')

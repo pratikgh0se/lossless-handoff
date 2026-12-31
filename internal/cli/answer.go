@@ -357,7 +357,7 @@ func (a *app) storedParts(q *asked, flagged bool) (p questionParts, err error) {
 	if err != nil {
 		return p, err
 	}
-	p = questionParts{id: q.entryID, name: info.name, md: info.md, text: q.body, why: q.why, verified: verified, also: also}
+	p = questionParts{id: q.entryID, name: info.name, md: info.mdName(), text: q.body, why: q.why, verified: verified, also: also}
 	if quote != "" {
 		p.quote = owner.Clean(quote)
 	}

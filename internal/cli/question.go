@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/mdsync"
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
@@ -41,6 +43,32 @@ type questionParts struct {
 	flags, also                    []string
 }
 
+// mdName is the md file name of a project: that of its md_files row, else
+// projects.md_file, else the local file (LLD 10.4).
+func (p projectInfo) mdName() string {
+	if p.mdPath != "" {
+		return filepath.Base(p.mdPath)
+	}
+	return cmp.Or(p.md, localMD)
+}
+
+// mdSafe runs the test of the md line builder on an entry (LLD 3.2).
+func mdSafe(text, why string) bool {
+	_, ok := mdsync.Line(mdsync.Entry{Text: text, Why: why})
+	return ok
+}
+
+// noCritical is the critical question of an md-unsafe entry: it has no critical
+// option and says why.
+func (p questionParts) noCritical(all bool, quote string) (body string, options []string) {
+	save, what := "Save as important", "Save "+p.id
+	if all {
+		save, what = "All projects, important", what+" for all your projects"
+	}
+	return fmt.Sprintf(`%s? It cannot be critical, because its text is not safe for the md file (an @ there can import a file). "%s" (why: %s; %s)`,
+		what, p.text, p.why, quote), []string{save, "Do not save"}
+}
+
 // quotePart is the {quote_part} of 4.10: only a verified quote is the owner's words.
 func (p questionParts) quotePart() string {
 	switch {
@@ -69,6 +97,8 @@ func (p questionParts) build(reasons []string, tag string) (text string, options
 			}
 			body = fmt.Sprintf(`%s conflicts with %s. Old: "%s" (why: %s). New: "%s" (why: %s; %s). Which stays?`,
 				p.id, old.With, old.OldText, old.OldWhy, p.text, p.why, quote)
+		case reasons[0] == "critical" && !mdSafe(p.text, p.why): // strict: never cut
+			body, options = p.noCritical(slices.Contains(reasons, "all"), quote)
 		case reasons[0] == "critical" && slices.Contains(reasons, "all"):
 			options = []string{"All projects, critical", "All projects, important", "Only this project, critical", "Do not save"}
 			body = fmt.Sprintf(`Save %s as a critical rule for all your projects? It goes into ~/.claude/CLAUDE.md and reaches every Claude Code run, also subagents and headless runs. "%s" (why: %s; %s)`,
@@ -91,8 +121,6 @@ func (p questionParts) build(reasons []string, tag string) (text string, options
 		}
 		return body + " [q:" + tag + "]"
 	}
-	p.md = cmp.Or(p.md, "CLAUDE.md")
-
 	// A strict question shows text, why and quote in full.
 	if strict {
 		if text = render(); len(text) > strictMax {

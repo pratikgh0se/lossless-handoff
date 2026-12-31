@@ -259,6 +259,11 @@ func (a *app) save(args []string) error {
 		}
 	}
 
+	if s.priority == "critical" && !mdSafe(s.text, s.why) {
+		fmt.Fprintln(os.Stderr, "pa: reword it, or put the path in backticks")
+		return finish("md_unsafe_text", "")
+	}
+
 	reason, err := a.store(&stored{
 		args: s, chain: chain, sid: sid, target: target, tokens: tokens, depends: depends, replaces: replaces,
 		trust: trust, sourceKind: sourceKind, sourceID: sourceID, verified: verified, quoteTS: quoteTS,

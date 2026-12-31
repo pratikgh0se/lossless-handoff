@@ -253,7 +253,7 @@ class F39Example(F39Case):
         self.assertEqual(json.loads(q["options"]), ["Save as critical", "Save as important", "Do not save"])
         self.assertEqual(q["strict"], 1)
         self.assertRegex(q["tag"], r"^[0-9a-f]{8}$")
-        self.assertEqual(q["text"], 'Save %s as critical? It goes into the Plot Armor section of CLAUDE.md for every '
+        self.assertEqual(q["text"], 'Save %s as critical? It goes into the Plot Armor section of CLAUDE.local.md for every '
                                     'chat of lossless-handoff. "Write the alpha runbook" (why: The owner asked for it; '
                                     'quote: "none") [q:%s]' % (held, q["tag"]))
         self.assertTrue(within(q["asked_at"], NIGHT))
