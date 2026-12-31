@@ -73,7 +73,7 @@ R-pa-12: When the owner picks a critical option in the pop-up, the program shall
   - Check: `grep -rqE 'func TestR_pa_12(_|\()' internal`
 
 
-R-pa-13: When the owner saves an entry for all projects and the question lists project duplicates, the program shall archive each duplicate that the question shows in full, with `moved_to` as the new id. (LLD 10.3, 4.7, 4.12)
+R-pa-13: When the owner saves an entry for all projects and the question lists project duplicates, the program shall archive each duplicate that the question shows in full, with `moved_to` as the new id; R-pa-85 gives the rule for a critical one. (LLD 10.3, 4.7, 4.12)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_13(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_13(_|\()' internal`
 
@@ -133,7 +133,7 @@ R-pa-24: When the owner orders `pa confirm`, `pa reject`, `pa end` or `pa restor
   - Check: `grep -rqE 'func TestR_pa_24(_|\()' internal`
 
 
-R-pa-25: When the owner says that a handoff note is done, `pa handoff done` with these words shall close the note also in the chat that wrote it, with the message of the owner as its source. (LLD 6.4, 11.1, 11.4)
+R-pa-25: When the owner says that a handoff note is done, `pa handoff done` with these words shall close the note also in the chat that wrote it, with the message of the owner as its source; when that chat gives no `--quote`, and its newest typed message does not hold this order or it has no typed message, the program shall refuse with `author_cannot_close`. (LLD 6.4, 11.1, 11.4)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_25(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_25(_|\()' internal`
 
@@ -431,7 +431,7 @@ R-pa-84: When the owner picks `All projects, critical`, the entry shall become a
   - Check: `grep -rqE 'func TestR_pa_84(_|\()' internal`
 
 
-R-pa-85: When a merge is applied, the program shall archive only the listed entries that are active at the time of the answer, and an id that the question text does not show in full shall stay as it is; if the program is killed after the write to the first project file, then the first write command that starts when the claim is older than 30 s shall archive the other listed entries. (LLD 4.12, 2.1, 10.3)
+R-pa-85: When a merge is applied, the program shall archive only the listed entries that are active at the time of the answer, and an id that the question text does not show in full shall stay as it is; a listed entry that is active and critical shall stay active and critical when the new entry is not critical; if the program is killed after the write to the first project file, then the first write command that starts when the claim is older than 30 s shall archive the other listed entries. (LLD 4.12, 2.1, 10.3)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_85(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_85(_|\()' internal`
 
@@ -451,7 +451,7 @@ R-pa-88: When the guard denies a call, it shall print the deny JSON of the PreTo
   - Check: `grep -rqE 'func TestR_pa_88(_|\()' internal`
 
 
-R-pa-89: When a Bash command, or the content of a Write or an Edit, has `pa act`, `plotarmor act`, `pa hook` or `plotarmor hook` at a command position after the words `env` (with its `NAME=value` and `-u NAME` words), `command`, `exec`, `nohup`, `time` or `xargs`, or at a command position inside the quoted text of `sh -c`, `bash -c` or `zsh -c`, the guard shall deny it; a `PA_HOME=<value>` word before `pa act` or `pa hook` shall stay an exception, and the same words at a place that is no command position shall be allowed. (LLD 11.5)
+R-pa-89: When a Bash command, or the content of a Write or an Edit, has `pa act`, `plotarmor act`, `pa hook` or `plotarmor hook` at a command position after the words `env` (with its `NAME=value` and `-u NAME` words), `command`, `exec`, `nohup`, `time` or `xargs`, each with or without options, or at a command position inside the quoted text of `sh -c`, `bash -c` or `zsh -c`, also with `c` in an option group or after other options (`bash -lc`, `sh -e -c`), the guard shall deny it, and it may deny another form that runs such a text; a `PA_HOME=<value>` word before `pa act` or `pa hook` shall stay an exception, and the same words at a place that is no command position shall be allowed. (LLD 11.5)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_89(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_89(_|\()' internal`
 
@@ -481,7 +481,7 @@ R-pa-94: When an answer of the owner changes the status or the priority of an en
   - Check: `grep -rqE 'func TestR_pa_94(_|\()' internal`
 
 
-R-pa-95: When a command of the command-quote rule has no `--quote`, the program shall run the scan first and shall take only the newest typed message of the chat; it shall refuse with `input_not_confirmed` when that message is not confirmed after the scan, when the scan did not reach the end of each main transcript of the chat, or when a later message of the owner gave no row, and with `quote_in_paste` when the message is paste-suspect; an older message shall never count. (LLD 11.1, 4.3)
+R-pa-95: When a command of the command-quote rule has no `--quote`, the program shall run the scan first and shall take only the newest typed message of the chat; it shall refuse with `input_not_confirmed` when that message is not confirmed after the scan, when the scan did not reach the end of each main transcript of the chat, or when a later message of the owner gave no row (also a message that was typed during a turn, which has an `attachment` record of the type `queued_command`), and with `quote_in_paste` when the message is paste-suspect; an older message shall never count. (LLD 11.1, 4.3)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_95(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_95(_|\()' internal`
 
@@ -516,7 +516,7 @@ R-pa-101: When the owner answers a `linked_full` question, `Show me the list` sh
   - Check: `grep -rqE 'func TestR_pa_101(_|\()' internal`
 
 
-R-pa-102: When `pa link` is applied, the first project of a chat shall get the role `primary` and each later one the role `linked`, the result shall hold `chain`, `project` and `role`, and a project that the chat declined before shall be linked again. (LLD 10.2, G.1)
+R-pa-102: When `pa link` is applied, the first project of a chat shall get the role `primary` and each later one the role `linked`, the result shall hold `chain`, `project` and `role`, and a project that the chat declined before shall be linked again; `pa link` and `pa link --decline` shall make the pending `link` and `linked_full` questions of that chat and project `moot`. (LLD 10.2, 4.10, G.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_102(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_102(_|\()' internal`
 
@@ -706,7 +706,7 @@ R-pa-139: When the launchd job runs `pa nightly` with no flag, the program shall
   - Check: `grep -rqE 'func TestR_pa_139(_|\()' internal`
 
 
-R-pa-140: When the night job runs, it shall copy every store file into one set `backups/<ts>/` and shall keep 14 sets; after a good backup it shall set the words of the owner inputs that are older than 30 days to empty and shall delete the `compact_marks` rows that are older than 30 days; with `--no-backup`, or after a backup that failed, it shall purge nothing. (LLD G.1, 1.3, 2.1)
+R-pa-140: When the night job runs, it shall copy every store file into one set `backups/<ts>/` and shall keep 14 sets; after a good backup it shall set the words of the owner inputs that are older than 30 days to empty (R-pa-192 names the words that stay longer) and shall delete the `compact_marks` rows that are older than 30 days; with `--no-backup`, or after a backup that failed, it shall purge nothing. (LLD G.1, 1.3, 2.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_140(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_140(_|\()' internal`
 
@@ -766,7 +766,7 @@ R-pa-151: When the night job checks the receipts of the last 24 hours, a receipt
   - Check: `grep -rqE 'func TestR_pa_151(_|\()' internal`
 
 
-R-pa-152: When the program writes a view, the file `views/<project_key>/decisions.md` shall have the mode 0400, the 2 header lines of the design and ids with no prefix; it shall hold the active entries and the proposed entries with no hold of the kinds rule, decision and task as `act` lines, archived entries with a successor as `sup` lines and each other archived entry as a `res` line; it shall leave out dead ends, handoff notes, entries of the common file and rejected entries, and shall log `view_skipped` for an entry whose text the 0.25 reader would take for a malformed line. (LLD 12.6)
+R-pa-152: When the program writes a view, the file `views/<project_key>/decisions.md` shall have the mode 0400, the 2 header lines of the design and ids with no prefix; it shall hold the active entries and the proposed entries with no hold of the kinds rule, decision and task as `act` lines, archived entries with a successor as `sup` lines and each other archived entry as a `res` line, with the reason of its end before ` | was: ` and the text of the entry after it; it shall leave out dead ends, handoff notes, entries of the common file and rejected entries, and shall log `view_skipped` for an entry whose text the 0.25 reader would take for a malformed line. (LLD 12.6)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_152(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_152(_|\()' internal`
 
@@ -937,8 +937,32 @@ R-pa-187: When an md file that `pa save` or a start block reads cannot be read, 
   - Check: `go test ./internal/... -count=1 -run 'R_pa_187(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_187(_|\()' internal`
 
+R-pa-188: When `pa link`, `pa link --decline` or `pa set --project` reads the words of the owner, a match of the name or the prefix of the project shall count only directly after `to` or `into`, for `pa link --decline` also after `from`, for `pa link` and `pa link --decline` also after an action phrase of the command, or directly after another match that counts, where the words `the` and `project` before the match are left out; a project that was registered at or after the time of the message shall have no name and no prefix for it; with no match that counts the program shall refuse with `quote_not_owner_command`. (LLD 11.1)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_188(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_188(_|\()' internal`
+
+R-pa-189: When a command of the command-quote rule has `--quote`, the program shall take the full words of the message that the quote finds in the last 10 confirmed inputs of the owner in the chat; it shall refuse with `quote_not_found` when the quote is in none of them, and with `quote_in_paste` when the message is paste-suspect; with and without `--quote`, words for an entry of a project outside the scope set of the chat shall hold the prefix of that project, else the program shall refuse with `ambiguous_owner_words`. (LLD 11.1, 4.3)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_189(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_189(_|\()' internal`
+
+R-pa-190: When the program makes a question for an entry that is not critical, the list `Also replaces` shall hold no active critical entry of a project. (LLD 4.7, 10.3)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_190(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_190(_|\()' internal`
+
+R-pa-191: When the import or the delta reads a `RESOLVED` line, it shall take the part after ` | was: ` as the old text and the part before it as the reason in `status_source`; for a `RESOLVED` and a `SUPERSEDED` line, a tag at the start of the old text shall give the kind and shall not be in the text of the entry, and the part after the first ` | why: ` of the old text shall be the why. (LLD 12.3, B.4)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_191(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_191(_|\()' internal`
+
+R-pa-192: When the night job purges, it shall keep the words of an owner input that is older than 30 days and not older than 90 days while an interactive session of the same chat has a transcript with 1,000 bytes or more after `distill_off`, in each mode; it shall set the words of each input that is older than 90 days to empty. (LLD G.1, 7.2)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_192(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_192(_|\()' internal`
+
+R-pa-193: When a kept night set holds a project store file that is not in `stores/`, the backup step shall make the new set, shall log an error that names the file and the newest set that holds it, and shall remove no old set, and the night job shall purge nothing; when the file is back, the next run shall remove old sets and purge as before. (LLD G.1, 2.1)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_193(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_193(_|\()' internal`
+
 ## Test plan
 Each requirement has at least one test with its id in the test name, for example `TestR_pa_3_AuthorCannotClose`. The tests of a work also cover the sections in brackets.
 
 ## Decisions
-ADR-0019 to ADR-0023. Not here: the tools of gates 1 to 3, the review pass by a model, and the pane (S10).
+ADR-0019 to ADR-0024. Not here: the tools of gates 1 to 3, the review pass by a model, and the pane (S10).

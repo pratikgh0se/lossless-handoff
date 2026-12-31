@@ -438,7 +438,9 @@
    "refs": [
     "R-pa-19",
     "R-pa-95",
-    "R-pa-184"
+    "R-pa-184",
+    "R-pa-188",
+    "R-pa-189"
    ],
    "files": [
     "internal/owner/newest.go",
@@ -450,8 +452,8 @@
     "s8-edge-writer",
     "s8-rule-strict"
    ],
-   "why": "Last part. R-pa-19 is proved here: the one transaction is in the tree from part 1, and this part adds the message for a command with no `--quote`.",
-   "est": 270
+   "why": "Last part. R-pa-19 is proved here: the one transaction is in the tree from part 1, and this part adds the message for a command with no `--quote`. Two lines more (ADR-0024): the place of a project name, and the one lookup with `--quote` that s8-done, s8-link and s8-end use.",
+   "est": 400
   },
   {
    "id": "s8-visible",
@@ -672,9 +674,11 @@
     "R-pa-28",
     "R-pa-121",
     "R-pa-122",
-    "R-pa-123"
+    "R-pa-123",
+    "R-pa-190"
    ],
    "files": [
+    "internal/cli/store.go",
     "internal/cli/question.go",
     "internal/cli/answer.go",
     "internal/cli/set.go",
@@ -684,8 +688,8 @@
    "needs": [
     "s8-set-move"
    ],
-   "why": "Three lines more: the text of the question, the effect of the answer, and the strict `Use new` on a critical old entry.",
-   "est": 390
+   "why": "Three lines more: the text of the question, the effect of the answer, and the strict `Use new` on a critical old entry. One line more (ADR-0024): the list `Also replaces` names no critical entry that stays.",
+   "est": 410
   },
   {
    "id": "s9-place-binary",
@@ -776,18 +780,35 @@
    "refs": [
     "R-pa-32",
     "R-pa-132",
-    "R-pa-133"
+    "R-pa-133",
+    "R-pa-191"
    ],
    "files": [
     "internal/cli/migratedelta.go",
     "internal/cli/migrateplan.go",
-    "internal/cli/migrate.go"
+    "internal/cli/migrate.go",
+    "internal/cli/migraterun.go",
+    "internal/cli/view.go",
+    "tests/pa/contract/contract.md",
+    "tests/pa/contract/test_s7_migrate.py",
+    "tests/pa/s4_contract/contract.md",
+    "tests/pa/s4_contract/s4_helper.py",
+    "tests/pa/f28_contract/contract.md",
+    "tests/pa/f28_contract/f28_helper.py",
+    "tests/pa/examples/test_s4i_1_example.py",
+    "tests/pa/examples/test_s4i_2_example.py",
+    "tests/pa/examples/test_s4i_3_example.py",
+    "tests/pa/examples/test_s4i_5_example.py",
+    "tests/pa/examples/test_s4i_6_example.py",
+    "tests/pa/examples/test_s7_example.py",
+    "tests/pa/examples/test_f28_1_example.py"
    ],
    "needs": [
-    "s9-import-delta"
+    "s9-import-delta",
+    "s9-nightly-view"
    ],
-   "why": "Two lines more: the leave-out flag and `plan_stale`, and what the owner sees while a ledger is open.",
-   "est": 300
+   "why": "Two lines more: the leave-out flag and `plan_stale`, and what the owner sees while a ledger is open. One line more (ADR-0024): the order of the two parts of a `RESOLVED` line; one sample line of the released tests changes with it. It needs s9-nightly-view only because the view uses the same line reader.",
+   "est": 370
   },
   {
    "id": "s9-stop-jobs",
@@ -959,17 +980,20 @@
    "refs": [
     "R-pa-35",
     "R-pa-39",
-    "R-pa-152"
+    "R-pa-152",
+    "R-pa-192",
+    "R-pa-193"
    ],
    "files": [
     "internal/cli/view.go",
-    "internal/cli/nightly.go"
+    "internal/cli/nightly.go",
+    "internal/cli/nightbackup.go"
    ],
    "needs": [
     "s9-delivery-check"
    ],
-   "why": "Last part. R-pa-39 is proved here: the delivery check is in the tree from part 1, and this part writes the views.",
-   "est": 300
+   "why": "Last part. R-pa-39 is proved here: the delivery check is in the tree from part 1, and this part writes the views. Two lines more (ADR-0024): the words that the purge keeps, and a store file that is gone.",
+   "est": 390
   },
   {
    "id": "s9-active-projects",
