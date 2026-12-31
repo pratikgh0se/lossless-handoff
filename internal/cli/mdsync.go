@@ -35,6 +35,11 @@ type mdTarget struct {
 // A refusal is a state of the file, not an error. The error of one file does not
 // stop the files after it.
 func (a *app) syncMD() error {
+	return a.syncFiles(func(mdTarget) (bool, error) { return true, nil })
+}
+
+// syncFiles is syncMD for the files that want takes.
+func (a *app) syncFiles(want func(mdTarget) (bool, error)) error {
 	mode, err := config.Mode(a.home)
 	if err != nil || mode != "live" {
 		return err
@@ -45,7 +50,11 @@ func (a *app) syncMD() error {
 	}
 	var errs []error
 	for _, t := range targets {
-		errs = append(errs, a.syncFile(t))
+		ok, err := want(t)
+		if ok {
+			err = a.syncFile(t)
+		}
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
@@ -142,6 +151,7 @@ func (a *app) syncFile(t mdTarget) error {
 	}
 	defer unlock()
 	// Read under the lock, so that a run that waited has the entries of now.
+	at := a.clock() // synced_at: a later change is not in this run
 	var entries []mdsync.Entry
 	path := store.Path(a.home, t.key)
 	stored := slices.Contains(a.files, path)
@@ -167,7 +177,7 @@ func (a *app) syncFile(t mdTarget) error {
 			a.logEvent("error", map[string]any{"message": err.Error()})
 		}
 	}
-	return a.setMDRow(t, r)
+	return a.setMDRow(t, r, at)
 }
 
 // guarded reports a target that the scratch guard keeps: PA_HOME is under a
@@ -266,13 +276,13 @@ func excludeLocal(root string) error {
 }
 
 // setMDRow sets the md_files row. A run with nothing to manage makes no row.
-func (a *app) setMDRow(t mdTarget, r mdsync.Result) error {
+func (a *app) setMDRow(t mdTarget, r mdsync.Result, at time.Time) error {
 	db, err := store.OpenWrite(store.Path(a.home, "common"))
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	now := a.now.Format(logx.TimeFormat)
+	now := at.Format(logx.TimeFormat)
 	if r.State == "" {
 		_, err = db.Exec("UPDATE md_files SET synced_at = ? WHERE path = ?", now, t.path)
 		return err
