@@ -248,6 +248,17 @@ func checkKnownInput(tx *sql.Tx, p map[string]any, chain string) error {
 	if target == present {
 		return nil
 	}
+	if old == sid && clearNumber(chain, sid) > 1 {
+		// A clear kept the sid, so words spooled after it are of the new chat.
+		var after bool
+		if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM chains WHERE chain = ? AND created_at <= ?)", chain, p["ts"]).Scan(&after); err != nil {
+			return err
+		}
+		if after {
+			p["chain"] = present
+			return nil
+		}
+	}
 	if old == sid {
 		// A hook that could not read its session names the sid as the chain. If no
 		// chain has that name, the words belong to the chain of the session.

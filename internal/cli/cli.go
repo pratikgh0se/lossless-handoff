@@ -190,6 +190,7 @@ func hookStores(args []string, home string, now time.Time, logEvent func(string,
 	}
 	var files []string
 	locked := false
+	var bad error
 	for _, e := range entries {
 		if filepath.Ext(e.Name()) != ".db" {
 			continue
@@ -200,6 +201,8 @@ func hookStores(args []string, home string, now time.Time, logEvent func(string,
 		case store.Busy(err):
 			locked = true
 			files = append(files, path)
+		case err != nil:
+			bad = fmt.Errorf("%s: %w", e.Name(), err)
 		case v > store.Version:
 			return nil, store.ErrNewer
 		case v > 0:
@@ -207,6 +210,10 @@ func hookStores(args []string, home string, now time.Time, logEvent func(string,
 		}
 	}
 	if locked {
+		// openStores does not run, so a bad file is reported here.
+		if bad != nil {
+			return nil, bad
+		}
 		return files, nil
 	}
 	// It reports a bad file.

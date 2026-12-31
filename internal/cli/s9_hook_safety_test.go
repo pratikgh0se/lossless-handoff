@@ -337,3 +337,29 @@ func TestR_pa_147_WordsOfAJoinedSessionReachItsChain(t *testing.T) {
 		t.Fatal("the session left its chain")
 	}
 }
+
+// A damaged file is not left out in silence when another file is locked: the
+// hook would run without the rules of that project.
+func TestR_pa_148_DamagedProjectFileBesideALockedOneFailsTheHook(t *testing.T) {
+	e := s9HookSetup(t)
+	e.start("s0")
+	locked := store.Path(e.home, "locked")
+	s9Write(t, locked, "")
+	db, err := store.OpenWrite(locked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("PRAGMA user_version = 1"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s9Write(t, store.Path(e.home, "damaged"), "not a database, and long enough to be read as a damaged header")
+	defer s9Lock(t, locked, true)()
+	if out := e.start("s1"); out != "" {
+		t.Fatalf("output %q", out)
+	}
+	n := e.count("SELECT COUNT(*) FROM receipts WHERE chain = 's1'")
+	if files := e.spool(); n != 0 || len(files) != 1 || files[0] != "session" || !strings.Contains(e.log(), "store: damaged.db") {
+		t.Fatalf("%d receipts, spool %q\n%s", n, files, e.log())
+	}
+}
