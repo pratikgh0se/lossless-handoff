@@ -7,6 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -64,7 +66,8 @@ func maskFields(ev string, fields map[string]any) {
 	}
 }
 
-// Run bootstraps PA_HOME, runs one command and returns the exit code.
+// Run runs one command and returns the exit code. It bootstraps PA_HOME first,
+// except for a run that writes nothing.
 func Run(args []string, stdout, stderr io.Writer) (code int) {
 	var logEvent func(string, map[string]any)
 	isHook := len(args) > 0 && args[0] == "hook"
@@ -97,6 +100,9 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 	if err != nil {
 		return fail(err)
 	}
+	if writesNothing(args) {
+		return readOnlyApp(home, stdout).dispatch(args, fail)
+	}
 	if err := paths.Ensure(home); err != nil {
 		return fail(err)
 	}
@@ -125,7 +131,7 @@ func Run(args []string, stdout, stderr io.Writer) (code int) {
 func (a *app) dispatch(args []string, fail func(error) int) int {
 	commands := a.commands()
 	if len(args) == 0 || commands[args[0]] == nil {
-		return fail(usageError("usage: pa list|show|nightly|hook|save|handoff|ask|answer|migrate|changes|install|uninstall|doctor|job"))
+		return fail(usageError("usage: pa " + strings.Join(slices.Sorted(maps.Keys(commands)), "|")))
 	}
 	err := commands[args[0]](args[1:])
 	if syncsAfter(args) {
