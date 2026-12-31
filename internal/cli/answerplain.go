@@ -84,9 +84,9 @@ func readPlain(path string, id any) (*asked, error) {
 	return q, json.Unmarshal([]byte(options), &q.options)
 }
 
-// ensurePlain gives the pending question of the file with the reasons of want
-// and a text that starts with head; else it stores want, with a new id and tag,
-// for any chain. want.Text is the text without its tag.
+// ensurePlain gives the pending question of the file with the reasons, chain and
+// op of want and a text that starts with head; else it stores want, with a new id
+// and tag. want.Text is the text without its tag.
 func (a *app) ensurePlain(path, head string, want question) (q *question, made bool, err error) {
 	taken, err := a.askedBefore("")
 	if err != nil {
@@ -110,18 +110,19 @@ func (a *app) ensurePlain(path, head string, want question) (q *question, made b
 	var old question
 	var oldOptions string
 	err = tx.QueryRow(`SELECT id, tag, text, options FROM questions
-		WHERE status = 'pending' AND reasons = ? AND instr(text, ?) = 1`, string(reasons), head).
+		WHERE status = 'pending' AND reasons = ? AND instr(text, ?) = 1 AND chain IS ? AND op IS ?`,
+		string(reasons), head, want.chain, want.op).
 		Scan(&old.ID, &old.Tag, &old.Text, &oldOptions)
 	if err == nil {
-		old.Reasons = want.Reasons
+		old.Reasons, old.Strict = want.Reasons, want.Strict
 		return &old, false, json.Unmarshal([]byte(oldOptions), &old.Options)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, false, err
 	}
-	if _, err := tx.Exec(`INSERT INTO questions (id, tag, reasons, strict, text, options, status, asked_at)
-		VALUES (?, ?, ?, 0, ?, ?, 'pending', ?)`, want.ID, want.Tag, string(reasons), want.Text, string(options),
-		a.now.Format(logx.TimeFormat)); err != nil {
+	if _, err := tx.Exec(`INSERT INTO questions (id, tag, chain, reasons, op, strict, text, options, status, asked_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`, want.ID, want.Tag, want.chain, string(reasons), want.op,
+		want.Strict, want.Text, string(options), a.now.Format(logx.TimeFormat)); err != nil {
 		return nil, false, err
 	}
 	return &want, true, tx.Commit()
@@ -166,7 +167,7 @@ func choosePlain(words string, q *asked) string {
 			option, found[p.option] = p.option, true
 		}
 	}
-	if len(found) != 1 || option != "Not now" && option != doNotLink && textrules.Negative(left) {
+	if len(found) != 1 || option != "Not now" && option != doNotLink && option != doNotProceed && textrules.Negative(left) {
 		return ""
 	}
 	if namesOtherProject(q, w, left) {

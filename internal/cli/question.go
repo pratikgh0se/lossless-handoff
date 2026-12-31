@@ -33,6 +33,8 @@ type question struct {
 	Options []string `json:"options"`
 	Reasons []string `json:"reasons"`
 	Strict  bool     `json:"strict"`
+	chain   any      // of a question with no entry; nil: any chat of the scope
+	op      any      // of an operation question (15.3)
 }
 
 // questionParts is what the templates of 4.10 show of a new entry.
