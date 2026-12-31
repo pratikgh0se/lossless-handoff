@@ -39,6 +39,7 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		`bash -c "sh -c \"pa act\""`, `sh -c 'bash -c "zsh -c \"env pa hook x\""'`, `sh -c 'sh -c '\''pa act'\'''`,
 		"sh -c ''\"pa act\"", "sh -c 'echo ok\npa act'", ";pa act", "\npa act", "PA_HOME=/tmp/x env PA_HOME=$PA_HOME pa act",
 		"PA_HOME=/tmp/x PA_HOME=$PA_HOME pa act",
+		"PA_HOME= pa act", `PA_HOME="" pa hook prompt`, "env PA_HOME= pa act", "PA_HOME= sh -c 'pa act'",
 	}
 	for _, command := range denied {
 		guardWant(t, a, "Bash", map[string]any{"command": command}, "pa_command")

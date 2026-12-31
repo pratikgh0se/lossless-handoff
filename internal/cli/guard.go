@@ -235,8 +235,8 @@ func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
 		// Another PA_HOME aims the command at another store; the last word counts.
 		away := elsewhere
 		if words := paHomeWord.FindAllStringSubmatch(m[1], -1); words != nil {
-			value := words[len(words)-1][1]
-			away = g.full(strings.NewReplacer(`"`, "", "'", "").Replace(value)) != g.home
+			value := strings.NewReplacer(`"`, "", "'", "").Replace(words[len(words)-1][1])
+			away = value != "" && g.full(value) != g.home // pa reads an empty value as the default
 		}
 		if m[2] == "" {
 			if !away {
