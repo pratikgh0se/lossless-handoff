@@ -11,12 +11,21 @@ import (
 )
 
 // NextEntryID gives the id and number of the next entry of a store file (2.2).
-// tx must be the write transaction that inserts the entry.
+// The number is above each number of the file and above its num_floor. tx must be
+// the write transaction that inserts the entry.
 func NextEntryID(tx interface{ QueryRow(string, ...any) *sql.Row }) (id string, num int64, err error) {
 	var prefix string
-	err = tx.QueryRow("SELECT (SELECT v FROM meta WHERE k = 'prefix'), COALESCE(MAX(num), 0) + 1 FROM entries").
+	err = tx.QueryRow(`SELECT (SELECT v FROM meta WHERE k = 'prefix'), MAX(COALESCE(MAX(num), 0),
+		COALESCE((SELECT CAST(v AS INTEGER) FROM meta WHERE k = 'num_floor'), 0)) + 1 FROM entries`).
 		Scan(&prefix, &num)
 	return fmt.Sprintf("%s-D%d", prefix, num), num, err
+}
+
+// RaiseFloor sets the num_floor of a store file, never lower than before (2.2).
+func RaiseFloor(db *sql.DB, floor int) error {
+	_, err := db.Exec(`INSERT INTO meta (k, v) VALUES ('num_floor', ?) ON CONFLICT (k)
+		DO UPDATE SET v = MAX(CAST(v AS INTEGER), CAST(excluded.v AS INTEGER))`, fmt.Sprint(floor))
+	return err
 }
 
 const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"

@@ -20,6 +20,12 @@ import (
 // version is the PRAGMA user_version that this binary writes.
 const version = 1
 
+// ImportSeenIfMissing makes import_seen; the import does it, with no new schema
+// version (2.3, 12.5).
+const ImportSeenIfMissing = `CREATE TABLE IF NOT EXISTS import_seen (ledger_key TEXT NOT NULL, old_id TEXT NOT NULL,
+	line_sha TEXT NOT NULL, appended TEXT NOT NULL DEFAULT '' CHECK (appended IN ('','planned','done')),
+	PRIMARY KEY (ledger_key, old_id))`
+
 // ErrNewer means a store file has a schema that this binary does not know.
 var ErrNewer = errors.New("schema_newer: a store file has a newer schema version")
 
