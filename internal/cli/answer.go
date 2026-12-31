@@ -57,9 +57,12 @@ func (a *app) firstQuestion(paths []string, where string, value any) (*asked, er
 		if !slices.Contains(a.files, path) {
 			continue
 		}
-		rows, err := query(path, "SELECT id FROM questions WHERE "+where+order, value)
+		rows, err := query(path, "SELECT id, entry_id FROM questions WHERE "+where+order, value)
 		if err != nil {
 			return nil, err
+		}
+		if len(rows) > 0 && rows[0]["entry_id"] == nil {
+			return readPlain(path, rows[0]["id"])
 		}
 		if len(rows) > 0 {
 			return readQuestion(path, rows[0]["id"])
@@ -71,6 +74,9 @@ func (a *app) firstQuestion(paths []string, where string, value any) (*asked, er
 // closed reports a question that takes no answer: it is not open, or its entry
 // is neither proposed nor active.
 func (a *app) closed(q *asked) (bool, error) {
+	if q.plain() {
+		return q.status != "pending", nil
+	}
 	open, err := a.isOpen(q.status, q.oldID)
 	return !open || q.state != "proposed" && q.state != "active", err
 }
@@ -153,14 +159,15 @@ func (q *asked) popupShows(call owner.Asked, i int, strict bool) bool {
 		return false
 	}
 	shown := call.Questions[i]
-	if !strict {
-		return q.holds(shown.Question)
-	}
 	var labels []string
 	for _, o := range shown.Options {
 		labels = append(labels, owner.Flatten(o.Label))
 	}
-	return owner.Flatten(shown.Question) == owner.Flatten(q.text) && slices.Equal(labels, q.options)
+	same := slices.Equal(labels, q.options)
+	if !strict { // a question with no entry needs its labels too
+		return q.holds(shown.Question) && (same || !q.plain())
+	}
+	return owner.Flatten(shown.Question) == owner.Flatten(q.text) && same
 }
 
 // shown is step 5 of 4.11, and for a typed answer the first half of step 6:
@@ -226,7 +233,7 @@ type effect struct {
 	rest             []string  // the reasons still open
 	next             *question // and the question that asks them
 
-	// A level handler sets these.
+	// A level handler or a plain answer sets these.
 	before []target       // run before the file of the question: the target of a move (2.1)
 	write  editFunc       // the write in the file of the question; nil: entryWrites sets it
 	after  []target       // run after it: entries that the write archives in other files
@@ -439,10 +446,14 @@ func (a *app) answer(args []string) error {
 
 	// The log holds a choice only when it is one of the labels, never the words.
 	log := map[string]any{"chain": "", "question_id": "", "entry_id": "", "choice": "", "answer_source": ""}
-	refuse := func(reason string) error {
+	refuse := func(reason string, more ...map[string]any) error {
 		log["reason"] = reason
 		a.logEvent("answer", log)
-		if err := a.printJSON(map[string]string{"status": "refused", "reason": reason}); err != nil {
+		out := map[string]any{"status": "refused", "reason": reason}
+		for _, m := range more {
+			maps.Copy(out, m)
+		}
+		if err := a.printJSON(out); err != nil {
 			return err
 		}
 		return errRefused
@@ -538,7 +549,11 @@ func (a *app) answer(args []string) error {
 	var numbered bool
 	switch len(labels) {
 	case 0:
-		option, numbered = textrules.Choose(in.Words, q.options, q.num)
+		if q.plain() {
+			option = choosePlain(in.Words, q)
+		} else {
+			option, numbered = textrules.Choose(in.Words, q.options, q.num)
+		}
 	case 1:
 		option = labels[0]
 	}
@@ -553,8 +568,14 @@ func (a *app) answer(args []string) error {
 		return refuse("answer_mismatch")
 	}
 
+	var eff effect
 	var no refusal
-	eff, built, err := a.effectOf(q, option)
+	built := true
+	if q.plain() {
+		eff, err = a.plainEffect(q, option)
+	} else {
+		eff, built, err = a.effectOf(q, option)
+	}
 	switch {
 	case errors.As(err, &no):
 		return refuse(string(no))
@@ -568,12 +589,22 @@ func (a *app) answer(args []string) error {
 			return err
 		}
 	}
-	if err := a.entryWrites(q, &eff, option); err != nil {
-		return err
+	if !q.plain() {
+		if err := a.entryWrites(q, &eff, option); err != nil {
+			return err
+		}
 	}
 	w := write{claim: store.NewULID(a.now), chain: chain, quote: *quote, now: a.now.Format(logx.TimeFormat), in: in}
+	var full *levelFull
 	err = a.apply(q, eff, option, w)
 	switch {
+	case errors.As(err, &full):
+		ask, err := a.askLevelFull(full, q.entryID)
+		if err != nil {
+			return err
+		}
+		log["level"] = full.level.name
+		return refuse("level_full", map[string]any{"level": full.level.name, "ask": ask})
 	case errors.As(err, &no):
 		return refuse(string(no))
 	case err != nil:
@@ -600,6 +631,10 @@ func (a *app) applied(q *asked, eff effect, w write, log map[string]any) error {
 	}
 	out := map[string]any{"status": "applied", "question_id": q.id, "entry_id": q.entryID,
 		"transition": []string{q.state, eff.status}, "next_ask": next}
+	if q.plain() {
+		out["entry_id"] = nil
+		delete(out, "transition")
+	}
 	maps.Copy(out, eff.out)
 	return a.printJSON(out)
 }
@@ -710,7 +745,7 @@ func closeConflict(tx *sql.Tx, q *asked, how string, w write) error {
 }
 
 // apply is the cross-file write of 2.1: claim the owner input, apply in each
-// target file, finish. After a refusal nothing changed.
+// target file, finish. After a refusal or a full level nothing changed.
 func (a *app) apply(q *asked, eff effect, option string, w write) error {
 	common, err := store.OpenWrite(store.Path(a.home, "common"))
 	if err != nil {
@@ -739,8 +774,9 @@ func (a *app) apply(q *asked, eff effect, option string, w write) error {
 		if done > 0 { // no refusal: something changed
 			return fmt.Errorf("recovery finishes the claim: %v", err)
 		}
+		var full *levelFull
 		var no refusal
-		if errors.As(err, &no) {
+		if errors.As(err, &full) || errors.As(err, &no) {
 			if _, err := common.Exec("DELETE FROM consumed WHERE claim = ?", w.claim); err != nil {
 				return err
 			}
@@ -805,7 +841,7 @@ func (a *app) applyFiles(q *asked, eff effect, option string, w write) (done int
 	return done, nil
 }
 
-// inFile runs one target transaction with its applied row.
+// inFile runs one target transaction with its cap check and its applied row.
 func (a *app) inFile(t target, w write) error {
 	db, err := store.OpenWrite(t.path)
 	if err != nil {
@@ -818,7 +854,12 @@ func (a *app) inFile(t target, w write) error {
 	}
 	defer tx.Rollback()
 	w.at = a.clock() // read after the lock (F10-5)
-	if err := t.edit(tx, w); err != nil {
+	err = guardLevels(tx, t.path == store.Path(a.home, "common"), func() error { return t.edit(tx, w) })
+	var full *levelFull
+	if errors.As(err, &full) {
+		full.path = t.path
+	}
+	if err != nil {
 		return err
 	}
 	if _, err := tx.Exec("INSERT INTO applied (claim, ts) VALUES (?, ?)", w.claim, w.now); err != nil {
