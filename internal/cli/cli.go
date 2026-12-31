@@ -257,5 +257,6 @@ func (a *app) commands() map[string]func([]string) error {
 		"answer": a.answer, "migrate": a.migrateCmd, "changes": a.changes,
 		"install": a.install, "uninstall": a.uninstall, "doctor": a.doctor,
 		"job": a.job, "handoff": a.handoff, "recall": a.recall, "search": a.recall, "open": a.open, "brief": a.brief,
-		"statusline": a.statusline}
+		"statusline": a.statusline,
+		"end": a.end}
 }
