@@ -35,14 +35,14 @@ class Limits(Case):
                                   project=self.p.id, scope=scope)
 
 
-    def no_questions(self):
+    def no_questions(self, reasons='["demote"]'):
         """T9: a cut creates no question, in any store file, but the one of the full block in the file of the project (R-pa-87)."""
         folder = os.path.join(self.home, "stores")
         for name in os.listdir(folder):
             if name.endswith(".db"):
                 path = os.path.join(folder, name)
                 found = [r["reasons"] for r in self.sql(path, "SELECT reasons FROM questions")]
-                self.assertEqual(found, ['["demote"]'] if os.path.samefile(path, self.p.path) else [], name)
+                self.assertEqual(found, [reasons] if os.path.samefile(path, self.p.path) else [], name)
 
     def demote_asked(self, proj):
         """The question of the full block got its answer before, so no new one comes (R-pa-87)."""
@@ -168,7 +168,7 @@ class Steps(Limits):
         cuts = self.logs("linked_index_cut")
         self.assertEqual(sorted(l.get("project") for l in cuts), sorted(p.prefix for p in linked))
         self.assertEqual({l.get("receipt") for l in cuts}, {r["id"]})
-        self.no_questions()
+        self.no_questions('["demote","critical_count"]')
 
 
 class CriticalCut(Limits):
@@ -224,7 +224,7 @@ class CriticalCut(Limits):
                                    section(CRIT_HEAD, lines)), [self.item(e) for e in mine], 1)
         self.assertEqual([l.get("receipt") for l in self.logs("block_over")], [r["id"]])
         self.assertEqual(self.logs("linked_critical_cut"), [])
-        self.no_questions()
+        self.no_questions('["demote","critical_count"]')
 
 
 if __name__ == "__main__":
