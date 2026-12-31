@@ -15,9 +15,13 @@ import (
 
 // shownIDs are the ids that the "Also replaces" list of a question shows in
 // full. In a cut list, the part after the last comma can be a part of an id.
-func shownIDs(text string) (ids []string) {
+func shownIDs(text string) []string {
 	list := strings.TrimPrefix(alsoReplaces.FindString(text), `") Also replaces: `)
-	list = list[:max(strings.LastIndex(list, " [q:"), 0)]
+	return listIDs(list[:max(strings.LastIndex(list, " [q:"), 0)])
+}
+
+// listIDs are the ids of a list of a question, which can be cut.
+func listIDs(list string) (ids []string) {
 	parts := strings.Split(list, ",")
 	if strings.HasSuffix(list, ellipsis) {
 		parts = parts[:len(parts)-1]
@@ -45,12 +49,20 @@ func (a *app) filesOf(ids []string) (map[string][]string, error) {
 	return files, nil
 }
 
-// canReplace is true for an active entry that an entry with priority can take
-// the place of. A critical entry does not leave its level without the
-// leave_critical question (3.2), so it stays active.
-func canReplace(db store.Querier, id, priority string) (bool, error) {
-	rows, err := store.Rows(db, `SELECT 1 FROM entries WHERE id = ? AND status = 'active'
-		AND (priority <> 'critical' OR ? = 'critical')`, id, priority)
+// merged is the listed duplicates that the entry newID replaces.
+type merged struct {
+	newID, priority string
+	proposed        bool                // a proposed entry is replaced too
+	files           map[string][]string // the listed ids by file
+	live            map[string]string   // those that are replaced, with their file
+}
+
+// canReplace is true for an active entry that the new one can take the place of.
+// A critical entry does not leave its level without the leave_critical question
+// (3.2), so it stays active.
+func (m *merged) canReplace(db store.Querier, id string) (bool, error) {
+	rows, err := store.Rows(db, `SELECT 1 FROM entries WHERE id = ? AND (status = 'active' OR ? AND status = 'proposed')
+		AND (status <> 'active' OR priority <> 'critical' OR ? = 'critical')`, id, m.proposed, m.priority)
 	return len(rows) > 0, err
 }
 
@@ -64,74 +76,70 @@ func (a *app) mergeEffect(q *asked, option, priority string) (effect, error) {
 	}
 	e := effect{status: "active", priority: priority}
 	entry := writeEntry(q, e, option, false)
-	live := map[string]string{} // the listed ids that are active now, with their file
+	m := &merged{newID: q.entryID, priority: priority, files: files, live: map[string]string{}}
 	e.write = func(tx *sql.Tx, w write) error {
 		if err := entry(tx, w); err != nil {
 			return err
 		}
-		return linkActive(tx, q.entryID, priority, files, live, w)
+		return m.link(tx, w)
 	}
-	for _, path := range slices.Sorted(maps.Keys(files)) {
-		ids := files[path]
-		e.after = append(e.after, target{path, func(tx *sql.Tx, w write) error {
-			return archiveMerged(tx, q.entryID, priority, ids, live, w)
-		}})
-	}
-	e.done = func(w write) {
-		for _, ids := range files {
-			for _, id := range ids {
-				if _, ok := live[id]; ok {
-					a.logMoved(w, id, q.entryID)
-				}
-			}
-		}
-	}
+	e.after = m.targets()
+	e.done = func(w write) { a.logMerged(m, w) }
 	return e, nil
 }
 
-// linkActive writes the links row of each listed entry that the new one can
-// replace and adds it to live.
-func linkActive(tx *sql.Tx, newID, priority string, files map[string][]string, live map[string]string, w write) error {
-	for path, ids := range files {
+// link writes the links row of each listed entry that the new one can replace
+// and adds it to live.
+func (m *merged) link(tx *sql.Tx, w write) error {
+	for path, ids := range m.files {
 		db, err := store.OpenRead(path)
 		if err != nil {
 			return err
 		}
 		defer db.Close()
 		for _, id := range ids {
-			active, err := canReplace(db, id, priority)
+			ok, err := m.canReplace(db, id)
 			if err != nil {
 				return err
 			}
-			if !active {
+			if !ok {
 				continue
 			}
 			if _, err := tx.Exec("INSERT INTO links (from_id, to_id, type, created_at, source) VALUES (?, ?, 'replaces', ?, ?)",
-				newID, id, w.at.Format(logx.TimeFormat), "move:"+w.claim); err != nil {
+				m.newID, id, w.at.Format(logx.TimeFormat), "move:"+w.claim); err != nil {
 				return err
 			}
-			live[id] = path
+			m.live[id] = path
 		}
 	}
 	return nil
 }
 
-// archiveMerged archives each live entry of ids with moved_to = newID. Its
-// pending question becomes moot.
-func archiveMerged(tx *sql.Tx, newID, priority string, ids []string, live map[string]string, w write) error {
+// targets archive, in each file, the listed entries of that file.
+func (m *merged) targets() (out []target) {
+	for _, path := range slices.Sorted(maps.Keys(m.files)) {
+		ids := m.files[path]
+		out = append(out, target{path, func(tx *sql.Tx, w write) error { return m.archive(tx, ids, w) }})
+	}
+	return out
+}
+
+// archive archives each live entry of ids with moved_to = newID. Its pending
+// question becomes moot.
+func (m *merged) archive(tx *sql.Tx, ids []string, w write) error {
 	for _, id := range ids {
-		if _, ok := live[id]; !ok {
+		if _, ok := m.live[id]; !ok {
 			continue
 		}
-		active, err := canReplace(tx, id, priority)
+		ok, err := m.canReplace(tx, id)
 		if err != nil {
 			return err
 		}
-		if !active { // another command was first
+		if !ok { // another command was first
 			continue
 		}
 		move := store.Move{Old: id, Claim: w.claim, Chain: w.chain, Source: w.in.SourceID, Now: w.at}
-		if err := store.ArchiveOld(tx, move, newID); err != nil {
+		if err := store.ArchiveOld(tx, move, m.newID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE questions SET status = 'moot', answered_at = ?, answer_source = ?
@@ -140,6 +148,13 @@ func archiveMerged(tx *sql.Tx, newID, priority string, ids []string, live map[st
 		}
 	}
 	return nil
+}
+
+// logMerged logs each replaced entry.
+func (a *app) logMerged(m *merged, w write) {
+	for _, id := range slices.Sorted(maps.Keys(m.live)) {
+		a.logMoved(w, id, m.newID)
+	}
 }
 
 // logMoved writes the two log lines of one moved entry.
