@@ -30,7 +30,8 @@ const (
 // chatStart is what the start of a chat file says about the chat.
 type chatStart struct {
 	cwd, entrypoint, title, words string
-	human                         bool // a record with words has the origin of the owner
+	started                       string // the time of the first record
+	human                         bool   // a record with words has the origin of the owner
 }
 
 // readChatStart reads the first chatHeadBytes of a chat file. It stops early
@@ -54,14 +55,15 @@ func readChatStart(path, sid string) (c chatStart) {
 
 func (c *chatStart) add(line []byte, sid string) {
 	var r struct {
-		Type, Cwd, Entrypoint, AiTitle string
-		IsSidechain                    bool
-		Origin                         *struct{ Kind string }
+		Type, Cwd, Entrypoint, AiTitle, Timestamp string
+		IsSidechain                               bool
+		Origin                                    *struct{ Kind string }
 	}
 	if json.Unmarshal(line, &r) != nil || r.IsSidechain {
 		return
 	}
 	c.cwd = cmp.Or(c.cwd, r.Cwd)
+	c.started = cmp.Or(c.started, r.Timestamp)
 	if r.Type == "ai-title" {
 		c.title = cmp.Or(r.AiTitle, c.title)
 	}
@@ -103,7 +105,7 @@ func (a *app) newRestartLister() (*restartLister, error) {
 	if err != nil { // the install writes the defaults over a damaged config.json
 		rules = owner.DefaultRules(a.home)
 	}
-	rows, err := a.readQuery(store.Path(a.home, "common"), `SELECT s.sid, s.ended_at, s.interactive, s.cwd, p.name
+	rows, err := a.readQuery(store.Path(a.home, "common"), `SELECT s.sid, s.started_at, s.ended_at, s.interactive, s.cwd, p.name
 		FROM sessions s LEFT JOIN chat_projects c ON c.chain = s.chain AND c.role = 'primary'
 		LEFT JOIN projects p ON p.id = c.project_id`)
 	if err != nil {
@@ -117,13 +119,14 @@ func (a *app) newRestartLister() (*restartLister, error) {
 	return l, nil
 }
 
-// entry gives the list fields of an interactive main chat that did not end. The
-// store decides where it knows; else the rules of 4.3 read the chat file.
-func (l *restartLister) entry(path, sid string) (map[string]any, bool) {
+// entry gives the list fields of an interactive main chat that did not end, and
+// the time it started. The store decides where it knows; else the rules of 4.3
+// read the chat file.
+func (l *restartLister) entry(path, sid string) (fields map[string]any, started string, ok bool) {
 	known := l.sessions[sid]
 	interactive, decided := known["interactive"].(int64)
 	if known["ended_at"] != nil || decided && interactive == 0 {
-		return nil, false
+		return nil, "", false
 	}
 	start := readChatStart(path, sid)
 	stored, _ := known["cwd"].(string)
@@ -131,13 +134,14 @@ func (l *restartLister) entry(path, sid string) (map[string]any, bool) {
 	if !decided {
 		value, _ := l.rules.Hook(start.entrypoint, cwd, path)
 		if value == 0 || value == nil && !start.human {
-			return nil, false
+			return nil, "", false
 		}
 	}
 	name, _ := known["name"].(string)
+	first, _ := known["started_at"].(string)
 	return map[string]any{"sid": shownText(sid), "transcript": shownText(path),
 		"project": shownText(cmp.Or(name, l.folderName(cwd))),
-		"title":   owner.Cap(shownText(cmp.Or(start.title, start.words)), titleBytes)}, true
+		"title":   owner.Cap(shownText(cmp.Or(start.title, start.words)), titleBytes)}, cmp.Or(first, start.started), true
 }
 
 // folderName is the name of the project folder of a chat that the store gives
@@ -191,6 +195,12 @@ func (a *app) recentChats() ([]chatAge, error) {
 // captureRestartList gives the chats of the last 24 hours and, apart, the older
 // ones that may still be open.
 func (a *app) captureRestartList(reason string) (recent, older []map[string]any, err error) {
+	return a.chatList(func(string) string { return reason })
+}
+
+// chatList is that list with the reason that reasonOf gives for the start time
+// of a chat.
+func (a *app) chatList(reasonOf func(started string) string) (recent, older []map[string]any, err error) {
 	recent, older = []map[string]any{}, []map[string]any{}
 	chats, err := a.recentChats()
 	if err != nil {
@@ -201,11 +211,11 @@ func (a *app) captureRestartList(reason string) (recent, older []map[string]any,
 		return nil, nil, err
 	}
 	for _, c := range chats {
-		e, ok := l.entry(c.path, strings.TrimSuffix(filepath.Base(c.path), ".jsonl"))
+		e, started, ok := l.entry(c.path, strings.TrimSuffix(filepath.Base(c.path), ".jsonl"))
 		if !ok {
 			continue
 		}
-		e["idle_minutes"], e["reason"] = int(c.age/time.Minute), reason
+		e["idle_minutes"], e["reason"] = int(c.age/time.Minute), reasonOf(started)
 		if c.age > openAfter {
 			older = append(older, e)
 		} else {
