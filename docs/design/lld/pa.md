@@ -157,7 +157,7 @@ R-pa-29: When the owner runs the place script, the script shall build and check 
   - Check: `python3 tools/pa/test_place.py`
 
 
-R-pa-30: When the import runs, the program shall keep the numbers up to `num_floor` free for new 0.25 lines, and it shall put the ledger of a git worktree into the project of its repo. (LLD 2.2, 12.3, 12.5)
+R-pa-30: When the import runs, the program shall set `num_floor`, no new entry shall get a number up to it, so that these numbers stay free for new 0.25 lines, and it shall put the ledger of a git worktree into the project of its repo. (LLD 2.2, 12.3, 12.5)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_30(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_30(_|\()' internal`
 
@@ -626,7 +626,7 @@ R-pa-123: When the old entry of a conflict is an active critical entry, the prog
   - Check: `grep -rqE 'func TestR_pa_123(_|\()' internal`
 
 
-R-pa-124: When a project file has a `num_floor`, each new entry (a save, a handoff note, a guard line) shall get the next number above the floor and above each number of the file; the common file and a project file that no import made shall have no floor, so the first entry of such a file is `D1`; when a first import finds a taken number, the ledger line shall get a new number and `import_map` shall hold the pair. (LLD 2.2)
+R-pa-124: When a project file has a `num_floor`, each new entry (a save, a handoff note, a guard line) shall get the next number above the floor and above each number of the file; the common file shall have no floor, and a project file with no import shall have none until an import sets it, so the first entry of such a file is `D1`. (LLD 2.2)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_124(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_124(_|\()' internal`
 
@@ -646,7 +646,7 @@ R-pa-127: When `pa migrate run --delta` runs in a chat, the program shall refuse
   - Check: `grep -rqE 'func TestR_pa_127(_|\()' internal`
 
 
-R-pa-128: When the delta finds a ledger line with no import, it shall make a new entry with the mark `[imported, not reviewed]` and the number of the line; if another entry has that number, then the line shall get a new number and the output shall list the pair as `number_taken`; the output shall list the counts, the ids of the new rules and each line that is gone from the ledger. (LLD 12.5)
+R-pa-128: When the delta finds a ledger line with no import, it shall make a new entry with the mark `[imported, not reviewed]` and the number of the line; if another entry has that number, then the line shall get the next number above `num_floor` and above each number of the file, `import_map` shall hold the pair and the output shall list it as `number_taken`; for a new ledger the delta shall set `num_floor` before it gives a new number; the output shall list the counts, the ids of the new rules and each line that is gone from the ledger. (LLD 12.5)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_128(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_128(_|\()' internal`
 
@@ -913,7 +913,7 @@ R-pa-181: When an answer moves an entry, the result shall hold the old id as `en
   - Check: `go test ./internal/... -count=1 -run 'R_pa_181(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_181(_|\()' internal`
 
-R-pa-182: When the free-text answer of a pop-up is over 2,000 bytes or over 30 lines, or an input of the owner holds the fixed first line of a handoff prompt with another letter case or other white space, the program shall treat that input as pasted text; `pa save` shall take no quote of a rule from it, and `pa answer` shall refuse it with `quote_in_paste` and shall leave the question pending; an answer that is a label of the pop-up shall never count as pasted text. (LLD 4.3, 4.11)
+R-pa-182: When the free-text answer of a pop-up is over 2,000 bytes or over 30 lines, or an input of the owner holds the fixed first line of a handoff prompt with another letter case or other white space, the program shall treat that input as pasted text and shall print no handoff reminder for it; `pa save` shall take no quote of a rule from it, and `pa answer` shall refuse it with `quote_in_paste` and shall leave the question pending; an answer that is a label of the pop-up shall never count as pasted text. (LLD 4.3, 4.11, 5.4)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_182(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_182(_|\()' internal`
 

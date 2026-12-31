@@ -183,7 +183,7 @@
   },
   {
    "id": "s7-moved-follow",
-   "title": "Readers and answers follow moved_to; one bad claim stops no other recovery",
+   "title": "Readers and answers follow moved_to; pasted text in a pop-up decides nothing",
    "refs": [
     "R-pa-9",
     "R-pa-70",
@@ -197,7 +197,8 @@
     "internal/cli/deferred.go",
     "internal/cli/show.go",
     "internal/store/recover.go",
-    "internal/owner/record.go"
+    "internal/owner/record.go",
+    "internal/cli/prompt.go"
    ],
    "needs": [
     "s7-caps-plain",
@@ -206,7 +207,7 @@
     "s7-prompt-rules"
    ],
    "why": "Four lines more: what `pa show` prints, the new id in the answer of a move, the rules of a conflict whose old entry moved, and pasted text in a pop-up answer.",
-   "est": 390
+   "est": 400
   },
   {
    "id": "s7-link-answer",
@@ -691,7 +692,7 @@
   },
   {
    "id": "s9-import-floor",
-   "title": "The number floor of each project file, seen lines, one project for all worktrees",
+   "title": "The number floor of an imported project file, seen lines, one project for all worktrees",
    "refs": [
     "R-pa-30",
     "R-pa-124",
@@ -705,7 +706,7 @@
     "internal/cli/migrateroot.go"
    ],
    "needs": [],
-   "est": 420
+   "est": 380
   },
   {
    "id": "s9-delta-new",
