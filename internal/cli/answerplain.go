@@ -35,7 +35,7 @@ var plainAnswers = map[string]plainAnswer{
 // listWords are the words of the list options, in each question that has them (4.11).
 func listWords(label string) []string {
 	switch label {
-	case "Show me the list", "Show me the numbers":
+	case "Show me the list":
 		return []string{"yes", "ok", "okay", "show me", "list"}
 	case "Not now":
 		return []string{"no", "not now", "later"}
@@ -161,8 +161,7 @@ func choosePlain(words string, q *asked) string {
 			option, found[p.option] = p.option, true
 		}
 	}
-	negative := option == "Not now" || option == "Do not link"
-	if len(found) != 1 || !negative && textrules.Negative(w) {
+	if len(found) != 1 || option != "Not now" && textrules.Negative(w) {
 		return ""
 	}
 	return option
