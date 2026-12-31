@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
@@ -25,5 +26,11 @@ func TestR_pa_4_PastedHandoffPromptPrintsNoReminder(t *testing.T) {
 		if got := len(head) == 1 && head[0].text == handoffReminder; got != reminded || len(head) > 1 {
 			t.Errorf("%q: %v", input, head)
 		}
+	}
+}
+
+func TestR_pa_4_AHandoffPromptStartsWithTheLineOfThePasteTest(t *testing.T) {
+	if got := (note{title: "Finish the parser"}).prompt("AB-D2", "ab"); !strings.HasPrefix(got, owner.HandoffLine) {
+		t.Error(got)
 	}
 }

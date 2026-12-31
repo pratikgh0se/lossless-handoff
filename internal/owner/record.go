@@ -126,6 +126,9 @@ func Popup(sid, chain, toolUseID string, asked Asked, now time.Time) []store.Rec
 		encoded, _ := json.Marshal(labels) // strings always encode
 		r := input(fmt.Sprintf("popup:%s:%d", toolUseID, i), sid, chain, "popup", words, now)
 		r.Payload["question"], r.Payload["labels"] = strings.Join(question, "\n"), string(encoded)
+		if strings.Contains(answer, HandoffLine) {
+			r.Payload["paste_suspect"] = 1
+		}
 		out = append(out, r)
 	}
 	return out
