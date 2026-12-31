@@ -61,8 +61,8 @@ func waitingHome(t *testing.T) string {
 	return home
 }
 
-// openWork reports the spool files and the claimed rows of a home.
-func openWork(t *testing.T, home string) string {
+// writeOpenWork reports the spool files and the claimed rows of a home.
+func writeOpenWork(t *testing.T, home string) string {
 	t.Helper()
 	spool := snapshot(t, filepath.Join(home, "spool"))
 	delete(spool, filepath.Join(home, "spool")) // the folder itself
@@ -114,16 +114,16 @@ func TestR_pa_18_StatuslineWritesNothing(t *testing.T) {
 
 func TestR_pa_18_ReadCommandsReplayAndRecoverNothing(t *testing.T) {
 	home := waitingHome(t)
-	before := openWork(t, home)
+	before := writeOpenWork(t, home)
 	for _, args := range [][]string{{"list", "--project", "AB"}, {"show", "AB-D1"}, {"ask", "q1"}} {
 		mdRun(t, args...)
-		if after := openWork(t, home); after != before {
+		if after := writeOpenWork(t, home); after != before {
 			t.Fatalf("pa %v: before %s, after %s", args, before, after)
 		}
 	}
 	// The same home has work that a write process takes.
 	mdRun(t, "nightly", "--no-backup")
-	if after := openWork(t, home); after != "map[] []" {
+	if after := writeOpenWork(t, home); after != "map[] []" {
 		t.Fatalf("the fixture has no live work: %s", after)
 	}
 }
