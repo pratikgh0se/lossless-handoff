@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -79,16 +80,36 @@ func copyParts(tx *sql.Tx, src Querier, old, id string) error {
 }
 
 // ArchiveOld archives the moved entry with moved_to = id, in the transaction of
-// its file. It closes no conflict.
+// its file.
 func ArchiveOld(tx *sql.Tx, m Move, id string) error {
+	changed, err := archiveEdge(tx, edge{m.Old, id, m.Chain, m.Source, m.Now.Format(logx.TimeFormat)})
+	if err == nil && !changed {
+		err = fmt.Errorf("move %s: the entry is not live", m.Old)
+	}
+	return err
+}
+
+// edge is the archive edge of a move: old goes to moved_to = id.
+type edge struct {
+	old, id, chain, source any
+	at                     string
+}
+
+// archiveEdge archives an active or proposed entry and reports whether it did.
+// It closes no conflict.
+func archiveEdge(tx *sql.Tx, e edge) (bool, error) {
 	var kind, text, why, priority string
 	var rev int
-	if err := tx.QueryRow("SELECT kind, text, why, priority, rev FROM entries WHERE id = ?", m.Old).
-		Scan(&kind, &text, &why, &priority, &rev); err != nil {
-		return err
+	err := tx.QueryRow(`SELECT kind, text, why, priority, rev FROM entries
+		WHERE id = ? AND status IN ('active', 'proposed')`, e.old).Scan(&kind, &text, &why, &priority, &rev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
 	}
-	_, err := tx.Exec(`UPDATE entries SET status = 'archived', hold = 0, moved_to = ?, changed_at = ?,
-		changed_chain = ?, status_source = ?, content_hash = ? WHERE id = ?`, id, m.Now.Format(logx.TimeFormat),
-		m.Chain, m.Source, ContentHash(kind, text, why, priority, "archived", 0, rev), m.Old)
-	return err
+	if err != nil {
+		return false, err
+	}
+	_, err = tx.Exec(`UPDATE entries SET status = 'archived', hold = 0, moved_to = ?, changed_at = ?,
+		changed_chain = ?, status_source = ?, content_hash = ? WHERE id = ?`, e.id, e.at, e.chain, e.source,
+		ContentHash(kind, text, why, priority, "archived", 0, rev), e.old)
+	return err == nil, err
 }

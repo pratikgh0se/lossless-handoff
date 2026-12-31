@@ -30,6 +30,31 @@ func (w *seamWorld) move() map[string]any {
 	return w.answer("Q2", "Only this project", "Only this project")
 }
 
+// movedID is the id of the new entry of the move.
+func (w *seamWorld) movedID() string {
+	w.t.Helper()
+	return w.count(w.ab, "SELECT from_id AS v FROM links WHERE to_id = 'ALL-D4'")
+}
+
+// logged counts the move and status lines of the move of ALL-D4 to id.
+func logged(t *testing.T, id string) (moves, statuses int) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(os.Getenv("PA_HOME"), "logs", "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		both := strings.Contains(line, `"ALL-D4"`) && strings.Contains(line, `"`+id+`"`)
+		if both && strings.Contains(line, `"ev":"move"`) {
+			moves++
+		}
+		if both && strings.Contains(line, `"ev":"status"`) && strings.Contains(line, `"field":"moved_to"`) {
+			statuses++
+		}
+	}
+	return moves, statuses
+}
+
 // targetEntry adds an entry to the file at path.
 func (w *seamWorld) targetEntry(path string, num int, status, text string) {
 	w.t.Helper()
@@ -46,8 +71,8 @@ func (w *seamWorld) targetEntry(path string, num int, status, text string) {
 func TestR_pa_64_TheEntryMovesIntoTheProjectFile(t *testing.T) {
 	w := moveWorld(t)
 	got := w.move()
-	id := fmt.Sprint(got["new_id"])
-	if got["status"] != "applied" || !strings.HasPrefix(id, "AB-D") {
+	id := w.movedID()
+	if got["status"] != "applied" || got["new_id"] != nil || !strings.HasPrefix(id, "AB-D") {
 		t.Fatal(got)
 	}
 	row := w.count(w.ab, fmt.Sprintf(`SELECT concat_ws('|', status, kind, text, why, priority, trust, labels, origin,
@@ -75,7 +100,7 @@ func TestR_pa_64_AFlaggedEntryGetsTheAnswerAsASource(t *testing.T) {
 	w.exec(w.common, `UPDATE entries SET trust = 'claude' WHERE id = 'ALL-D4'`)
 	w.exec(w.common, `UPDATE questions SET reasons = '["all","flag"]' WHERE id = 'Q2'`)
 	got := w.move()
-	id := fmt.Sprint(got["new_id"])
+	id := w.movedID()
 	row := w.count(w.ab, fmt.Sprintf(`SELECT trust || '|' || (SELECT count(*) FROM sources WHERE entry_id = e.id) AS v
 		FROM entries e WHERE id = '%s'`, id))
 	if got["status"] != "applied" || row != "owner|2" {
@@ -112,11 +137,20 @@ func TestR_pa_65_AKillBetweenTheWritesIsRecovered(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PA_NOW", now.Add(31*time.Second).Format(time.RFC3339))
+	if moves, statuses := logged(t, w.movedID()); moves != 0 || statuses != 0 {
+		t.Fatal(moves, statuses)
+	}
 	w.answer("Q1", "Save", "never said") // any write command recovers first
 	old = w.count(w.common, "SELECT status || '|' || moved_to AS v FROM entries WHERE id = 'ALL-D4'")
 	id := w.count(w.ab, "SELECT from_id AS v FROM links WHERE to_id = 'ALL-D4'")
 	if old != "archived|"+id || w.count(w.common, "SELECT state AS v FROM consumed") != "done" {
 		t.Fatal(old, id, w.rows())
+	}
+	for range 2 { // the second recovery logs nothing more
+		if moves, statuses := logged(t, id); moves != 1 || statuses != 1 {
+			t.Fatal(moves, statuses)
+		}
+		w.answer("Q1", "Save", "never said")
 	}
 }
 
@@ -161,26 +195,13 @@ func TestR_pa_65_DoNotSaveCannotWinBetweenTheWrites(t *testing.T) {
 func TestR_pa_66_LogLinesAndNoImportMark(t *testing.T) {
 	w := moveWorld(t)
 	w.exec(w.common, "UPDATE entries SET origin = 'migration', imported_unverified = 1 WHERE id = 'ALL-D4'")
-	got := w.move()
-	id := fmt.Sprint(got["new_id"])
-	data, err := os.ReadFile(filepath.Join(os.Getenv("PA_HOME"), "logs", "events.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var moves, statuses int
-	for _, line := range strings.Split(string(data), "\n") {
-		both := strings.Contains(line, `"ALL-D4"`) && strings.Contains(line, `"`+id+`"`)
-		if strings.Contains(line, `"ev":"move"`) && both {
-			moves++
-		}
-		if strings.Contains(line, `"ev":"status"`) && strings.Contains(line, `"field":"moved_to"`) && both {
-			statuses++
-		}
-	}
+	w.move()
+	id := w.movedID()
+	moves, statuses := logged(t, id)
 	unreviewed := w.count(w.ab, fmt.Sprintf("SELECT %s FROM entries WHERE id = '%s'",
 		strings.Replace(unreviewedCol, "AS unreviewed", "AS v", 1), id))
 	if moves != 1 || statuses != 1 || unreviewed != "0" {
-		t.Fatal(moves, statuses, unreviewed, string(data))
+		t.Fatal(moves, statuses, unreviewed)
 	}
 }
 

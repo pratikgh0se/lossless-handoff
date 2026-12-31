@@ -21,19 +21,17 @@ func (a *app) onlyThisProject(q *asked, _ string) (effect, bool, error) {
 		return effect{}, false, err
 	}
 	newID := ""
-	out := map[string]any{}
 	move := func(w write) store.Move {
 		return store.Move{Old: q.entryID, Status: "active", ProjectID: p.ID, Claim: w.claim, Chain: w.chain,
 			Source: w.in.SourceID, Now: w.at}
 	}
 	path := store.Path(a.home, p.Key)
-	return effect{status: "active", priority: q.priority, out: out,
+	return effect{status: "active", priority: q.priority,
 		before: []target{{path, func(tx *sql.Tx, w write) (err error) {
 			if err := a.moveClash(tx, q, path); err != nil {
 				return err
 			}
 			newID, err = a.copyInto(tx, q, move(w), w)
-			out["new_id"] = newID
 			return err
 		}}},
 		write: func(tx *sql.Tx, w write) error { return store.ArchiveOld(tx, move(w), newID) },
