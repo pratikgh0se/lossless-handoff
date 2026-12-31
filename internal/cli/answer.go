@@ -368,7 +368,7 @@ func (a *app) storedParts(q *asked, flagged bool) (p questionParts, err error) {
 	if quote != "" {
 		_, flags = follows(quote, q.body, in.tokens)
 	}
-	dup, against, err := a.mdLines(in, info, q.path == store.Path(a.home, "common"))
+	dup, against, err := a.mdLines(in, info, q.path == store.Path(a.home, "common"), os.ReadFile)
 	if err != nil {
 		return p, err
 	}

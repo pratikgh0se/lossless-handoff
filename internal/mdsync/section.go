@@ -84,8 +84,12 @@ func (f File) Check() Result {
 	if err != nil {
 		return Result{State: WriteFailed, Err: err}
 	}
-	if _, ok := rebuild(data, f.Entries); !ok {
+	b, ok := rebuild(data, f.Entries)
+	if !ok {
 		return Result{State: MarkersBad}
+	}
+	if len(b.data) > maxSize {
+		return Result{State: WriteFailed, Err: errTooBig}
 	}
 	return Result{}
 }

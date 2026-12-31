@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/mdsync"
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
@@ -124,7 +124,7 @@ func nearest(cands []candidate, kind string, tokens []string, vec []float32) *ra
 }
 
 // mdPath is the path of the md_files row of the project, "" with no row.
-type projectInfo struct{ root, name, md, mdPath string }
+type projectInfo struct{ root, name, prefix, md, mdPath string }
 
 func (a *app) projectInfo(id int64) (p projectInfo, err error) {
 	db, err := store.OpenRead(store.Path(a.home, "common"))
@@ -132,7 +132,7 @@ func (a *app) projectInfo(id int64) (p projectInfo, err error) {
 		return p, err
 	}
 	defer db.Close()
-	err = db.QueryRow("SELECT root, name, COALESCE(md_file, '') FROM projects WHERE id = ?", id).Scan(&p.root, &p.name, &p.md)
+	err = db.QueryRow("SELECT root, name, prefix, COALESCE(md_file, '') FROM projects WHERE id = ?", id).Scan(&p.root, &p.name, &p.prefix, &p.md)
 	p.name = owner.Clean(p.name)
 	if err != nil {
 		return p, err
@@ -183,9 +183,19 @@ func mdFiles(home string, p projectInfo, common bool) []string {
 	return files
 }
 
+// readMD gives the bytes of an md file for a save or a start block. A file that
+// is not usable is logged and has no lines (10.4).
+func (a *app) readMD(path, project string) []byte {
+	data, err := mdsync.ReadText(path)
+	if err != nil {
+		a.logEvent("md_not_read", map[string]any{"file": path, "project": project, "message": err.Error()})
+	}
+	return data
+}
+
 // mdLines is the text check of 4.7 on the unmarked lines of the user section
-// and, for a project target, of its section.
-func (a *app) mdLines(in *stored, p projectInfo, common bool) (dup, against *mdLine, err error) {
+// and, for a project target, of its section. read gives the bytes of a file.
+func (a *app) mdLines(in *stored, p projectInfo, common bool, read func(string) ([]byte, error)) (dup, against *mdLine, err error) {
 	home, err := paths.ClaudeHome()
 	if err != nil {
 		return nil, nil, err
@@ -194,7 +204,7 @@ func (a *app) mdLines(in *stored, p projectInfo, common bool) (dup, against *mdL
 	neg := textrules.Negative(in.args.text)
 	ruled := in.args.kind == "rule" || in.args.kind == "decision"
 	for _, f := range files {
-		data, err := os.ReadFile(f)
+		data, err := read(f)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
