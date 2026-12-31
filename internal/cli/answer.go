@@ -486,9 +486,9 @@ func (a *app) answer(args []string) error {
 	if closed {
 		return refuse("question_closed")
 	}
-	// 2: wrong_chain.
+	// 2: wrong_chain. A question of a dead chain (4.10) is open to each chat (4.11 step 2).
 	if q.chain != nil && q.chain != chain {
-		dead, err := a.deadChain(q.chain)
+		dead, err := a.goneChain(q.chain)
 		if err != nil {
 			return err
 		}
