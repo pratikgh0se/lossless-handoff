@@ -185,3 +185,27 @@ func TestR_pa_140_KeepsFourteenSets(t *testing.T) {
 		t.Errorf("15 sets: %v", got)
 	}
 }
+
+// A store that was cut to nothing is in the older sets only: they stay, and the
+// owner words stay too.
+func TestR_pa_140_StoreWithNoSchemaRemovesNothing(t *testing.T) {
+	home := nightHome(t)
+	for n := range setsKept {
+		if err := os.MkdirAll(filepath.Join(home, "backups", fmt.Sprintf("202611%02dT100000Z", n+1)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, "stores", "cut.db"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := nightApp(t, home).nightly(nil); err == nil || !strings.Contains(err.Error(), "cut.db holds no schema") {
+		t.Fatal(err)
+	}
+	names := backupNames(t, home)
+	if len(names) != setsKept+1 || !slices.Contains(names, nightTS) {
+		t.Error(names)
+	}
+	if got := nightWords(t, store.Path(home, "common")); got != nightAll {
+		t.Error(got)
+	}
+}

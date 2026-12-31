@@ -3,6 +3,7 @@ package cli
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -43,7 +44,7 @@ func (a *app) backupStores() (done bool, err error) {
 		return false, err
 	}
 	if err := a.newSet(dir); err != nil {
-		return false, err
+		return false, err // no old set goes: one can hold what the new one lacks
 	}
 	// old does not hold the new set, so that one stays also when the clock was set back.
 	for _, name := range old[:max(0, len(old)-(setsKept-1))] {
@@ -85,8 +86,14 @@ func nightSets(dir string) ([]string, error) {
 }
 
 // newSet writes the set under a partial name and renames it when it holds a copy
-// of each store file.
+// of each store file that can be read. A store file with no schema, such as one
+// that was cut to 0 bytes, gives an error after the set is made.
 func (a *app) newSet(dir string) error {
+	// Before the store files, so that one that a hook makes now is not missed below.
+	all, err := os.ReadDir(filepath.Join(a.home, "stores"))
+	if err != nil {
+		return err
+	}
 	// Listed again: a hook can have made a store file during this run.
 	files, err := store.Files(a.home, a.logEvent)
 	if err != nil {
@@ -106,11 +113,17 @@ func (a *app) newSet(dir string) error {
 	if err := syncPath(tmp); err != nil {
 		return err
 	}
+	var damaged error
+	for _, e := range all {
+		if filepath.Ext(e.Name()) == ".db" && !slices.Contains(files, filepath.Join(a.home, "stores", e.Name())) {
+			damaged = errors.Join(damaged, fmt.Errorf("%s holds no schema", e.Name()))
+		}
+	}
 	ts := a.now.Format("20060102T150405Z")
 	name := filepath.Join(dir, ts)
 	for n := 2; ; n++ {
 		if _, err := os.Lstat(name); errors.Is(err, fs.ErrNotExist) {
-			return errors.Join(os.Rename(tmp, name), syncPath(dir))
+			return errors.Join(os.Rename(tmp, name), syncPath(dir), damaged)
 		} else if err != nil {
 			return err
 		}
