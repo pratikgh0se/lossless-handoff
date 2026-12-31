@@ -1002,6 +1002,7 @@ func (a *app) entriesStay(q *asked, conflict string) error {
 	if err != nil {
 		return err
 	}
+	a.files = files // the checks after this one see that file too
 	touched := []any{q.entryID}
 	if conflict == "use_new" { // the old entry too: its copy must not stay live
 		touched = append(touched, q.oldID)
@@ -1020,7 +1021,6 @@ func (a *app) entriesStay(q *asked, conflict string) error {
 	}
 	// A move that ended since q was read left no claim: follow again, and after the
 	// claims, because recovery can finish a move at any time.
-	a.files = files
 	id, err := store.FollowMoved(fmt.Sprint(q.oldID), a.queryAll)
 	if err != nil {
 		return err
