@@ -16,7 +16,7 @@ import (
 const xwAnswered = "2026-12-02T10:00:00.000Z"
 
 // xwRecord is swRecord with keys of a capture install that must stay.
-const xwRecord = `{"version":1,"mode":"capture","installed_at":"2026-12-01T12:00:00.000Z","backup":"/b/s.json",` +
+const xwRecord = `{"version":1,"mode":"capture","installed_at":"2026-12-01T12:00:00.000Z","backup":"/b/s.json","pa":"/opt/pa/pa",` +
 	`"added":[{"event":"Stop"}]}`
 
 type xwEnv struct {
@@ -98,7 +98,7 @@ func xwRefused(t *testing.T, x xwEnv, qid, reason string) string {
 
 func xwRuns(t *testing.T, qid string) {
 	t.Helper()
-	if code, out := xwConfirm(qid); code != 0 || !strings.Contains(out, `"status":"switching"`) {
+	if code, out := xwConfirm(qid); code != 0 || !strings.Contains(out, `"status":"applied"`) {
 		t.Fatalf("exit %d %s", code, out)
 	}
 }
@@ -297,7 +297,7 @@ func TestR_pa_164_BackupsRecordModeAndAnswer(t *testing.T) {
 		Status  string
 		Backups switchBackup
 	}
-	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || got.Status != "switching" {
+	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || got.Status != "applied" {
 		t.Fatalf("exit %d %s", code, out)
 	}
 	b := got.Backups
@@ -322,8 +322,8 @@ func TestR_pa_164_BackupsRecordModeAndAnswer(t *testing.T) {
 		cfg["mode"] != "live" || cfg["own_key"] != "kept" || cfg["weekly_limit_tokens"] != float64(7) {
 		t.Fatal(cfg, err)
 	}
-	if xwUsed(t, x) != 1 || xwFiles(x)[0] != settings {
-		t.Fatal("answer not used, or settings.json changed")
+	if xwUsed(t, x) != 1 {
+		t.Fatal("answer not used")
 	}
 	if code, out := xwConfirm(qid); code != exitRefused || !strings.Contains(out, `"already_live"`) {
 		t.Fatalf("second run: exit %d %s", code, out)
@@ -345,7 +345,7 @@ func xwCheckRecord(t *testing.T, x xwEnv, b switchBackup, statusLine string) {
 		}
 	}
 	backups := map[string]any{"settings": b.Settings, "config": b.Config, "stores": b.Stores}
-	if rec["state"] != "switching" || rec["switched_at"] != xwAnswered || rec["status_line_before"] != statusLine ||
+	if rec["state"] != "live" || rec["switched_at"] != xwAnswered || rec["status_line_before"] != statusLine ||
 		!reflect.DeepEqual(rec["switch_backups"], backups) {
 		t.Fatalf("record %v", rec)
 	}
@@ -444,7 +444,7 @@ func TestR_pa_164_OneAnswerGivesOneRunAlsoAtTheSameMoment(t *testing.T) {
 	}
 	got := []string{<-out, <-out}
 	slices.Sort(got)
-	if !strings.Contains(got[0], `"switching"`) || !strings.Contains(got[1], `"already_live"`) || xwUsed(t, x) != 1 {
+	if !strings.Contains(got[0], `"applied"`) || !strings.Contains(got[1], `"already_live"`) || xwUsed(t, x) != 1 {
 		t.Fatal(got)
 	}
 	sets, err := filepath.Glob(filepath.Join(x.home, "backups", "config-*.json"))
