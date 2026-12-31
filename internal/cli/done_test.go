@@ -232,3 +232,26 @@ func TestR_pa_25_SharedNumberNeedsThePrefix(t *testing.T) {
 	w.input("prompt:q1", "typed", "D2 done", "", 0)
 	refusedNote(t, home, "ambiguous_owner_words", "done", "AB-D2", "--quote", "D2 done")
 }
+
+// The project of the note is not in the scope set, so the short form could mean
+// a note of another project.
+func TestR_pa_25_NoteOutsideTheScopeSetNeedsThePrefix(t *testing.T) {
+	w, home := ownerNote(t)
+	w.exec(w.common, "DELETE FROM chat_projects")
+	w.input("prompt:q1", "typed", "D2 done", "", 0)
+	refusedNote(t, home, "ambiguous_owner_words", "done", "AB-D2", "--quote", "D2 done")
+	w.input("prompt:q2", "typed", "AB-D2 done", "", 0)
+	if code, out, errs := noteRun("done", "AB-D2", "--quote", "AB-D2 done"); code != 0 {
+		t.Fatal(code, out, errs)
+	}
+	wantClosed(t, home, "c1", "prompt:q2")
+}
+
+func TestR_pa_25_NoteInTheScopeSetTakesTheShortForm(t *testing.T) {
+	w, home := ownerNote(t)
+	w.input("prompt:q1", "typed", "D2 done", "", 0)
+	if code, out, errs := noteRun("done", "AB-D2", "--quote", "D2 done"); code != 0 {
+		t.Fatal(code, out, errs)
+	}
+	wantClosed(t, home, "c1", "prompt:q1")
+}

@@ -251,7 +251,8 @@ func (a *app) doneCommand(o noteOrder) (c textrules.Command, err error) {
 		}
 		holding += min(len(rows), 1)
 	}
-	c.Shared = holding > 1
+	// A note of a project outside the scope set needs its prefix too.
+	c.Shared = holding > 1 || !slices.ContainsFunc(scope, func(p scoped) bool { return p.prefix == o.prefix })
 	return c, nil
 }
 
