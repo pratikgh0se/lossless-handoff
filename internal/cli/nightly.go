@@ -22,7 +22,7 @@ const spoolLimit = 200
 const purgeDays = 30
 
 // skippedParts are the nightly parts (G.1) that this stage does not build.
-var skippedParts = []string{"delivery_check", "view_refresh"}
+var skippedParts = []string{"view_refresh"}
 
 type nightStep struct {
 	name string
@@ -80,6 +80,8 @@ func (a *app) nightSteps(backup bool, backedUp *bool) []nightStep {
 			}
 			return err
 		}},
+		// After the replay, so that a receipt that waited in the spool is checked too.
+		{"delivery_check", a.deliveryCheck},
 		{"md_sync", a.syncMD},
 		{"level_sweep", a.levelSweep},
 		// After the replay, so that a record that waited in the spool is purged too.
