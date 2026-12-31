@@ -15,20 +15,56 @@ import (
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 )
 
+// The parts of a command in front of pa (11.5 layer 3).
+const (
+	assignWord = "[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*\"|'[^'\n]*'|[^\\s;&|(`\"'])*"
+	pathPrefix = "(?:[^\\s;&|(`\"'<>]*/)?"
+	noBare     = "\\s;&|(`\"'<>" // the signs that no bare word holds
+	wordValue  = "[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|[^" + noBare + "])+"
+	// The words in front of a file that a command writes.
+	writeSign = `(?:>(?:>|\|)?\s*|\btee\s+(?:-\S+\s+)*)`
+	// The options of a shell in front of its text. One of them holds c.
+	shellOption = "(?:[ \t]+(?:[-+][A-Za-z]*[oO][ \t]+[a-z_]+|--(?:rcfile|init-file)" + wordValue + "|[-+][A-Za-z-]+))*"
+	shellGiven  = shellOption + "[ \t]+-[A-Za-z]*c[A-Za-z]*(?:[ \t]+pipefail)?" + shellOption
+)
+
+// optionWords matches the options of a wrapper word. taking are the letters of
+// those with a value, as in wrappers; never are letters of no option.
+func optionWords(taking, never string) string {
+	return "-(?:[^" + taking + never + noBare + "][^" + noBare + "]*)?|-[" + taking + "](?:[^" + noBare + "]+|" + wordValue + ")"
+}
+
+var (
+	envWord = pathPrefix + "env(?:[ \t]+(?:" + assignWord + "|" + optionWords("uPC", "S") + "))*"
+	// A word that runs the words after it, with its options. env -S runs the
+	// words of its value.
+	wrapperWord = "(?:" + envWord + "|" + pathPrefix + "(?:command(?:[ \t]+-[p-])*|nohup|exec(?:[ \t]+(?:" + optionWords("a", "") +
+		"))*|time(?:[ \t]+(?:" + optionWords("fo", "") + "))*|xargs(?:[ \t]+(?:" + optionWords("nIPLsEJRSda", "") + "))*))"
+	envText = envWord + "[ \t]+-S[ \t]*[\"']?[ \t]*"
+)
+
 // The patterns of the PreToolUse guard (11.5 layer 3).
 var (
 	// A command position is the text start or the place after one of these.
-	commandStart = regexp.MustCompile("^|[;&|(`\n\r]")
+	commandStart = regexp.MustCompile("[;&|(`\n\r]|^")
 	// Only blanks before the command: a line end is a position of its own.
-	paCommand = regexp.MustCompile("^[ \t]*((?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*\"|'[^'\n]*'|[^\\s;&|(`\"'])*[ \t]+)*)" +
-		"(?:[^\\s;&|(`\"'<>]*/)?(?:pa\\s+(?:act|hook)|plotarmor\\s+act)(?:\\s|$)")
+	// Group 1 holds the words in front, group 2 the sign after pa hook; group 3
+	// is set for a shell with -c.
+	paCommand = regexp.MustCompile("^[ \t]*(?:(?:if|then|elif|else|while|until|do|!|\\{)[ \t]+)*((?:(?:" + assignWord + "|" + wrapperWord + ")[ \t]+|" + envText + ")*)" + pathPrefix +
+		"(?:(?:pa|plotarmor)\\s+(?:act|hook)([\\s;&|()`<>]|$)|((?:sh|bash|zsh)" + shellGiven + "[ \t]+))")
+	// One shell word, its quoted parts, and an escape inside double quotes.
+	shellWord    = regexp.MustCompile("^(?:'[^']*'|\"(?:\\\\[\\s\\S]|[^\"\\\\])*\"|\\\\[\\s\\S]|[^\\s;&|<>()'\"\\\\])+")
+	shellQuoting = regexp.MustCompile("'[^']*'|\"(?:\\\\[\\s\\S]|[^\"\\\\])*\"|\\\\[\\s\\S]")
+	quotedEscape = regexp.MustCompile("\\\\([$`\"\\\\])")
 	// `pa migrate` with the argument run in any position (rule pa_command). No
 	// PA_HOME value makes an exception, and a line end ends the command.
 	paMigrateRun = regexp.MustCompile("(?:^|[;&|(`\n\r])[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*\"|'[^'\n]*'|\\$\\([^()\n]*\\)|`[^`\n]*`|[^\\s;&|(`\"'])*[ \t]+)*" +
 		"(?:[^\\s;&|(`\"'<>]*/)?pa[ \t]+migrate(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|[^\\s;&|()`\"'])+)*?[ \t]+run(?:[\\s;&|()`<>]|$)")
-	paHomeWord    = regexp.MustCompile(`(?:^|\s)PA_HOME=("[^"]*"|'[^']*'|\S*)`)
+	// The words in front of a command, each from its start: -u NAME, NAME=value or another word.
+	frontWords    = regexp.MustCompile("(?:-u[ \t]+[A-Za-z_][A-Za-z0-9_]*|" + assignWord + "|[^ \t]+)")
 	pathToken     = regexp.MustCompile(`[^\s'";|&<>()]+`)
-	writeTarget   = regexp.MustCompile(`(?:>>?\s*|\btee\s+(?:-\S+\s+)*)["']?([^\s'";|&<>()]+)`)
+	writeTarget   = regexp.MustCompile(writeSign + `["']?([^\s'";|&<>()]+)`)
+	quotedTarget  = regexp.MustCompile(writeSign + `((?:'[^'\n]*'|"[^"\n]*"|[^\s'";|&<>()])+)`) // the whole word
 	decodeToShell = regexp.MustCompile(`(base64\s+(-d|-D|--decode)|xxd\s+-r)\b[^|;&]*\|\s*(env\s+(\S+\s+)*)?(\S*/)?(sh|bash|zsh)\b`)
 	loaderWord    = regexp.MustCompile(`\b(runpy|importlib)\b`)
 
@@ -37,6 +73,9 @@ var (
 	idRun       = regexp.MustCompile(`[\p{L}\p{N}-]+`)
 	markSID     = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
+
+// shellDepth bounds the shells inside shells that the guard reads.
+const shellDepth = 8
 
 // preTool denies a call that is aimed at Plot Armor, and once a brief with a
 // bad entry id. It writes no store row; an error allows the call.
@@ -101,17 +140,27 @@ func (a *app) guardRule(tool string, input map[string]any) (string, error) {
 	if g.stored(file) { // the whole path: it may hold a space
 		return "store_path", nil
 	}
+	if g.commandFile(file) {
+		return "command_file", nil
+	}
 	if paMigrateRun.MatchString(command) { // a Bash command only, no written text
 		return "pa_command", nil
 	}
-	for _, text := range []string{command, content} {
-		if rule := g.textRule(text); rule != "" {
-			return rule, nil
-		}
+	if rule := g.textRule(command); rule != "" {
+		return rule, nil
 	}
-	for _, m := range writeTarget.FindAllStringSubmatch(command, -1) {
-		if g.transcript(m[1]) {
+	g.written = true
+	if rule := g.textRule(content); rule != "" {
+		return rule, nil
+	}
+	targets := append(writeTarget.FindAllStringSubmatch(command, -1), quotedTarget.FindAllStringSubmatch(command, -1)...)
+	for _, m := range targets {
+		target := strings.NewReplacer(`"`, "", "'", "").Replace(m[1])
+		if g.transcript(target) {
 			return "transcript_write", nil
+		}
+		if g.commandFile(target) {
+			return "command_file", nil
 		}
 	}
 	if decodeToShell.MatchString(command) {
@@ -142,6 +191,9 @@ func guardFields(tool string, input map[string]any) (command, file, content stri
 // guardPaths holds the folders that the guard rules name.
 type guardPaths struct {
 	home, claude, user string
+	written            bool // the text is the content of a Write or an Edit
+	inWord             bool // the text is one word of a command: its start is no command position
+	budget             *int // the bytes that shellRunsPA may still read
 }
 
 // full writes out the variable or ~ at the start of a path, and resolves "."
@@ -165,6 +217,11 @@ func (g guardPaths) transcript(p string) bool {
 	return strings.HasPrefix(g.full(p), filepath.Join(g.claude, "projects")+"/")
 }
 
+// commandFile is true for the file of the /pa command; macOS ignores the case.
+func (g guardPaths) commandFile(p string) bool {
+	return strings.EqualFold(g.full(p), filepath.Join(g.claude, "commands", "pa.md"))
+}
+
 // stored is true for a live store file under PA_HOME, or a path in its spool.
 func (g guardPaths) stored(p string) bool {
 	p = g.full(p)
@@ -180,16 +237,10 @@ func (g guardPaths) stored(p string) bool {
 // textRule gives the rule word that a command or a written text matches: pa at
 // a command position, a store path, or a loader that runs the pa binary.
 func (g guardPaths) textRule(text string) string {
-	for _, at := range commandStart.FindAllStringIndex(text, -1) {
-		m := paCommand.FindStringSubmatch(text[at[1]:])
-		if m == nil {
-			continue
-		}
-		// Another PA_HOME aims the command at another store.
-		other := paHomeWord.FindStringSubmatch(m[1])
-		if other == nil || g.full(strings.NewReplacer(`"`, "", "'", "").Replace(other[1])) == g.home {
-			return "pa_command"
-		}
+	budget := 16*len(text) + 1<<16
+	g.budget = &budget
+	if g.written && g.runsPA(text, false, 0) || !g.written && g.shellRunsPA(text, false, 0) {
+		return "pa_command"
 	}
 	loader := loaderWord.MatchString(text)
 	for _, token := range pathToken.FindAllString(text, -1) {
@@ -201,6 +252,71 @@ func (g guardPaths) textRule(text string) string {
 		}
 	}
 	return ""
+}
+
+// runsPA is the rule for written text, which can be a script or prose, and for a
+// command that shellRunsPA cannot read. It is true when pa act or pa hook is at a
+// command position of text, or of the quoted text of a shell in it. elsewhere says
+// that a PA_HOME word in front of that shell aims the command at another store.
+func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
+	read := 0 // the end of the last shell text, whose own positions are read there
+	inWord := g.inWord
+	g.inWord = false
+	for _, at := range commandStart.FindAllStringIndex(text, -1) {
+		if inWord && at[1] == 0 {
+			continue
+		}
+		m := paCommand.FindStringSubmatch(text[at[1]:])
+		if m == nil {
+			continue
+		}
+		// Another PA_HOME aims the command at another store; the last word counts.
+		away := elsewhere
+		for _, word := range frontWords.FindAllString(m[1], -1) {
+			if name, ok := strings.CutPrefix(word, "-u"); ok && strings.TrimSpace(name) == "PA_HOME" {
+				away = false // env takes the variable away: pa uses the default store
+			}
+			if word == "-" || word == "-i" {
+				away = false // env takes each variable away
+			}
+			if value, ok := strings.CutPrefix(word, "PA_HOME="); ok {
+				value = strings.NewReplacer(`"`, "", "'", "").Replace(value)
+				away = value != "" && g.full(value) != g.home // pa reads an empty value as the default
+			}
+		}
+		if m[3] == "" {
+			// With a sign after them, the bare words are a name or a pattern, such as
+			// (pa act|pa hook), and so is `env pa act`. In one word of a command also their end says no more.
+			pattern := (inWord || m[1] == "" && m[2] != "" || m[2] == "\x60") && strings.TrimSpace(m[2]) == m[2]
+			if !away && !pattern {
+				return true
+			}
+			continue
+		}
+		from := at[1] + len(m[0])
+		if from < read || depth == shellDepth || from == len(text) || (text[from] != '\'' && text[from] != '"') {
+			continue
+		}
+		word := shellWord.FindString(text[from:])
+		read = from + len(word)
+		if g.runsPA(unquote(word), away, depth+1) {
+			return true
+		}
+	}
+	return false
+}
+
+// unquote gives the text that a shell reads from a quoted word.
+func unquote(word string) string {
+	return shellQuoting.ReplaceAllStringFunc(word, func(q string) string {
+		switch q[0] {
+		case '\'':
+			return q[1 : len(q)-1]
+		case '"':
+			return quotedEscape.ReplaceAllString(q[1:len(q)-1], "$1")
+		}
+		return q[1:]
+	})
 }
 
 // briefCheck denies, once per session and text, a main-chat brief that names a

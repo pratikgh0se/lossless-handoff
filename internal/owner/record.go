@@ -280,6 +280,9 @@ func LoadRules(home string) (Rules, error) {
 	return Rules{home, list}, err
 }
 
+// DefaultRules is LoadRules for a config.json that cannot be read.
+func DefaultRules(home string) Rules { return Rules{home, config.DefaultEntrypoints()} }
+
 var scratchName = regexp.MustCompile(`^(lhbench|lhoo)-[0-9]{8}T[0-9]{6}-|^handoff-canary-`)
 
 // scratch reports a scratch session (B.5). A scratch PA_HOME skips nothing.

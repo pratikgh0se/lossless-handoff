@@ -73,8 +73,7 @@ func (j *job) fence(q interface{ QueryRow(string, ...any) *sql.Row }) error {
 	return err
 }
 
-// captured is true in mode capture (LLD 7.2). A config that cannot be read is not
-// capture: no distill job makes a call with one, because its cap cannot be read.
+// captured is true in mode capture (LLD 7.2), also when the config cannot be read.
 func (a *app) captured() bool {
 	mode, err := config.Mode(a.home)
 	return err == nil && mode == "capture"

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/config"
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 )
@@ -158,7 +159,7 @@ func addHooks(root *omap, pa string) (added []map[string]any, hooksKey bool, eve
 	return added, hooksKey, events, nil
 }
 
-// restartList is P24: the transcripts that were written in the last 24 hours.
+// restartList is P24, the list of uninstall: the transcripts that were written in the last 24 hours.
 func (a *app) restartList(reason string) []map[string]any {
 	list := []map[string]any{}
 	claude, err := paths.ClaudeHome()
@@ -199,8 +200,33 @@ func parseInstallArgs(args []string) (bool, error) {
 	return *dry, nil
 }
 
-// checkStage is the first P19 refusal: a run must be finished.
+// checkNotLive refuses an install over a switched one (15.2). A record that
+// cannot be read could be one, so it stops the run.
+func (a *app) checkNotLive() error {
+	data, err := os.ReadFile(filepath.Join(a.home, "install.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var rec struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return fmt.Errorf("install.json: %w", err)
+	}
+	if rec.State == "live" || rec.State == "switching" {
+		return a.refuse("already_live", nil)
+	}
+	return nil
+}
+
+// checkStage holds the first refusals: no switched install (15.2), and a run
+// must be finished (P19).
 func (a *app) checkStage() error {
+	if err := a.checkNotLive(); err != nil {
+		return err
+	}
 	if done, err := a.finishedRun(); err != nil {
 		return err
 	} else if !done {
@@ -373,14 +399,15 @@ func (a *app) install(args []string) error {
 	}
 	launchd := map[string]any{"label": launchdLabel, "state": "skipped", "plist_text": plistText(pa),
 		"plist": filepath.Join(home, "Library", "LaunchAgents", launchdLabel+".plist")}
+	recent, older, err := a.captureRestartList(installReason)
+	if err != nil {
+		return err
+	}
 	out := map[string]any{"status": "applied", "mode": "capture", "dry_run": dry, "pa": pa, "settings": settings,
 		"backup": nil, "added": []map[string]any{}, "diff": "", "command_file": commandFile, "launchd": launchd,
-		"restart_list": a.restartList(installReason), "doctor": preflight}
-	if hooks := checks[3]; hooks["state"] == "installed" { // nothing to add: write nothing
-		if dry {
-			out["status"] = "dry_run"
-		}
-		return a.finishInstall(out, 0)
+		"restart_list": recent, "may still be open": older, "doctor": preflight}
+	if hooks := checks[3]; hooks["state"] == "installed" {
+		return a.keepInstall(out, dry)
 	}
 
 	p, err := planSettings(settings, pa)
@@ -398,12 +425,26 @@ func (a *app) install(args []string) error {
 	return a.applyInstall(out, pa, settings, commandFile, p)
 }
 
-// applyInstall does the writes of a real install, in this order: backup,
-// settings.json, install.json (launchd planned), commands/pa.md, launchd,
+// keepInstall ends an install that has no hook to add: it sets the mode only.
+func (a *app) keepInstall(out map[string]any, dry bool) error {
+	if dry {
+		out["status"] = "dry_run"
+	} else if err := config.SetCapture(a.home); err != nil {
+		return err
+	}
+	return a.finishInstall(out, 0)
+}
+
+// applyInstall does the writes of a real install, in this order: backup, mode
+// capture, settings.json, install.json (launchd planned), commands/pa.md, launchd,
 // install.json again (launchd loaded).
 func (a *app) applyInstall(out map[string]any, pa, settings, commandFile string, p *settingsPlan) error {
 	backup, err := a.backupIfExisted(p)
 	if err != nil {
+		return err
+	}
+	// Before the hooks, so that no hook of this install sees another mode.
+	if err := config.SetCapture(a.home); err != nil {
 		return err
 	}
 	if err := writeSettings(settings, p.after); err != nil {

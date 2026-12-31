@@ -119,7 +119,9 @@ func (a *app) movedEntry(entry map[string]any, id string) (map[string]any, error
 		if err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(a.stdout, "%s -> %s\n", id, copyID)
+		if copyID != id { // a loop names no other entry; resolve logged it
+			fmt.Fprintf(a.stdout, "%s -> %s\n", id, copyID)
+		}
 		return entry, nil
 	}
 	next := fmt.Sprint(entry["resolved_to"])

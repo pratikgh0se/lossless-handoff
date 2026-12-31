@@ -6,7 +6,7 @@ import shutil
 
 from s4_helper import (Env, SAMPLE, LABEL, TS, NOW, EVENTS, INSTALL_REASON, ck, refused, canon, ordered, settings_025,
                        with_pa, added_entries, pa_md_text, pa_path, read_bytes, write_bytes, mode_of, sha_bytes,
-                       tree_dump, pa_group)
+                       tree_dump, pa_group, typed)
 
 
 def prep(env, settings=None):
@@ -254,12 +254,24 @@ def test_i5_c5i_diff():
 def test_i5_c5k_restart_list():
     with Env() as env:
         prep(env)
-        env.restart_fixture()
-        exp = [("-a", "s4", 0), ("-a", "s1", 5), ("-b", "s2", 1380)]
-        dry = install(env, "--dry-run").obj()
-        env.check_restart(dry["restart_list"], exp, INSTALL_REASON)
-        o = install(env).obj()
-        env.check_restart(o["restart_list"], exp, INSTALL_REASON)
+        proj = env.restart_fixture()
+        # R-pa-138: the list holds interactive main chats only, so each main chat file gets typed words
+        for slug, sid in (("-a", "s1"), ("-a", "s4"), ("-b", "s2"), ("-b", "s3")):
+            p = os.path.join(proj, slug, sid + ".jsonl")
+            mtime = os.stat(p).st_mtime
+            write_bytes(p, (json.dumps(typed(sid, "restart me " + sid)) + "\n").encode())
+            os.utime(p, (mtime, mtime))
+
+        def check(o):
+            for key, exp in (("restart_list", [("-a", "s4", 0), ("-a", "s1", 5), ("-b", "s2", 1380)]),
+                             ("may still be open", [("-b", "s3", 1500)])):
+                got = [dict(x, transcript=os.path.realpath(x["transcript"])) for x in o[key]]
+                ck(got == [{"sid": sid, "transcript": os.path.join(proj, slug, sid + ".jsonl"), "project": "r",
+                            "title": "restart me " + sid, "idle_minutes": idle, "reason": INSTALL_REASON}
+                           for slug, sid, idle in exp])
+
+        check(install(env, "--dry-run").obj())
+        check(install(env).obj())
         env.no_stub_ran()
     with Env() as env:
         prep(env)

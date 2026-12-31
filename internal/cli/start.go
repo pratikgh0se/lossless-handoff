@@ -363,6 +363,7 @@ func (a *app) startBlock(chain, cwd string) (b startBlock, err error) {
 		}
 	}
 	a.askDemote(primary, b.fit(parts))
+	a.askLinkedFull(chain, projects, parts, b.events)
 	return b, nil
 }
 
