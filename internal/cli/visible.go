@@ -57,9 +57,8 @@ func (a *app) goneChain(chain any) (bool, error) {
 	if dead || err != nil {
 		return dead, err
 	}
-	rows, err := a.readQuery(store.Path(a.home, "common"), `SELECT 1 FROM sessions s
-		WHERE s.chain <> ?1 AND instr(s.chain, s.sid || ':') = 1
-		AND (EXISTS (SELECT 1 FROM receipts r WHERE r.sid = s.sid AND r.chain = ?1)
-			OR EXISTS (SELECT 1 FROM owner_inputs o WHERE o.sid = s.sid AND o.chain = ?1)) LIMIT 1`, chain)
+	rows, err := a.readQuery(store.Path(a.home, "common"), `SELECT 1 FROM (SELECT sid FROM receipts WHERE chain = ?1
+			UNION SELECT sid FROM owner_inputs WHERE chain = ?1) k CROSS JOIN sessions s ON s.sid = k.sid
+		WHERE s.chain <> ?1 AND instr(s.chain, s.sid || ':') = 1 LIMIT 1`, chain)
 	return len(rows) > 0, err
 }
