@@ -174,6 +174,7 @@ func guardFields(tool string, input map[string]any) (command, file, content stri
 type guardPaths struct {
 	home, claude, user string
 	written            bool // the text is the content of a Write or an Edit
+	inWord             bool // the text is one word of a command: its start is no command position
 	budget             *int // the bytes that shellRunsPA may still read
 }
 
@@ -241,7 +242,12 @@ func (g guardPaths) textRule(text string) string {
 // that a PA_HOME word in front of that shell aims the command at another store.
 func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
 	read := 0 // the end of the last shell text, whose own positions are read there
+	inWord := g.inWord
+	g.inWord = false
 	for _, at := range commandStart.FindAllStringIndex(text, -1) {
+		if inWord && at[1] == 0 {
+			continue
+		}
 		m := paCommand.FindStringSubmatch(text[at[1]:])
 		if m == nil {
 			continue

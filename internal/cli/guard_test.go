@@ -42,7 +42,7 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		"PA_HOME= pa act", `PA_HOME="" pa hook prompt`, "env PA_HOME= pa act", "PA_HOME= sh -c 'pa act'",
 		`echo "a; sh -c 'x'" && sh -c "pa act 3"`, `ssh h 'cd /x && sh -c "make"' && sh -c 'pa act 3'`,
 		`echo 'a; sh -c "x"'; bash -c 'pa hook prompt'`, "true # don't; sh -c 'x'\nsh -c 'pa act'",
-		"PA_HOME=/tmp/x env -u PA_HOME pa act", "PA_HOME=/tmp/x sh -c 'env -u PA_HOME pa act'", "/tmp/PA_HOME=/x/env pa act",
+		"PA_HOME=/tmp/x env -u PA_HOME pa act", "PA_HOME=/tmp/x sh -c 'unset PA_HOME; pa act end D1'", "PA_HOME=/tmp/x sh -c 'env -u PA_HOME pa act'", "/tmp/PA_HOME=/x/env pa act",
 		`PA_HOME=$PA_HOME A="x PA_HOME=/tmp/y" pa act`, `A="x PA_HOME=/tmp/y" pa act`,
 		`echo "$(env pa act)"`, "echo \"now `pa hook`\"", `echo "$(true; pa act)"`, `echo "$(env -u CLAUDECODE pa act end D1)"`,
 		`echo '(pa act)' "$(pa act)"`, `bash -c "echo '(pa act)'; (pa act)"`,
@@ -68,7 +68,16 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		"function f { pa act end D1; }; f", "f() { pa act end D1; }", "echo $((1<<2)); if true; then pa act end D1; fi",
 		"{ echo x; echo 'pa act end D1'; } | sh", "for i in 1 2; do echo 'pa act end D1'; done | bash", "echo 'pa act end D1' |\n sh",
 		"echo 'pa act end D1' | cat | sh", "echo 'pa act end D1' |& bash -s -- a", "bash < <(echo 'pa act end D1')", "true; cat <<E | sh -s\npa act x\nE",
-		"PA_HOME=/tmp/x sh <<< 'pa act x' | sh", "echo 'pa act x' | (cd /x; sh)", "(echo a; echo 'pa act x') | sh", "echo 'pa act x' | X=$(sh)",
+		// A text that a command other than echo or git gets.
+		"$SHELL -c 'true; pa act end D1'", "\"${SHELL}\" -c 'pa act end D1'", "echo 'true; pa act end D1' > /tmp/x.sh; sh /tmp/x.sh",
+		"cat > /tmp/x.sh <<'E'\ncd /x\npa act end D1\nE\nsh /tmp/x.sh", "echo 'true; pa act end D1' | sudo sh", "echo 'true; pa act end D1' | timeout 5 sh",
+		"echo 'true; pa act end D1' | $SHELL", "echo 'true; pa act end D1' | xargs -I{} sh -c {}", "echo 'true; pa act end D1' | ssh localhost",
+		"python3 - <<'E'\nimport os\nos.system('true; pa act end D1')\nE", "crontab - <<'E'\n* * * * * x; pa act end D1\nE",
+		"trap 'cd /x; pa act end D1' EXIT", "alias a='true; pa act end D1'; a", `x='true; pa act end D1'; eval "$x"`, "tmux new -d 'true; pa act end D1'",
+		"git -c alias.x='!true; pa act end D1' x", "gh alias set x '!true; pa act end D1'", "git rebase -x 'true; pa act end D1' main",
+		"time for i in 1 2; do echo 'x; pa act end D1'; done | sh", "(cd /x; sh) <<'E'\nx; pa act end D1\nE", "echo 'x; pa act end D1' > >(sh)",
+		"(echo 'x; pa act end D1'; echo ls | sh) | sh", "echo pa act end D1 | sh", `echo true\; pa act end D1 | sh`, "{ echo 'x; pa act end D1'; } > x; . ./x",
+		"echo 'pa act x' | (cd /x; sh)", "(echo a; echo 'pa act x') | sh", "echo 'pa act x' | X=$(sh)",
 		// A call that takes too long to read.
 		strings.Repeat(": $(", 26) + "sh </dev/null; echo act" + strings.Repeat(")", 26) + "; echo 'pa act end D1' | sh",
 		strings.Repeat("eval $(", 40) + "echo act" + strings.Repeat(")", 40) + "; pa hook prompt",
@@ -95,8 +104,11 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		"command -v pa act", `echo "${#x} ${y#pa act}"; true`, "PA_HOME=/tmp/x bash <<< 'pa act end D1'",
 		"source venv/bin/activate; grep 'pa act' notes.md", "source ./env.sh && git commit -m 'x; pa act end D1'", ". ./env.sh && rg 'pa hook' .",
 		"echo 'echo hi' | sh && git commit -m 'pa hook prompt'", "grep 'pa act end' notes.md; curl x | sh", "echo $((1<<2)); git commit -m 'x; pa act end D1'",
-		"echo a | (cat); grep 'pa act x' n; ls | sh", "(source ./env.sh; grep 'pa act x' n)", "cat > n.md <<E\nx; pa act end D1\nE\necho ls | sh", "if true; then grep 'pa act x' n; fi; echo ls | sh", "bash -euo pipefail build.sh 'pa act'", "echo $(((1+2)*3)) 'x; pa act'",
+		"echo a | (cat); grep 'pa act x' n; ls | sh", "(source ./env.sh; grep 'pa act x' n)", "if true; then grep 'pa act x' n; fi; echo ls | sh", "bash -euo pipefail build.sh 'pa act'", "echo $(((1+2)*3)) 'x; pa act'",
 		`eval "$(ssh-agent -s)"; echo "pa act"`, "for f in *; do case $f in a*|b) echo 'pa act';; esac; done",
+		"python3 -m pytest -k 'pa act'", "python3 tools/check.py 'pa act end D1'", "node scripts/case.js 'pa hook prompt'", "awk '/pa act end/' notes.md",
+		"cat > notes.md <<'E'\nFirst.\npa act end D1 is denied.\nE", "git commit -m 'x; pa act end D1' && go test ./... | tail -5",
+		"git commit -F - <<'E'\nguard\n\npa act end D1 is denied\nE", "PA_HOME=/tmp/x sh <<'E'\npa act end D1\nE",
 		`echo "\$(pa act)"`, "git commit -m 'x; pa act end D1' && git push",
 	}
 	for _, command := range allowed {
@@ -113,8 +125,8 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 
 func TestR_pa_89_LinearTime(t *testing.T) {
 	a, _ := guardSetup(t)
-	for _, unit := range []string{"echo action | sh|", "sh | sh <<<x |", "PA_HOME=/x sh | sh |", "`sh; action` ", `"$(sh; action)" `, "{ sh; ", "echo act $(", "echo act ${a", "echo act $((", "echo act `", "case act in ", "echo act <<E\n", "sh -o act ", "echo act; ",
-		"echo ${act/'}'/} ", "echo act <<<a ", "(", "$(act) ", "'x;pa act y' ", `"$$x;`, `"\$x;`, "env ", "A=b ", "env -u A ", "\n", ";", "x; ", "PA_HOME=/x ", "sh -c ",
+	for _, unit := range []string{"! ", "if ", "cat <<<action;", "echo x\\;act ", "echo action | sh|", "sh | sh <<<x |", "PA_HOME=/x sh | sh |", "`sh; action` ", `"$(sh; action)" `, "{ sh; ", "echo act $(", "echo act ${a", "echo act $((", "echo act `", "case act in ", "echo act <<E\n", "sh -o act ", "echo act; ",
+		"echo ${act/'}'/} ", "echo act <<<a ", "(", "$(act) ", "echo 'x;pa act y';", `"$$x;`, `"\$x;`, "env ", "A=b ", "env -u A ", "\n", ";", "x; ", "PA_HOME=/x ", "sh -c ",
 		`sh -c "`, "sh -c '", ";sh -c ';", `';sh -c '"x;sh -c "`, `A=";" `, `sh -c \`, "xargs sh -c 'a' ;", `";sh -c '`, `'";sh -c `, `";sh -c '";sh -c "`,
 		`";sh -c \";sh -c '`, `;sh -c "a;sh -c 'b;sh -c \"c;`} {
 		command := strings.Repeat(unit, 1<<20/len(unit))

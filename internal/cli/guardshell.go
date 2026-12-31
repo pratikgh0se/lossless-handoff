@@ -17,32 +17,29 @@ const shellNest = 100
 type shellParser struct {
 	text     string
 	at, nest int
-	from     int // the first command of the open pipeline, by place in commands
-	commands []shellCommand
-	docs     []shellDoc // the here-documents and the words of redirects
+	commands [][]string // the words of each command, without their quotes
+	docs     []shellDoc // the here-documents, also those of <<<
+	owner    *int       // the place of the open command in commands, -1 until it ends
+	pipe     int        // the first command that can read from another one, or -1
+	write    int        // the last command that can write a script file, or -1
 	waiting  []hereDoc  // here-documents that start at the next line
 	bad      bool       // the text is no whole command: a quote or a group has no end
 }
 
-type shellCommand struct {
-	words []string // without their quotes
-	from  int      // the first command of its pipeline, by place in commands
-}
-
 type shellDoc struct {
-	text string
-	of   int // the place of its command in commands, or of one just before it
+	text  string
+	owner *int // the place of its command; -1 for the document of a group
 }
 
 type hereDoc struct {
 	end          string
 	tabs, quoted bool // <<-, and an end word in quotes
-	of           int
+	owner        *int
 }
 
 // parseShell reads text; ok is false when it is no whole command.
 func parseShell(text string) (p *shellParser, ok bool) {
-	p = &shellParser{text: text}
+	p = &shellParser{text: text, pipe: -1, write: -1}
 	p.list("")
 	return p, !p.bad && len(p.waiting) == 0
 }
@@ -66,27 +63,19 @@ func (p *shellParser) inner(end string) {
 // list reads commands up to end, or to the end of the text for "".
 func (p *shellParser) list(end string) {
 	var words []string
-	cases := 0 // the open case parts: in one, a ) ends a pattern
-	// The pipeline that is open: the loops and groups in it, and if its last sign
-	// was a pipe. A group after a pipe reads from it: all its commands belong to it.
-	open, piped := 0, false
-	if outer := p.from; outer < len(p.commands) {
-		open = 1
-	} else {
-		defer func() { p.from = outer }()
-	}
+	cases := 0       // the open case parts: in one, a ) ends a pattern
+	started := false // the open command has a word that is no keyword
+	outer, none := p.owner, -1
+	defer func() { p.owner = outer }()
+	p.owner = &none
 	flush := func() {
 		if len(words) > 0 {
-			p.commands = append(p.commands, shellCommand{words, p.from})
-			piped = false
+			*p.owner = len(p.commands)
+			p.commands = append(p.commands, words)
 		}
-		words = nil
-	}
-	endPipe := func() { // the end of a pipeline, but not in a loop or a group
-		flush()
-		if open == 0 && !piped {
-			p.from = len(p.commands)
-		}
+		words, started = nil, false
+		place := -1
+		p.owner = &place
 	}
 	for p.more() {
 		switch c := p.text[p.at]; {
@@ -96,7 +85,7 @@ func (p *shellParser) list(end string) {
 			return
 		case c == '\n':
 			p.at++
-			endPipe()
+			flush()
 			p.hereDocs()
 		case c == ' ' || c == '\t' || c == '\r':
 			p.at++
@@ -113,7 +102,9 @@ func (p *shellParser) list(end string) {
 		case c == '|' && !p.has("||"):
 			p.at++
 			flush()
-			piped = true
+			if p.pipe < 0 {
+				p.pipe = len(p.commands)
+			}
 			if p.has("&") {
 				p.at++
 			}
@@ -122,7 +113,7 @@ func (p *shellParser) list(end string) {
 			if c == '|' {
 				p.at++
 			}
-			endPipe()
+			flush()
 		case p.has("(("):
 			p.at += 2
 			p.arithmetic(false)
@@ -130,27 +121,18 @@ func (p *shellParser) list(end string) {
 			p.at++
 			flush()
 			p.inner(")")
-			piped = false
 		default:
 			word, _ := p.word()
 			// The number of a stream belongs to the redirect after it.
 			if (p.has("<") || p.has(">")) && strings.Trim(word, "0123456789") == "" {
 				continue
 			}
-			if !slices.ContainsFunc(words, func(w string) bool { return !slices.Contains(keywords, w) }) {
-				switch word { // as the first word of a command
-				case "case":
-					cases++
-					open++
-				case "esac":
-					cases = max(0, cases-1)
-					open = max(0, open-1)
-				case "if", "for", "while", "until", "select", "{":
-					open++
-				case "fi", "done", "}":
-					open = max(0, open-1)
-				}
+			if !started && word == "case" {
+				cases++
+			} else if !started && word == "esac" {
+				cases = max(0, cases-1)
 			}
+			started = started || !slices.Contains(keywords, word)
 			words = append(words, word)
 		}
 	}
@@ -164,23 +146,27 @@ func (p *shellParser) list(end string) {
 func (p *shellParser) redirect() {
 	if p.has("<(") || p.has(">(") {
 		p.at += 2
+		p.pipe = 0 // also a command before it can read or write it
 		p.inner(")")
 		return
 	}
 	doc, tabs := p.has("<<") && !p.has("<<<"), p.has("<<-")
-	p.at += len(redirectSign.FindString(p.text[p.at:]))
+	sign := redirectSign.FindString(p.text[p.at:])
+	p.at += len(sign)
 	for p.more() && (p.text[p.at] == ' ' || p.text[p.at] == '\t') {
 		p.at++
 	}
 	if !p.more() || strings.IndexByte("\r\n;&|()<>", p.text[p.at]) >= 0 {
 		return // such as 2>&-, or a sign that list reads
 	}
-	of := len(p.commands)
 	word, quoted := p.word()
-	if doc {
-		p.waiting = append(p.waiting, hereDoc{word, tabs, quoted, of})
-	} else {
-		p.docs = append(p.docs, shellDoc{word, of}) // <<< gives a text; a file name does no harm
+	switch {
+	case doc:
+		p.waiting = append(p.waiting, hereDoc{word, tabs, quoted, p.owner})
+	case sign == "<<<":
+		p.docs = append(p.docs, shellDoc{word, p.owner})
+	case strings.Contains(sign, ">") && !noScript.MatchString(word):
+		p.write = len(p.commands)
 	}
 }
 
@@ -207,7 +193,7 @@ func (p *shellParser) hereDocs() {
 			return
 		}
 		body := p.text[from:to]
-		p.docs = append(p.docs, shellDoc{body, doc.of})
+		p.docs = append(p.docs, shellDoc{body, doc.owner})
 		if !doc.quoted {
 			p.sub(body, func(q *shellParser) { q.double("") })
 		}
@@ -220,9 +206,9 @@ func (p *shellParser) sub(text string, read func(*shellParser)) {
 		p.bad = true
 		return
 	}
-	q := &shellParser{text: text, nest: p.nest + 1, from: p.from, commands: p.commands, docs: p.docs}
+	q := &shellParser{text: text, nest: p.nest + 1, commands: p.commands, docs: p.docs, pipe: p.pipe, write: p.write}
 	read(q)
-	p.commands, p.docs = q.commands, q.docs
+	p.commands, p.docs, p.pipe, p.write = q.commands, q.docs, q.pipe, q.write
 	p.bad = p.bad || q.bad || len(q.waiting) > 0
 }
 
@@ -414,13 +400,19 @@ var (
 	// An expansion with a pattern: ${x%...}, ${x#...} or ${x/...}.
 	bracePattern = regexp.MustCompile(`^!?(?:\w{1,99}|[@*])(?:\[[^\]]{0,99}\])?[%#/]`)
 	assignment   = regexp.MustCompile(`(?s)^([A-Za-z_][A-Za-z0-9_]*)(\+?)=(.*)$`)
-	// A program that can run a text of its own language or as a command.
-	textRunner = regexp.MustCompile(`^(?:ssh|su|script|watch|parallel|osascript|tclsh|expect|g?awk|(?:python|perl|ruby|node|php|lua)[\d.]*)$`)
+	// The target of a redirect that is no script: a stream or a file of prose.
+	noScript = regexp.MustCompile(`^(?:\d+|-|/dev/(?:null|stdout|stderr)|(?s:.*)\.(?:md|txt|log))$`)
 
 	keywords = []string{"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc"}
-	shells   = []string{"sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish"}
-	// These print, search or store their words and run none.
-	talkers = []string{"echo", "printf", "grep", "egrep", "fgrep", "rg", "git", "gh"}
+	shells   = []string{"sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "$SHELL", "${SHELL}"}
+	// These print, search or store their words and their input and run none. Of git
+	// and gh it is so for the named commands only.
+	talkers = map[string][]string{"echo": nil, "printf": nil, "cat": nil, "grep": nil, "egrep": nil, "fgrep": nil, "rg": nil,
+		"git": {"add", "branch", "commit", "diff", "grep", "log", "notes", "push", "show", "stash", "status", "tag"},
+		"gh":  {"api", "issue", "pr", "release", "repo", "run", "search"}}
+	// These do not run what they read from a pipe.
+	filters = []string{"awk", "gawk", "sed", "sort", "uniq", "head", "tail", "wc", "tr", "cut", "jq", "column", "less", "ls", "cd", "pwd",
+		"test", "[", "[[", "true", "false", ":", "date", "sleep", "mkdir", "read", "exit", "for", "case", "esac", "done", "fi", "}"}
 	// The wrapper words, each with its options that take the next word.
 	wrappers = map[string][]string{"env": {"-u", "-P", "-C"}, "command": nil, "exec": {"-a"}, "nohup": nil,
 		"time": {"-f", "-o"}, "xargs": {"-n", "-I", "-P", "-L", "-s", "-E", "-J", "-R", "-S", "-d", "-a"}}
@@ -445,35 +437,86 @@ func (g guardPaths) shellRunsPA(text string, elsewhere bool, depth int) bool {
 	if !ok {
 		return g.runsPA(text, elsewhere, depth)
 	}
-	docs := map[int][]string{}
-	for _, doc := range p.docs {
-		docs[doc.of] = append(docs[doc.of], doc.text)
+	bodies, away := make([][]string, len(p.commands)), make([]bool, len(p.commands))
+	reader := false  // a shell on the live store that reads its commands
+	lastRunner := -1 // the last command that can run a text that it reads
+	for i, words := range p.commands {
+		bodies[i], away[i] = g.front(words, elsewhere)
+		body := bodies[i]
+		if len(body) == 0 {
+			continue
+		}
+		if body[0] == "unset" && slices.Contains(body, "PA_HOME") {
+			elsewhere = false // the commands after it are on the live store
+		}
+		if g.commandRunsPA(body, away[i], depth) {
+			return true
+		}
+		reader = reader || !away[i] && readsCommands(body)
+		if !talks(body) && !slices.Contains(filters, filepath.Base(body[0])) {
+			lastRunner = i
+		}
 	}
-	// input reads the words and the here-documents of a pipeline as commands. next
-	// is the first place that no shell before it has read.
-	next := map[bool]int{}
-	input := func(from, to int, away bool) bool {
-		runs := func(part string) bool { return g.shellRunsPA(part, away, depth+1) }
-		for i := max(from, next[away]); i <= to; i++ {
-			if i < len(p.commands) && slices.ContainsFunc(p.commands[i].words, runs) || slices.ContainsFunc(docs[i], runs) {
+
+	// The other texts of the call: runsPA reads each one as a script. Those of a
+	// command that only prints or stores them are none, if no command that could
+	// run them gets them.
+	piped := p.pipe >= 0 && lastRunner >= p.pipe
+	stored := func(i int) bool { return !piped && p.write < i && talks(bodies[i]) }
+	for i, words := range p.commands {
+		body := bodies[i]
+		if reader && len(body) > 0 && (body[0] == "echo" || body[0] == "printf") &&
+			g.textRunsPA(strings.Join(body[1:], " "), true, elsewhere, depth) {
+			return true
+		}
+		if stored(i) {
+			words = words[:len(words)-len(body)] // the words in front, such as NAME=value
+		}
+		read := shellTexts(body) // commandRunsPA did read these
+		for _, word := range words {
+			if !slices.Contains(read, word) && g.textRunsPA(word, false, away[i], depth) {
 				return true
 			}
 		}
-		next[away] = max(next[away], to)
+	}
+	return slices.ContainsFunc(p.docs, func(doc shellDoc) bool {
+		i := *doc.owner
+		return (i < 0 || !stored(i)) && g.textRunsPA(doc.text, true, elsewhere || i >= 0 && away[i], depth)
+	})
+}
+
+// textRunsPA reads a text in a command as a script. Its start is a command
+// position only when whole is set.
+func (g guardPaths) textRunsPA(text string, whole, away bool, depth int) bool {
+	if !strings.Contains(text, "act") && !strings.Contains(text, "hook") {
 		return false
 	}
-	for i, c := range p.commands {
-		words, away := g.front(c.words, elsewhere)
-		if len(words) == 0 {
-			continue
-		}
-		if g.commandRunsPA(words, away, depth) || readsCommands(words) && input(c.from, i, away) {
-			return true
+	*g.budget -= len(text)
+	g.inWord = !whole
+	return *g.budget < 0 || g.runsPA(text, away, depth+1)
+}
+
+// talks is true for a command that only prints, searches or stores its words and
+// its input.
+func talks(words []string) bool {
+	if len(words) == 0 {
+		return false
+	}
+	commands, ok := talkers[words[0]]
+	return ok && (commands == nil || len(words) > 1 && slices.Contains(commands, words[1]))
+}
+
+// shellTexts gives the texts after -c of the shells in a command. A shell can
+// stand behind another program: timeout 5 sh -c.
+func shellTexts(words []string) (texts []string) {
+	for i, word := range words {
+		if slices.Contains(shells, filepath.Base(word)) {
+			if text, _ := shellText(words[i+1:]); text != "" {
+				texts = append(texts, text)
+			}
 		}
 	}
-	// A command makes the whole text of a shell: bash -c "$(cat <<E ...)".
-	made := depth > 0 && (strings.HasPrefix(text, "$(") || strings.HasPrefix(text, "`"))
-	return made && input(0, len(p.commands), elsewhere)
+	return texts
 }
 
 // readsCommands is true for a shell or source that reads a pipe, a here-document
@@ -520,22 +563,14 @@ func (g guardPaths) commandRunsPA(words []string, away bool, depth int) bool {
 	if len(words) > 1 && (name == "pa" || name == "plotarmor") && (words[1] == "act" || words[1] == "hook") {
 		return !away
 	}
-	if slices.Contains(talkers, name) {
+	if talks(words) {
 		return false
 	}
-	for i, word := range words { // a shell can stand behind another program: timeout 5 sh -c
-		if !slices.Contains(shells, filepath.Base(word)) {
-			continue
-		}
-		if text, _ := shellText(words[i+1:]); g.shellRunsPA(text, away, depth+1) {
-			return true
-		}
-	}
+	texts := shellTexts(words)
 	if name == "eval" {
-		return g.shellRunsPA(strings.Join(words[1:], " "), away, depth+1)
+		texts = append(texts, strings.Join(words[1:], " "))
 	}
-	return textRunner.MatchString(name) &&
-		slices.ContainsFunc(words[1:], func(w string) bool { return g.runsPA(w, away, depth+1) })
+	return slices.ContainsFunc(texts, func(text string) bool { return g.shellRunsPA(text, away, depth+1) })
 }
 
 // front drops the words in front of a command: a keyword, NAME=value and a
