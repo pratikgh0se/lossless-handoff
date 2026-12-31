@@ -145,7 +145,6 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 	var db store.Querier
 	var commit func() error
 	var exec execer
-	release := func() {} // gives up the lock on the target file
 	if slices.Contains(a.files, path) || dup == nil && (in.replaces == "" || replaced() != nil) {
 		open := func() (*sql.DB, error) { return store.OpenProject(a.home, in.target) }
 		if common {
@@ -167,7 +166,6 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 		}
 		cands = append(cands, list...)
 		db, exec, commit = tx, tx, tx.Commit
-		release = func() { tx.Rollback() }
 		dup, also = duplicate()
 	}
 
@@ -177,12 +175,7 @@ func (a *app) store(in *stored, res *saveResult) (reason string, err error) {
 
 	now := a.clock().Format(logx.TimeFormat) // read after the lock (F10-5)
 	if dup != nil {
-		// Nothing goes into the target file for a duplicate in another one, and
-		// the common file is never locked after a project file (2.1).
-		if dup.path != path {
-			release()
-		}
-		if err := a.duplicated(in, res, *dup, path, db, exec, commit); err != nil {
+		if err := a.duplicated(res, *dup, path, db); err != nil {
 			return "", err
 		}
 		a.logBoth(in, dup)
@@ -469,10 +462,10 @@ func insertQuestion(exec execer, q *question, entryID string, conflictID any, ch
 	return err
 }
 
-// duplicated is the result for a duplicate (4.8). db, exec and commit are the
-// transaction on the target file; they are nil when that file does not exist.
-func (a *app) duplicated(in *stored, res *saveResult, dup candidate, target string,
-	db store.Querier, exec execer, commit func() error) error {
+// duplicated is the result for a duplicate (4.8). It writes nothing: a save never
+// changes the entry that it repeats. db reads the target file; it is nil when
+// that file does not exist.
+func (a *app) duplicated(res *saveResult, dup candidate, target string, db store.Querier) error {
 	res.Status, res.ID, res.Priority = "duplicate", dup.id, dup.priority
 	res.Hold, res.Verifier.DuplicateOf = dup.hold, dup.id
 	switch {
@@ -484,21 +477,19 @@ func (a *app) duplicated(in *stored, res *saveResult, dup candidate, target stri
 		res.Delivered = "now"
 	}
 
-	// The duplicate is in the target file, or in another one.
-	if dup.path != target {
-		file, err := store.OpenWrite(dup.path)
-		if err != nil {
-			return err
-		}
-		defer file.Close()
-		tx, err := file.Begin()
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		db, exec, commit = tx, tx, tx.Commit
+	if dup.unreviewed {
+		res.Reason = "import_review_needed" // only the owner ends the mark (5.2)
 	}
+	// The duplicate is in the target file, or in another one.
 	if dup.status == "proposed" && dup.hold == 1 {
+		if dup.path != target {
+			file, err := store.OpenRead(dup.path)
+			if err != nil {
+				return err
+			}
+			defer file.Close()
+			db = file
+		}
 		q, err := pendingQuestion(db, dup.id)
 		if err != nil {
 			return err
@@ -508,17 +499,7 @@ func (a *app) duplicated(in *stored, res *saveResult, dup candidate, target stri
 			res.Ask = q
 		}
 	}
-	// A verified owner quote confirms an imported entry (4.7).
-	if dup.unverified && in.verified && dup.status != "rejected" {
-		now := a.now.Format(logx.TimeFormat)
-		if err := addSource(exec, dup.id, in.args.quote, in.sourceID, in.sourceKind, true, now); err != nil {
-			return err
-		}
-		if _, err := exec.Exec("UPDATE entries SET imported_unverified = 0 WHERE id = ?", dup.id); err != nil {
-			return err
-		}
-	}
-	return commit()
+	return nil
 }
 
 func addSource(exec execer, id, quote, sourceID, kind string, verified bool, now string) error {

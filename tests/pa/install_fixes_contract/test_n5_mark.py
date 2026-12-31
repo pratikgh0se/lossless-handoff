@@ -317,12 +317,17 @@ class Acts(Base):
         res = self.save(self.root, "--kind", "rule", "--text", "Tag each release build", "--why", "traceable",
                         "--quote", "tag each release build", now=self.tick())
         self.assertEqual((res["status"], res["verifier"]["duplicate_of"]), ("duplicate", self.eid(4)))
+        return res
 
-    def test_IF5_F_verified_duplicate_ends_mark(self):
-        self.verified_duplicate()
+    def test_IF5_F_verified_duplicate_keeps_mark(self):
+        count = "SELECT COUNT(*) FROM sources WHERE entry_id = ?"
+        before, sources = self.imported_rows(4), self.rows(self.db, count, (self.eid(4),))
+        res = self.verified_duplicate()
+        self.assertEqual(res["reason"], "import_review_needed")
         row = self.entry(self.db, self.eid(4))
-        self.assertEqual((row["imported_unverified"], row["status_source"]), (0, None))
-        self.assertIn(self.line(4), self.next_block())
+        self.assertEqual((row["imported_unverified"], row["status_source"]), (1, None))
+        self.assertEqual(self.rows(self.db, count, (self.eid(4),)), sources)
+        self.unchanged(before, 4)
 
     def test_IF5_F_verified_duplicate_keeps_other_marks(self):
         before = self.imported_rows(1, 2, 3, 5)
