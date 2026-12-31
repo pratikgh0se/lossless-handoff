@@ -25,8 +25,9 @@ const (
 )
 
 const (
-	maxSize     = 1 << 20
+	maxSize     = 1_000_000
 	keptBackups = 30
+	tempPrefix  = ".pa-md-"
 )
 
 // File is one md file to sync.
@@ -45,16 +46,23 @@ type Result struct {
 	SHA      string // of the file, with State OK
 	Wrote    bool
 	Lines    int
+	Unmarked int // the lines of the section that the owner wrote
 	Restored []string
-	Before   string // the sha256 of the old file outside its section, when written
+	Before   string // the sha256 of the old file outside its section, with State OK
 	After    string // the same of the new file
 	Err      error  // why State is WriteFailed
+}
+
+// TooBig reports a file over the size limit. Such a file is not read.
+func (f File) TooBig() bool {
+	info, err := os.Stat(f.Path)
+	return err == nil && info.Mode().IsRegular() && info.Size() > maxSize
 }
 
 // Idle reports a file with nothing to manage: its store has no entry and the
 // file has no marker line.
 func (f File) Idle() bool {
-	if len(f.Entries) > 0 {
+	if len(f.Entries) > 0 || f.TooBig() {
 		return false
 	}
 	if info, err := os.Stat(f.Path); err != nil || !info.Mode().IsRegular() {
@@ -122,12 +130,33 @@ func (f File) try() (Result, error) {
 	if !ok {
 		return Result{State: MarkersBad}, nil
 	}
-	r := Result{State: OK, SHA: fmt.Sprintf("%x", sha256.Sum256(b.data)), Lines: b.lines, Restored: b.restored}
+	f.Sweep()                // after each refusal of the file, before its write
+	made, _ := split(b.data) // rebuild has checked it
+	r := Result{State: OK, SHA: fmt.Sprintf("%x", sha256.Sum256(b.data)), Lines: b.lines,
+		Unmarked: len(made.lines) - 1 - b.lines, // 1 is the heading
+		Restored: b.restored, Before: fmt.Sprintf("%x", sha256.Sum256(b.before)), After: fmt.Sprintf("%x", sha256.Sum256(b.after))}
 	if info != nil && bytes.Equal(old, b.data) {
 		return r, nil
 	}
-	r.Wrote, r.Before, r.After = true, fmt.Sprintf("%x", sha256.Sum256(b.before)), fmt.Sprintf("%x", sha256.Sum256(b.after))
+	r.Wrote = true
 	return r, f.replace(old, info, b.data)
+}
+
+// Sweep removes each temp file that a killed run left in the folder of the file:
+// a regular file of the temp name that is older than 1 hour. A failure waits for
+// the next run.
+func (f File) Sweep() {
+	dir := filepath.Dir(f.Path)
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), tempPrefix) {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && f.Now.Sub(info.ModTime()) > time.Hour {
+			os.Remove(path)
+		}
+	}
 }
 
 // replace renames a temp file with data over the file, after a backup of old.
@@ -137,7 +166,7 @@ func (f File) replace(old []byte, info fs.FileInfo, data []byte) error {
 	if info != nil {
 		mode = info.Mode().Perm()
 	}
-	temp, err := os.CreateTemp(filepath.Dir(f.Path), ".pa-md-*")
+	temp, err := os.CreateTemp(filepath.Dir(f.Path), tempPrefix+"*")
 	if err != nil {
 		return err
 	}

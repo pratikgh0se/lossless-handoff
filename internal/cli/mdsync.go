@@ -104,13 +104,25 @@ func mdRow(db store.Querier, project int64) (path, state string, err error) {
 }
 
 // lockMD keeps other pa processes away from one md file.
-func (a *app) lockMD(path string) (unlock func(), err error) {
+func (a *app) lockMD(path string) (unlock func(), err error) { return a.flockMD(path, syscall.LOCK_EX) }
+
+// lockMDWithin is lockMD with a limit: after wait it fails with EWOULDBLOCK.
+func (a *app) lockMDWithin(path string, wait time.Duration) (unlock func(), err error) {
+	for end := time.Now().Add(wait); ; time.Sleep(20 * time.Millisecond) {
+		unlock, err = a.flockMD(path, syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(end) {
+			return unlock, err
+		}
+	}
+}
+
+func (a *app) flockMD(path string, how int) (unlock func(), err error) {
 	name := fmt.Sprintf("md-%x.lock", sha256.Sum256([]byte(path)))
 	f, err := os.OpenFile(filepath.Join(a.home, "tmp", name), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := syscall.Flock(int(f.Fd()), how); err != nil {
 		f.Close()
 		return nil, err
 	}
@@ -145,7 +157,11 @@ func (a *app) mdPause() time.Duration {
 }
 
 func (a *app) syncFile(t mdTarget) error {
-	unlock, err := a.lockMD(t.path)
+	unlock, err := a.lockMDWithin(t.path, store.Wait)
+	if errors.Is(err, syscall.EWOULDBLOCK) { // the file waits for a later run
+		a.logEvent("md_lock_timeout", map[string]any{"file": t.path, "project": t.prefix})
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -164,7 +180,10 @@ func (a *app) syncFile(t mdTarget) error {
 	var r mdsync.Result
 	switch {
 	case f.Idle() || t.root != "" && shadowsAgents(t):
-	case !stored: // a lost store file: the section can hold the only copy of the rules
+		if !a.guarded(t.path) {
+			f.Sweep()
+		}
+	case !stored && !f.TooBig(): // a lost store file: the section can hold the only copy of the rules
 		a.logEvent("error", map[string]any{"message": "md sync: no store file for the section of " + t.path})
 	case a.guarded(t.path):
 		r.State = scratchGuard
@@ -229,13 +248,14 @@ func (a *app) logSync(t mdTarget, r mdsync.Result) {
 	if r.State == mdsync.MarkersBad {
 		log("md_markers_bad", map[string]any{})
 	}
-	if !r.Wrote {
+	if r.State != mdsync.OK {
 		return
 	}
 	for _, id := range r.Restored {
 		log("md_line_restored", map[string]any{"entry_id": id})
 	}
-	log("md_sync", map[string]any{"lines": r.Lines, "outside_sha_before": r.Before, "outside_sha_after": r.After})
+	log("md_sync", map[string]any{"lines": r.Lines, "unmarked_lines": r.Unmarked,
+		"outside_sha_before": r.Before, "outside_sha_after": r.After})
 }
 
 // excludeLocal adds CLAUDE.local.md to .git/info/exclude of a repo whose .git is
