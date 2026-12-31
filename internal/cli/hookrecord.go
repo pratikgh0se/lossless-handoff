@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"time"
 
 	"modernc.org/sqlite"
@@ -77,10 +80,35 @@ func (a *app) recordSpool(r *hookRun) (string, error) {
 		a.queued = spoolBlock(a.queued, r.block, r.project)
 		a.logBlock(r.block, r.project)
 	}
-	if r.event == "session-start" {
-		return "deferred", nil
+	if r.event != "session-start" {
+		return "spooled", nil
 	}
-	return "spooled", nil
+	// The session can be a known one: then only the mark tells its next prompt.
+	if store.Busy(a.storeErr) && (r.on || r.interactive == nil) {
+		if err := os.WriteFile(a.startMark(r.in.SessionID), nil, 0o600); err != nil {
+			return "", err
+		}
+	}
+	return "deferred", nil
+}
+
+// startMark is the file that says that a start block of the session is still to
+// print. Its name has no `.json`, so no replay reads it.
+func (a *app) startMark(sid string) string {
+	return filepath.Join(a.home, "spool", fmt.Sprintf("%x.start", sha256.Sum256([]byte(sid))))
+}
+
+// startLost reports a start block of the session that a lock stopped.
+func (a *app) startLost(sid string) bool {
+	_, err := os.Lstat(a.startMark(sid))
+	return err == nil
+}
+
+// startPrinted takes the mark away; most sessions have none.
+func (a *app) startPrinted(sid string) {
+	if err := os.Remove(a.startMark(sid)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		a.logEvent("error", map[string]any{"message": "start mark: " + err.Error()})
+	}
 }
 
 // load reads the stored session, the time of the run and the interactive decision.

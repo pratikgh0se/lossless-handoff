@@ -107,6 +107,7 @@ func (a *app) printStart(event string, in hookInput, chain string) (string, erro
 	if err != nil || result == "deferred" {
 		return result, err
 	}
+	a.startPrinted(in.SessionID)
 	return result, a.printBlock(event, text)
 }
 

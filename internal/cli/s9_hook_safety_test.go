@@ -233,6 +233,29 @@ func TestR_pa_147_UnknownSessionPrintsAtItsFirstPrompt(t *testing.T) {
 	}
 }
 
+// A lock that also stops the reads hides that the session is known: its next
+// prompt prints the start block, one time.
+func TestR_pa_147_KnownSessionUnderAReadLockPrintsAtItsNextPrompt(t *testing.T) {
+	e := s9HookSetup(t)
+	e.start("s1")
+	e.prompt("s1", "p1", "words before the lock")
+	unlock := s9Lock(t, store.Path(e.home, "common"), true)
+	out := e.run("session-start", "s1", map[string]any{"source": "compact"})
+	unlock()
+	if out != "" || !strings.Contains(e.log(), `"result":"deferred"`) {
+		t.Fatalf("output %q\n%s", out, e.log())
+	}
+	if out := e.prompt("s1", "p2", "words after the lock"); !strings.Contains(out, "How to use Plot Armor") {
+		t.Fatalf("no start block: %q", out)
+	}
+	if out := e.prompt("s1", "p3", "more words"); strings.Contains(out, "How to use Plot Armor") {
+		t.Fatalf("a second start block: %q", out)
+	}
+	if n := e.count("SELECT COUNT(*) FROM receipts WHERE hook = 'start'"); n != 2 || len(e.spool()) != 0 {
+		t.Fatalf("%d start receipts, spool %q", n, e.spool())
+	}
+}
+
 // breakCommon makes the common file unusable and returns the repair.
 func (e s9Hooks) breakCommon(how string) (repair func()) {
 	e.t.Helper()

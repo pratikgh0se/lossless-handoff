@@ -40,7 +40,7 @@ func (a *app) prompt(in hookInput, result string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !started {
+	if !started || a.startLost(in.SessionID) {
 		in.Source = "deferred"
 		return a.printStart("UserPromptSubmit", in, chain)
 	}
