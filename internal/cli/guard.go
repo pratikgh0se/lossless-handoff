@@ -264,6 +264,10 @@ func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
 			}
 		}
 		if m[3] == "" {
+			// In a word, only a blank after act tells a command from a pattern: (pa act|pa hook).
+			if inWord && strings.TrimSpace(m[2]) == m[2] {
+				continue
+			}
 			// Written text can name the bare words.
 			named := g.written && depth == 0 && m[1] == "" && (m[2] == "\x60" || m[2] == ")")
 			if !away && !named {

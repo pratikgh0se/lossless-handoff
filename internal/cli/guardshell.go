@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"math"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -22,6 +23,8 @@ type shellParser struct {
 	owner    *int       // the place of the open command in commands, -1 until it ends
 	pipe     int        // the first command that can read from another one, or -1
 	write    int        // the last command that can write a script file, or -1
+	prose    []string   // the .md, .txt and .log files that a redirect writes
+	input    []string   // the files that a redirect reads
 	waiting  []hereDoc  // here-documents that start at the next line
 	bad      bool       // the text is no whole command: a quote or a group has no end
 }
@@ -71,6 +74,9 @@ func (p *shellParser) list(end string) {
 	flush := func() {
 		if len(words) > 0 {
 			*p.owner = len(p.commands)
+			if len(words) == 1 && words[0] == "exec" && p.write == len(p.commands) {
+				p.write = math.MaxInt // exec > file: also each command after it writes there
+			}
 			p.commands = append(p.commands, words)
 		}
 		words, started = nil, false
@@ -165,8 +171,12 @@ func (p *shellParser) redirect() {
 		p.waiting = append(p.waiting, hereDoc{word, tabs, quoted, p.owner})
 	case sign == "<<<":
 		p.docs = append(p.docs, shellDoc{word, p.owner})
-	case strings.Contains(sign, ">") && !noScript.MatchString(word):
-		p.write = len(p.commands)
+	case sign == "<":
+		p.input = append(p.input, word)
+	case proseFile.MatchString(word) && len(p.prose) < 20: // namesProse looks for each one in each word
+		p.prose = append(p.prose, filepath.Base(word))
+	case strings.Contains(sign, ">") && !stream.MatchString(word):
+		p.write = max(p.write, len(p.commands))
 	}
 }
 
@@ -206,9 +216,10 @@ func (p *shellParser) sub(text string, read func(*shellParser)) {
 		p.bad = true
 		return
 	}
-	q := &shellParser{text: text, nest: p.nest + 1, commands: p.commands, docs: p.docs, pipe: p.pipe, write: p.write}
+	q := &shellParser{text: text, nest: p.nest + 1, commands: p.commands, docs: p.docs, pipe: p.pipe, write: p.write,
+		prose: p.prose, input: p.input}
 	read(q)
-	p.commands, p.docs, p.pipe, p.write = q.commands, q.docs, q.pipe, q.write
+	p.commands, p.docs, p.pipe, p.write, p.prose, p.input = q.commands, q.docs, q.pipe, q.write, q.prose, q.input
 	p.bad = p.bad || q.bad || len(q.waiting) > 0
 }
 
@@ -400,8 +411,10 @@ var (
 	// An expansion with a pattern: ${x%...}, ${x#...} or ${x/...}.
 	bracePattern = regexp.MustCompile(`^!?(?:\w{1,99}|[@*])(?:\[[^\]]{0,99}\])?[%#/]`)
 	assignment   = regexp.MustCompile(`(?s)^([A-Za-z_][A-Za-z0-9_]*)(\+?)=(.*)$`)
-	// The target of a redirect that is no script: a stream or a file of prose.
-	noScript = regexp.MustCompile(`^(?:\d+|-|/dev/(?:null|stdout|stderr)|(?s:.*)\.(?:md|txt|log))$`)
+	// The target of a redirect that is no script: a stream, or a file of prose
+	// that no command of the call can run.
+	stream    = regexp.MustCompile(`^(?:\d+|-|/dev/(?:null|stdout|stderr))$`)
+	proseFile = regexp.MustCompile(`(?s)\.(?:md|txt|log)$`)
 
 	keywords = []string{"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc"}
 	shells   = []string{"sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "$SHELL", "${SHELL}"}
@@ -410,7 +423,7 @@ var (
 	talkers = map[string][]string{"echo": nil, "printf": nil, "cat": nil, "grep": nil, "egrep": nil, "fgrep": nil, "rg": nil,
 		"git": {"add", "branch", "commit", "diff", "grep", "log", "notes", "push", "show", "stash", "status", "tag"},
 		"gh":  {"api", "issue", "pr", "release", "repo", "run", "search"}}
-	// These do not run what they read from a pipe.
+	// These do not run what they read from a pipe, but see filtersOnly for awk.
 	filters = []string{"awk", "gawk", "sed", "sort", "uniq", "head", "tail", "wc", "tr", "cut", "jq", "column", "less", "ls", "cd", "pwd",
 		"test", "[", "[[", "true", "false", ":", "date", "sleep", "mkdir", "read", "exit", "for", "case", "esac", "done", "fi", "}"}
 	// The wrapper words, each with its options that take the next word.
@@ -444,23 +457,30 @@ func (g guardPaths) shellRunsPA(text string, elsewhere bool, depth int) bool {
 		bodies[i], away[i] = g.front(words, elsewhere)
 		body := bodies[i]
 		if len(body) == 0 {
+			elsewhere = elsewhere && away[i] // PA_HOME=... alone also holds for the commands after it
 			continue
 		}
-		if body[0] == "unset" && slices.Contains(body, "PA_HOME") {
-			elsewhere = false // the commands after it are on the live store
+		if slices.ContainsFunc(body[1:], func(w string) bool { return strings.HasPrefix(w, "PA_HOME") }) {
+			elsewhere = false // unset or export: the commands after it can be on the live store
 		}
 		if g.commandRunsPA(body, away[i], depth) {
 			return true
 		}
 		reader = reader || !away[i] && readsCommands(body)
-		if !talks(body) && !slices.Contains(filters, filepath.Base(body[0])) {
+		if !talks(body) && !filtersOnly(body) {
 			lastRunner = i
+			if p.namesProse(words) {
+				p.write = len(p.commands)
+			}
 		}
 	}
 
 	// The other texts of the call: runsPA reads each one as a script. Those of a
 	// command that only prints or stores them are none, if no command that could
 	// run them gets them.
+	if p.namesProse(p.input) {
+		p.write = len(p.commands)
+	}
 	piped := p.pipe >= 0 && lastRunner >= p.pipe
 	stored := func(i int) bool { return !piped && p.write < i && talks(bodies[i]) }
 	for i, words := range p.commands {
@@ -504,6 +524,20 @@ func talks(words []string) bool {
 	}
 	commands, ok := talkers[words[0]]
 	return ok && (commands == nil || len(words) > 1 && slices.Contains(commands, words[1]))
+}
+
+// filtersOnly is true for a command that does not run what it reads from a pipe.
+func filtersOnly(words []string) bool {
+	name := filepath.Base(words[0])
+	return slices.Contains(filters, name) && (!strings.HasSuffix(name, "awk") ||
+		!slices.ContainsFunc(words, func(w string) bool { return strings.Contains(w, "system") || strings.Contains(w, "|") }))
+}
+
+// namesProse is true when a word names a file of prose that the call writes.
+func (p *shellParser) namesProse(words []string) bool {
+	return slices.ContainsFunc(p.prose, func(file string) bool {
+		return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(w, file) })
+	})
 }
 
 // shellTexts gives the texts after -c of the shells in a command. A shell can
