@@ -21,9 +21,6 @@ const spoolLimit = 200
 // kept (G.1, 9.7 rule 2).
 const purgeDays = 30
 
-// skippedParts are the nightly parts (G.1) that this stage does not build.
-var skippedParts = []string{"view_refresh"}
-
 type nightStep struct {
 	name string
 	run  func() error
@@ -49,7 +46,7 @@ func (a *app) nightly(args []string) error {
 			failed = append(failed, fmt.Errorf("%s: %w", step.name, err))
 		}
 	}
-	skipped := skippedParts
+	var skipped []string
 	if *noBackup {
 		skipped = append(skipped, "backup")
 	}
@@ -62,7 +59,7 @@ func (a *app) nightly(args []string) error {
 	return errors.Join(failed...)
 }
 
-// nightSteps are the built steps of G.1 in their order. The backup step sets
+// nightSteps are the steps of G.1 in their order. The backup step sets
 // backedUp.
 func (a *app) nightSteps(backup bool, backedUp *bool) []nightStep {
 	return []nightStep{
@@ -84,6 +81,8 @@ func (a *app) nightSteps(backup bool, backedUp *bool) []nightStep {
 		{"delivery_check", a.deliveryCheck},
 		{"md_sync", a.syncMD},
 		{"level_sweep", a.levelSweep},
+		// After the steps that change entries, so that a view holds their result.
+		{"view_refresh", a.writeViews},
 		// After the replay, so that a record that waited in the spool is purged too.
 		{"purges", func() error {
 			if !*backedUp {
