@@ -11,9 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
+	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
 )
 
 // rereadLedger reads a ledger once more after the delta parsed it. A test
@@ -33,7 +36,7 @@ type deltaOutput struct {
 	Ledgers     []ledgerResult `json:"ledgers"`
 	NewRules    []string       `json:"new_rules"`
 	NumberTaken []deltaLine    `json:"number_taken"`
-	Changed     int            `json:"changed"` // the count of known lines with another hash: nothing is done
+	Changed     int            `json:"changed"` // the count of changed lines that the delta leaves as they are
 	Gone        []deltaLine    `json:"gone"`
 }
 
@@ -63,11 +66,11 @@ func (a *app) migrateDelta() error {
 	var missing []ledgerImport
 	for _, key := range slices.Sorted(maps.Keys(prefixes)) {
 		l := &ledger{Key: key, Prefix: prefixes[key], Included: true}
-		if _, err := os.Stat(filepath.Join(from, key, "decisions.md")); errors.Is(err, fs.ErrNotExist) {
+		if info, err := os.Stat(filepath.Join(from, key, "decisions.md")); errors.Is(err, fs.ErrNotExist) {
 			missing = append(missing, ledgerImport{planned: l, fresh: &ledger{}})
 		} else if err != nil {
 			return err
-		} else {
+		} else if info.Mode().IsRegular() { // a read of a pipe blocks
 			present.Ledgers = append(present.Ledgers, l)
 		}
 	}
@@ -97,6 +100,10 @@ func importedLedgers(records []json.RawMessage) (map[string]string, error) {
 			return nil, err
 		}
 		if r.Status == "imported" {
+			// The key is joined to the --from folder.
+			if r.Key == "." || r.Key == ".." || r.Key != filepath.Base(r.Key) {
+				return nil, fmt.Errorf("run.json: the ledger key %q is not a folder name", r.Key)
+			}
 			prefixes[r.Key] = r.Prefix
 		}
 	}
@@ -144,7 +151,7 @@ func (a *app) deltaLedger(in ledgerImport, out *deltaOutput) (ledgerResult, erro
 	}
 	defer db.Close()
 
-	added, err := compareLines(db, key, fresh, out)
+	added, changed, err := compareLines(db, key, fresh, out)
 	if err != nil {
 		return res, err
 	}
@@ -152,7 +159,7 @@ func (a *app) deltaLedger(in ledgerImport, out *deltaOutput) (ledgerResult, erro
 	only.accepted, only.parsed = added, fresh.parsed-(len(fresh.accepted)-len(added))
 	rows := a.rowsOf(proj, key, &only, &res)
 	res.Parsed, res.Imported = fresh.parsed, len(rows)
-	if len(rows) == 0 {
+	if len(rows)+len(changed) == 0 {
 		return res, nil
 	}
 	// Before the first entry, as in the first import.
@@ -176,17 +183,42 @@ func (a *app) deltaLedger(in ledgerImport, out *deltaOutput) (ledgerResult, erro
 			out.NumberTaken = append(out.NumberTaken, deltaLine{key, fmt.Sprintf("D%d", r.num), r.id})
 		}
 	}
-	return res, nil
+	// After the new lines, so that a new number takes none of theirs.
+	return res, a.deltaAllChanged(db, proj, changed, out)
 }
 
-// compareLines returns the lines of fresh with no import. It lists in out the
-// lines with another hash than the seen one, and the imported lines that are gone.
-func compareLines(db *sql.DB, key string, fresh *ledger, out *deltaOutput) (added []fileLine, err error) {
+// deltaAllChanged applies the changed lines of one ledger and adds to out those
+// that stay and the new rules.
+func (a *app) deltaAllChanged(db *sql.DB, proj store.Project, changed []changedLine, out *deltaOutput) error {
+	for _, c := range changed {
+		made, left, err := a.deltaChanged(db, proj, c)
+		if err != nil {
+			return err
+		}
+		if left {
+			out.Changed++
+		}
+		if made.kind == "rule" {
+			out.NewRules = append(out.NewRules, made.id)
+		}
+	}
+	return nil
+}
+
+// changedLine is a known line whose hash is not the seen one.
+type changedLine struct {
+	deltaLine
+	line fileLine
+}
+
+// compareLines returns the lines of fresh with no import and those with another
+// hash than the seen one. It lists in out the imported lines that are gone.
+func compareLines(db *sql.DB, key string, fresh *ledger, out *deltaOutput) (added []fileLine, changed []changedLine, err error) {
 	rows, err := db.Query(`SELECT m.old_id, m.new_id, COALESCE(s.line_sha, '') FROM import_map m
 		LEFT JOIN import_seen s ON s.ledger_key = m.ledger_key AND s.old_id = m.old_id
 		WHERE m.ledger_key = ? ORDER BY CAST(substr(m.old_id, 2) AS INTEGER)`, key)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	var known []deltaLine
@@ -194,13 +226,13 @@ func compareLines(db *sql.DB, key string, fresh *ledger, out *deltaOutput) (adde
 	for rows.Next() {
 		l, sha := deltaLine{Key: key}, ""
 		if err := rows.Scan(&l.OldID, &l.ID, &sha); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		known = append(known, l)
 		seen[l.OldID] = sha
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	inFile := map[string]bool{}
 	for _, line := range fresh.accepted {
@@ -210,7 +242,8 @@ func compareLines(db *sql.DB, key string, fresh *ledger, out *deltaOutput) (adde
 		if !ok {
 			added = append(added, line)
 		} else if sha != lineSHA(owner.Mask(line.raw)) {
-			out.Changed++
+			i := slices.IndexFunc(known, func(l deltaLine) bool { return l.OldID == old })
+			changed = append(changed, changedLine{known[i], line})
 		}
 	}
 	for _, l := range known {
@@ -218,7 +251,7 @@ func compareLines(db *sql.DB, key string, fresh *ledger, out *deltaOutput) (adde
 			out.Gone = append(out.Gone, l)
 		}
 	}
-	return added, nil
+	return added, changed, nil
 }
 
 // numberRawLines gives each cut row the next free line_no of its ledger in
@@ -250,4 +283,183 @@ func (a *app) projectOf(prefix string) (store.Project, error) {
 	r := rows[0]
 	return store.Project{ID: r["id"].(int64), Prefix: prefix, Root: fmt.Sprint(r["root"]),
 		Name: fmt.Sprint(r["name"]), Key: fmt.Sprint(r["project_key"])}, nil
+}
+
+// deltaChanged applies one changed line (12.5) in one write transaction. made is
+// the new entry, if it made one. left is true when it does nothing: the owner
+// acted on the entry.
+func (a *app) deltaChanged(db *sql.DB, proj store.Project, c changedLine) (made entryRow, left bool, err error) {
+	row, ok := a.entryOf(proj, c.Key, c.line)
+	if !ok {
+		return made, true, nil // no text is left after the mapping
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return made, false, err
+	}
+	defer tx.Rollback()
+	var mapped, sha string
+	if err := tx.QueryRow(`SELECT m.new_id, COALESCE(s.line_sha, '') FROM import_map m LEFT JOIN import_seen s
+		ON s.ledger_key = m.ledger_key AND s.old_id = m.old_id WHERE m.ledger_key = ? AND m.old_id = ?`,
+		c.Key, c.OldID).Scan(&mapped, &sha); err != nil || sha == lineSHA(row.raw) { // another run did it
+		return made, false, err
+	}
+	old, err := a.mappedOf(proj, mapped)
+	if err != nil {
+		return made, false, err
+	}
+	form, at := formOf(row.statusSource), a.clock().Format(logx.TimeFormat)
+	sameText := old.reads(row)
+	raw := true // the raw line of a new entry is kept only when it was cut
+	switch {
+	case sameText && form == formOf(old.source):
+	case old.acted:
+		return made, true, nil
+	case form != "act" && form != formOf(old.source):
+		err = archiveEntry(tx, old, row.statusSource, at)
+	case !sameText:
+		made, err = replaceEntry(tx, c, row, old, at)
+		raw = row.cut
+	default: // only the form differs, and the line is active again
+		return made, true, nil
+	}
+	if err == nil {
+		err = seeLine(tx, c, row.raw, raw)
+	}
+	if err != nil {
+		return made, false, err
+	}
+	return made, false, tx.Commit()
+}
+
+// formOf is the 12.3 form that an import status_source stands for.
+func formOf(source string) string {
+	switch {
+	case source == "import:superseded":
+		return "sup"
+	case strings.HasPrefix(source, "import:resolved:"):
+		return "res"
+	}
+	return "act"
+}
+
+// mappedEntry is the entry that stands for a ledger line. acted is true when the
+// owner acted on it.
+type mappedEntry struct {
+	id, kind, text, why, priority, status, source string
+	rev                                           int
+	acted                                         bool
+}
+
+// reads reports the same kind, text and why as those of the line.
+func (e mappedEntry) reads(r entryRow) bool {
+	return e.kind == r.kind && e.text == r.text && e.why == r.why
+}
+
+// mappedOf follows replaces and moved_to from id. The links of the import are
+// not followed: a sup line links 2 lines, and each keeps its own entry. An
+// entry that left the file of proj counts as acted on.
+func (a *app) mappedOf(proj store.Project, id string) (e mappedEntry, err error) {
+	for seen := map[string]bool{}; !seen[id]; {
+		seen[id] = true
+		next, err := a.queryAll(`SELECT e.id, e.created_at FROM links l JOIN entries e ON e.id = l.from_id
+			WHERE l.type = 'replaces' AND l.source <> 'migration' AND l.to_id = ?1
+			UNION ALL SELECT moved_to, '' FROM entries WHERE id = ?1 AND moved_to IS NOT NULL`, id)
+		if err != nil {
+			return e, err
+		}
+		if len(next) == 0 {
+			break
+		}
+		id = fmt.Sprint(slices.MaxFunc(next, func(x, y map[string]any) int {
+			return strings.Compare(fmt.Sprint(x["created_at"]), fmt.Sprint(y["created_at"]))
+		})["id"])
+	}
+	rows, err := a.queryAll(`SELECT kind, text, why, priority, status, rev, COALESCE(status_source, '') AS source,
+		EXISTS (SELECT 1 FROM questions q WHERE q.entry_id = e.id AND q.status = 'answered'
+		AND (q.reasons LIKE '%"review"%' OR q.reasons LIKE '%"review_level"%')) AS reviewed
+		FROM entries e WHERE id = ?1`, id)
+	if err != nil || len(rows) != 1 {
+		return mappedEntry{acted: true}, err
+	}
+	r := rows[0]
+	e = mappedEntry{id: id, kind: fmt.Sprint(r["kind"]), text: fmt.Sprint(r["text"]), why: fmt.Sprint(r["why"]),
+		priority: fmt.Sprint(r["priority"]), status: fmt.Sprint(r["status"]), source: fmt.Sprint(r["source"]),
+		rev: int(r["rev"].(int64))}
+	// A command or an answer writes its input as the source; a review_rest
+	// answer (rest:) is no act.
+	byOwner := e.source != "" && !strings.HasPrefix(e.source, "import:") && !strings.HasPrefix(e.source, "rest:")
+	e.acted = byOwner || r["reviewed"] != int64(0) || !strings.HasPrefix(id, proj.Prefix+"-")
+	return e, nil
+}
+
+// archiveEntry archives e with the import source; its pending questions and
+// open conflicts become moot (4.10).
+func archiveEntry(tx *sql.Tx, e mappedEntry, source, at string) error {
+	if _, err := tx.Exec(`UPDATE entries SET status = 'archived', hold = 0, status_source = ?, changed_at = ?,
+		changed_chain = 'migration', content_hash = ? WHERE id = ?`, source, at,
+		store.ContentHash(e.kind, e.text, e.why, e.priority, "archived", 0, e.rev), e.id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE questions SET status = 'moot', answered_at = ?, answer_source = ?
+		WHERE entry_id = ? AND status = 'pending'`, at, source, e.id); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE conflicts SET status = 'moot', closed_at = ?1, close_source = ?2
+		WHERE status = 'open' AND (new_id = ?3 OR old_id = ?3)`, at, source, e.id)
+	return err
+}
+
+// replaceEntry makes the new entry of a changed line with a new number, names it
+// in import_map and archives old with a replaces link.
+func replaceEntry(tx *sql.Tx, c changedLine, r entryRow, old mappedEntry, at string) (entryRow, error) {
+	id, num, err := store.NextEntryID(tx)
+	if err != nil {
+		return r, err
+	}
+	r.id = id
+	if _, err := tx.Exec(`INSERT INTO entries (id, project_id, num, kind, text, why, tokens, neg, priority, status, hold,
+		trust, origin, labels, imported_unverified, created_at, changed_at, changed_chain, status_source, rev, content_hash)
+		VALUES (?, (SELECT v FROM meta WHERE k = 'project_id'), ?, ?, ?, ?, ?, ?, ?, ?, 0, 'imported', 'migration', '', 1,
+		?, ?, 'migration', NULLIF(?, ''), 1, ?)`,
+		id, num, r.kind, r.text, r.why, strings.Join(textrules.Tokens(r.text), " "), textrules.Negative(r.text),
+		r.priority, r.status, r.createdAt, r.changedAt, r.statusSource,
+		store.ContentHash(r.kind, r.text, r.why, r.priority, r.status, 0, 1)); err != nil {
+		return r, err
+	}
+	if _, err := tx.Exec(`INSERT INTO entries_fts (rowid, text, why, labels)
+		SELECT rowid, text, why, labels FROM entries WHERE id = ?`, id); err != nil {
+		return r, err
+	}
+	if r.source != "" {
+		if err := addSource(tx, id, r.source, "import:"+c.Key+":"+c.OldID, "imported", false, r.createdAt); err != nil {
+			return r, err
+		}
+	}
+	if _, err := tx.Exec("UPDATE import_map SET new_id = ? WHERE ledger_key = ? AND old_id = ?",
+		id, c.Key, c.OldID); err != nil {
+		return r, err
+	}
+	if _, err := tx.Exec(`INSERT INTO links (from_id, to_id, type, created_at, source)
+		VALUES (?, ?, 'replaces', ?, 'migration')`, id, old.id, at); err != nil {
+		return r, err
+	}
+	// An archived entry keeps the source of its own end.
+	if old.status != "active" && old.status != "proposed" {
+		return r, nil
+	}
+	return r, archiveEntry(tx, old, "import:superseded", at)
+}
+
+// seeLine stores the hash of a changed line and, with keep, the raw line under
+// the next free line_no of its ledger.
+func seeLine(tx *sql.Tx, c changedLine, raw string, keep bool) error {
+	if _, err := tx.Exec(`INSERT INTO import_seen (ledger_key, old_id, line_sha) VALUES (?, ?, ?)
+		ON CONFLICT (ledger_key, old_id) DO UPDATE SET line_sha = excluded.line_sha`,
+		c.Key, c.OldID, lineSHA(raw)); err != nil || !keep {
+		return err
+	}
+	_, err := tx.Exec(`INSERT INTO import_lines (ledger, line_no, raw)
+		SELECT ?1, COALESCE(MAX(line_no), 0) + 1, ?2 FROM import_lines WHERE ledger = ?1`, c.Key, raw)
+	return err
 }
