@@ -188,9 +188,9 @@ func number(s string, c Command, own []int) (end int, reason string) {
 }
 
 // bare reports that s[i:j] is the first token after one of the phrases that end
-// at own.
+// at own. A token ends at white space, so the 17 of "17.5" or "17:30" is none.
 func bare(s string, i, j int, own []int) bool {
-	if j < len(s) && !strings.ContainsRune(marks, rune(s[j])) {
+	if after := strings.TrimLeft(s[j:], strings.TrimSpace(marks)); after != "" && after[0] != ' ' {
 		return false
 	}
 	return slices.ContainsFunc(own, func(p int) bool { return p <= i && strings.Trim(s[p:i], marks) == "" })
