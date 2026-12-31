@@ -285,7 +285,8 @@ func TestR_pa_127_APipeForALedgerIsNotRead(t *testing.T) {
 	if err := syscall.Mkfifo(dLedger("r-key"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code, got, raw := dDelta(t); code != 0 || len(got.Gone) != 0 || len(got.Ledgers) != 0 {
+	if code, got, raw := dDelta(t); code != 0 || len(got.Gone) != 0 || len(got.Ledgers) != 1 ||
+		got.Ledgers[0].Status != "not_a_file" {
 		t.Fatalf("delta: exit %d %s", code, raw)
 	}
 }

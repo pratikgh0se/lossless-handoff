@@ -72,6 +72,8 @@ func (a *app) migrateDelta() error {
 			return err
 		} else if info.Mode().IsRegular() { // a read of a pipe blocks
 			present.Ledgers = append(present.Ledgers, l)
+		} else {
+			out.Ledgers = append(out.Ledgers, ledgerResult{Key: key, Prefix: l.Prefix, Status: "not_a_file"})
 		}
 	}
 	// Every ledger is read before the first write.
