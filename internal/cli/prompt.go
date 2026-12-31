@@ -175,8 +175,9 @@ func (a *app) shownItems(chain string, cycle int64, waiting []map[string]any) (m
 // and the open question. A question that is shown joins b.items.
 func (a *app) promptHead(b *startBlock, prompt, chain string, projects []scoped, shown map[string]bool) ([]section, error) {
 	var head []section
-	if textrules.HasWord(prompt, "do handoff") || textrules.HasWord(prompt, "plot armor handoff") ||
-		strings.HasPrefix(prompt, "/pa handoff") {
+	asks := textrules.HasWord(prompt, "do handoff") || textrules.HasWord(prompt, "plot armor handoff") ||
+		strings.HasPrefix(prompt, "/pa handoff")
+	if asks && !strings.Contains(prompt, owner.HandoffLine) { // a pasted handoff prompt asks for nothing
 		head = append(head, section{text: handoffReminder})
 	}
 	question, asked, _, err := a.waiting(chain, projects)
@@ -412,7 +413,10 @@ func (a *app) noteChanges(g *changeGroups, p scoped, chain, since string) error 
 		if g.shown[item.id+" "+item.hash] {
 			continue
 		}
-		line, _ := a.noteLine(r)
+		line, age := a.noteLine(r)
+		if age > noteFresh { // 6.4: an older note is not shown in full
+			continue
+		}
 		g.notes = append(g.notes, changeLine{at: fmt.Sprint(r["changed_at"]), id: item.id, line: line, items: []startEntry{item}})
 	}
 	return nil

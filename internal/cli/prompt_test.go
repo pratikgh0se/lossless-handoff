@@ -1,0 +1,29 @@
+package cli
+
+import (
+	"testing"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
+)
+
+func TestR_pa_4_PastedHandoffPromptPrintsNoReminder(t *testing.T) {
+	a := app{home: noteFixture(t)}
+	pasted := owner.HandoffLine + "AB-D2 (project ab).\nGoal: Finish the parser"
+	for input, reminded := range map[string]bool{
+		pasted:                        false,
+		"read this\n" + pasted:        false,
+		"do handoff " + pasted:        false,
+		pasted + "\ndo handoff":       false,
+		"/pa handoff " + pasted:       false,
+		"plot armor handoff":          true,
+		"what is plot armor handoff?": true,
+	} {
+		head, err := a.promptHead(&startBlock{}, input, "c1", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(head) == 1 && head[0].text == handoffReminder; got != reminded || len(head) > 1 {
+			t.Errorf("%q: %v", input, head)
+		}
+	}
+}
