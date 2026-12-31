@@ -235,8 +235,7 @@ func (a *app) logSync(t mdTarget, r mdsync.Result) {
 	for _, id := range r.Restored {
 		log("md_line_restored", map[string]any{"entry_id": id})
 	}
-	log("md_sync", map[string]any{"lines": r.Lines, "unmarked_lines": r.Unmarked,
-		"outside_sha_before": r.Before, "outside_sha_after": r.After})
+	log("md_sync", map[string]any{"lines": r.Lines, "outside_sha_before": r.Before, "outside_sha_after": r.After})
 }
 
 // excludeLocal adds CLAUDE.local.md to .git/info/exclude of a repo whose .git is

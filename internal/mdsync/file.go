@@ -45,7 +45,6 @@ type Result struct {
 	SHA      string // of the file, with State OK
 	Wrote    bool
 	Lines    int
-	Unmarked int // the other lines of the section, when written
 	Restored []string
 	Before   string // the sha256 of the old file outside its section, when written
 	After    string // the same of the new file
@@ -58,12 +57,8 @@ func (f File) Idle() bool {
 	if len(f.Entries) > 0 {
 		return false
 	}
-	info, err := os.Stat(f.Path)
-	if err != nil || !info.Mode().IsRegular() {
+	if info, err := os.Stat(f.Path); err != nil || !info.Mode().IsRegular() {
 		return true
-	}
-	if info.Size() > maxSize { // not read; the sync refuses it
-		return false
 	}
 	data, err := os.ReadFile(f.Path)
 	// markers is not ok only for a file that has a marker line.
@@ -132,8 +127,6 @@ func (f File) try() (Result, error) {
 		return r, nil
 	}
 	r.Wrote, r.Before, r.After = true, fmt.Sprintf("%x", sha256.Sum256(b.before)), fmt.Sprintf("%x", sha256.Sum256(b.after))
-	made, _ := split(b.data)                   // rebuild has checked it
-	r.Unmarked = len(made.lines) - 1 - b.lines // 1 is the heading
 	return r, f.replace(old, info, b.data)
 }
 
