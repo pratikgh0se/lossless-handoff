@@ -197,6 +197,49 @@ func TestR_pa_111_AConflictQuestionNeedsAnAnswer(t *testing.T) {
 	w.refused("answer_needed", "confirm", "AB-D17", "--quote", "confirm AB-D17")
 }
 
+// unasked makes AB-D17 a held distiller entry with an open conflict and no
+// question, as the save leaves it over the limit of the file.
+func (w *seamWorld) unasked(priority string) {
+	w.t.Helper()
+	w.targetEntry(w.ab, 5, "active", "use unittest")
+	w.exec(w.ab, `UPDATE entries SET origin = 'distiller', status = 'proposed', hold = 1, priority = ?
+		WHERE id = 'AB-D17'`, priority)
+	w.exec(w.ab, `INSERT INTO conflicts (id, new_id, old_id, type, score, reason, status, opened_at)
+		VALUES ('C5', 'AB-D17', 'AB-D5', 'contradiction', 1, 'polarity', 'open', 'then')`)
+}
+
+func TestR_pa_111_AnUnaskedConflictIsAskedFirst(t *testing.T) {
+	const reasons = "SELECT count(*) || ' ' || max(reasons) || ' ' || max(conflict_id) AS v FROM questions WHERE entry_id = 'AB-D17'"
+	for _, c := range []struct {
+		name, priority, words string
+		args                  []string
+	}{
+		{"confirm", "important", "confirm AB-D17", []string{"confirm", "AB-D17"}},
+		{"confirm of a critical entry", "critical", "confirm AB-D17", []string{"confirm", "AB-D17"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := proposedWorld(t, c.words)
+			w.unasked(c.priority)
+			for range 2 { // the second time the question is there
+				w.refused("answer_needed", append(c.args, "--quote", c.words)...)
+				if s := w.count(w.ab, reasons); !strings.HasPrefix(s, `1 ["conflict"`) || !strings.HasSuffix(s, " C5") {
+					t.Fatal(s)
+				}
+			}
+			if w.used() != "0 " {
+				t.Fatal(w.used())
+			}
+		})
+	}
+}
+
+func TestR_pa_111_AnUnaskedConflictWithAnEndedEntryIsNoConflict(t *testing.T) {
+	w := proposedWorld(t, "confirm AB-D17")
+	w.unasked("important")
+	w.exec(w.ab, "UPDATE entries SET status = 'archived' WHERE id = 'AB-D5'")
+	w.applied("confirm", "proposed", "active")
+}
+
 func TestR_pa_111_AnEntryThatIsNotProposedIsRefused(t *testing.T) {
 	for _, status := range []string{"active", "archived", "rejected"} {
 		t.Run(status, func(t *testing.T) {

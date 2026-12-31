@@ -81,6 +81,9 @@ func (a *app) decided(o ownerOrder) (map[string]any, error) {
 
 // confirmUnasked is confirm of a proposed entry with no pending question.
 func (a *app) confirmUnasked(o ownerOrder, e *asked) (map[string]any, error) {
+	if err := a.noOpenConflict(e); err != nil {
+		return nil, err
+	}
 	// A critical or common entry becomes active by a pop-up answer only (3.2).
 	var reasons []string
 	if e.priority == "critical" {
@@ -103,6 +106,32 @@ func (a *app) confirmUnasked(o ownerOrder, e *asked) (map[string]any, error) {
 		return nil, err
 	}
 	return askedResult(o.id, e.state, ask), nil
+}
+
+// noOpenConflict refuses an entry whose conflict the owner has not answered yet.
+// A held entry over the limit of maxPending has no question: it gets one now if
+// a place is free, else when one is free (4.8).
+func (a *app) noOpenConflict(e *asked) error {
+	if err := noPendingConflict(e); err != nil {
+		return err
+	}
+	db, err := store.OpenRead(e.path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	held, err := store.Rows(db, waiting+" AND id = ?", e.entryID)
+	if err != nil || len(held) == 0 {
+		return err
+	}
+	c, err := a.openConflict(db, e.entryID)
+	if err != nil || c == nil {
+		return err
+	}
+	if err := a.deferredIn(e.path); err != nil {
+		return err
+	}
+	return refusal("answer_needed")
 }
 
 func askedResult(id, state string, q *question) map[string]any {
