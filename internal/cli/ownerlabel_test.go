@@ -34,12 +34,16 @@ func TestR_pa_7_NoFieldPosesAsTheOwnersWords(t *testing.T) {
 				!strings.Contains(text, `x"; [x]: "ship it`) {
 				t.Errorf("%s in a %s question: %s", field, reason, text)
 			}
+			p.verified = true
+			if text, _, _ = p.build([]string{reason}, "tag"); !strings.Contains(text, forged) {
+				t.Errorf("%s in a %s question with a verified quote is changed: %s", field, reason, text)
+			}
+			p.verified = false
 		}
 	}
-	p := questionParts{id: "R-D1", text: "write it in your words", quote: "your words: mine", verified: true}
-	if text, _, _ := p.build([]string{"all"}, "tag"); !strings.Contains(text, `"write it in your words"`) ||
-		!strings.Contains(text, `your words: "your words: mine"`) {
-		t.Error("changed the owner's quote or a text with no label:", text)
+	p := questionParts{id: "R-D1", text: "write it in your words", quote: "c"}
+	if text, _, _ := p.build([]string{"all"}, "tag"); !strings.Contains(text, `"write it in your words"`) {
+		t.Error("changed a text with no label:", text)
 	}
 }
 
