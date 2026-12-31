@@ -272,6 +272,21 @@ func TestR_pa_110_ATypedAnswerIsRefused(t *testing.T) {
 	}
 }
 
+func TestR_pa_110_TheQuestionForAnotherFileKeepsItsOptions(t *testing.T) {
+	w, _, ask := askedWorld(t, "AB-D17")
+	text := strings.Replace(ask["text"].(string), "CLAUDE.local.md", "CLAUDE.md", 1)
+	if text == ask["text"] {
+		t.Fatal(text)
+	}
+	w.exec(w.ab, "UPDATE questions SET text = ? WHERE id = ?", text, ask["question_id"])
+	ask["text"] = text
+	got := w.pick(ask, "Save as critical")
+	next, _ := got["next_ask"].(map[string]any)
+	if next == nil || !slices.Equal(next["options"].([]any), []any{"Save as critical", "Keep as it is"}) {
+		t.Fatal(got)
+	}
+}
+
 func TestR_pa_110_KeepAsItIsChangesNoEntry(t *testing.T) {
 	w, path, ask := askedWorld(t, "AB-D17")
 	before := w.statusOf(path, "AB-D17")

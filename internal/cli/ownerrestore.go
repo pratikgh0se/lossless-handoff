@@ -237,7 +237,6 @@ func (a *app) askRestore(e *asked, chain string) (*question, error) {
 		if q, err = a.reask(e, e.reasons, chain); err != nil {
 			return nil, err
 		}
-		q.Options = []string{q.Options[0], "Keep as it is"}
 		if err := insertQuestion(db, q, e.entryID, nil, chain, a.clock().Format(logx.TimeFormat)); err != nil {
 			return nil, err
 		}

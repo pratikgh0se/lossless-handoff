@@ -355,6 +355,9 @@ func (a *app) reask(q *asked, reasons []string, chain string) (*question, error)
 	}
 	out := &question{ID: store.ULIDAfter(a.now, taken.newest), Tag: newTag(taken.tags), Reasons: reasons}
 	out.Text, out.Options, out.Strict = p.build(reasons, out.Tag)
+	if out.Strict && q.restores() { // 4.10: a restore has the options of an active entry
+		out.Options = []string{out.Options[0], "Keep as it is"}
+	}
 	return out, nil
 }
 
