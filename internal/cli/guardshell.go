@@ -648,6 +648,13 @@ func (g guardPaths) front(words []string, away bool) (rest []string, elsewhere b
 				away = false // env takes the variable away: pa uses the default store
 			}
 			words = words[1:]
+			if text, ok := strings.CutPrefix(word, "-S"); ok && wrapper == "env" { // env runs the words of the value
+				if text == "" && len(words) > 0 {
+					text, words = words[0], words[1:]
+				}
+				words = append(strings.Fields(text), words...)
+				continue
+			}
 			if slices.Contains(wrappers[wrapper], word) && len(words) > 0 {
 				if wrapper == "env" && word == "-u" && words[0] == "PA_HOME" {
 					away = false

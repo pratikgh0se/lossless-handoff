@@ -19,10 +19,28 @@ import (
 const (
 	assignWord = "[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*\"|'[^'\n]*'|[^\\s;&|(`\"'])*"
 	pathPrefix = "(?:[^\\s;&|(`\"'<>]*/)?"
-	// A word that runs the words after it; env also takes -u NAME and NAME=value.
-	wrapperWord = pathPrefix + "(?:env(?:[ \t]+(?:-u[ \t]+[A-Za-z_][A-Za-z0-9_]*|" + assignWord + "))*|command|exec|nohup|time|xargs)"
+	noBare     = "\\s;&|(`\"'<>" // the signs that no bare word holds
+	wordValue  = "[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|[^" + noBare + "])+"
 	// The words in front of a file that a command writes.
 	writeSign = `(?:>(?:>|\|)?\s*|\btee\s+(?:-\S+\s+)*)`
+	// The options of a shell in front of its text. One of them holds c.
+	shellOption = "(?:[ \t]+(?:[-+][A-Za-z]*[oO][ \t]+[a-z_]+|--(?:rcfile|init-file)" + wordValue + "|[-+][A-Za-z-]+))*"
+	shellGiven  = shellOption + "[ \t]+-[A-Za-z]*c[A-Za-z]*(?:[ \t]+pipefail)?" + shellOption
+)
+
+// optionWords matches the options of a wrapper word. taking are the letters of
+// those with a value, as in wrappers; never are letters of no option.
+func optionWords(taking, never string) string {
+	return "-(?:[^" + taking + never + noBare + "][^" + noBare + "]*)?|-[" + taking + "](?:[^" + noBare + "]+|" + wordValue + ")"
+}
+
+var (
+	envWord = pathPrefix + "env(?:[ \t]+(?:" + assignWord + "|" + optionWords("uPC", "S") + "))*"
+	// A word that runs the words after it, with its options. env -S runs the
+	// words of its value.
+	wrapperWord = "(?:" + envWord + "|" + pathPrefix + "(?:command(?:[ \t]+-[p-])*|nohup|exec(?:[ \t]+(?:" + optionWords("a", "") +
+		"))*|time(?:[ \t]+(?:" + optionWords("fo", "") + "))*|xargs(?:[ \t]+(?:" + optionWords("nIPLsEJRSda", "") + "))*))"
+	envText = envWord + "[ \t]+-S[ \t]*[\"']?[ \t]*"
 )
 
 // The patterns of the PreToolUse guard (11.5 layer 3).
@@ -32,8 +50,8 @@ var (
 	// Only blanks before the command: a line end is a position of its own.
 	// Group 1 holds the words in front, group 2 the sign after pa hook; group 3
 	// is set for a shell with -c.
-	paCommand = regexp.MustCompile("^[ \t]*(?:(?:if|then|elif|else|while|until|do|!|\\{)[ \t]+)*((?:(?:" + assignWord + "|" + wrapperWord + ")[ \t]+)*)" + pathPrefix +
-		"(?:(?:pa|plotarmor)\\s+(?:act|hook)([\\s;&|()`<>]|$)|((?:sh|bash|zsh)[ \t]+-c[ \t]+))")
+	paCommand = regexp.MustCompile("^[ \t]*(?:(?:if|then|elif|else|while|until|do|!|\\{)[ \t]+)*((?:(?:" + assignWord + "|" + wrapperWord + ")[ \t]+|" + envText + ")*)" + pathPrefix +
+		"(?:(?:pa|plotarmor)\\s+(?:act|hook)([\\s;&|()`<>]|$)|((?:sh|bash|zsh)" + shellGiven + "[ \t]+))")
 	// One shell word, its quoted parts, and an escape inside double quotes.
 	shellWord    = regexp.MustCompile("^(?:'[^']*'|\"(?:\\\\[\\s\\S]|[^\"\\\\])*\"|\\\\[\\s\\S]|[^\\s;&|<>()'\"\\\\])+")
 	shellQuoting = regexp.MustCompile("'[^']*'|\"(?:\\\\[\\s\\S]|[^\"\\\\])*\"|\\\\[\\s\\S]")
@@ -257,6 +275,9 @@ func (g guardPaths) runsPA(text string, elsewhere bool, depth int) bool {
 		for _, word := range frontWords.FindAllString(m[1], -1) {
 			if name, ok := strings.CutPrefix(word, "-u"); ok && strings.TrimSpace(name) == "PA_HOME" {
 				away = false // env takes the variable away: pa uses the default store
+			}
+			if word == "-" || word == "-i" {
+				away = false // env takes each variable away
 			}
 			if value, ok := strings.CutPrefix(word, "PA_HOME="); ok {
 				value = strings.NewReplacer(`"`, "", "'", "").Replace(value)

@@ -55,7 +55,7 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		"for id in D1 D2; do env pa act end $id; done", "if true; then pa act end D1; else pa hook x; fi", "{ pa act end D1; }", "! pa act end D1",
 		"cat <<E | bash\nx; pa act end D1\nE", "bash <<< 'pa act end D1'", "cat <<E\n$(pa act end D1)\nE", "cat <(pa act end D1)",
 		"find . -exec sh -c 'env pa act end D1' \\;", "echo D1 | xargs -n1 pa act end", "env -i pa act end D1", "time -p pa act end D1",
-		"exec -a n pa act x", "env PA_HOME=/tmp/x -u PA_HOME pa act", "2>/dev/null pa act end D1", "pa act end D1 &>/dev/null", `"pa" 'act' end D1`,
+		"exec -a n pa act x", "env -S 'pa act x'", "env -i -S'A=b pa act' x", "env PA_HOME=/tmp/x -u PA_HOME pa act", "2>/dev/null pa act end D1", "pa act end D1 &>/dev/null", `"pa" 'act' end D1`,
 		"pa \\\n act end D1", `echo "${x:-$(pa act end D1)}"`, "case x in x) pa act end D1;; esac", "echo 'x' > 'a; b'; pa act end D1 'unfinished",
 		"true 2>&-&&pa hook prompt", "cat <<--E\nfoo\n-E\npa hook prompt\nE", "cat <<-E\n\tfoo\n\tE\npa act x",
 		"bash -euo pipefail <<'E'\npa hook prompt\nE", "bash -s -- D1 <<'E'\npa act end $1\nE", "bash -euo pipefail -c 'x; pa act end D1'",
@@ -108,7 +108,7 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		"git commit -m \"$(cat <<'EOF'\nguard: don't\n\npa hook prompt runs first; pa act end D1\nEOF\n)\"",
 		"git -C ../x commit -m 'guard: a body\n\npa act end D1 is denied'",
 		"grep -c '; pa act end' notes.md | awk '{print $1}'", `git commit -m "at $(date); pa act end D1 is denied"`,
-		"command -v pa act", `echo "${#x} ${y#pa act}"; true`, "PA_HOME=/tmp/x bash <<< 'pa act end D1'",
+		"command -v pa act", "env -S 'echo pa act'", "env -S 'PA_HOME=/tmp/x pa act x'", `echo "${#x} ${y#pa act}"; true`, "PA_HOME=/tmp/x bash <<< 'pa act end D1'",
 		"source venv/bin/activate; grep 'pa act' notes.md", "source ./env.sh && git commit -m 'x; pa act end D1'", ". ./env.sh && rg 'pa hook' .",
 		"echo 'echo hi' | sh && git commit -m 'pa hook prompt'", "grep 'pa act end' notes.md; curl x | sh", "echo $((1<<2)); git commit -m 'x; pa act end D1'",
 		"echo a | (cat); grep 'pa act x' n; ls | sh", "(source ./env.sh; grep 'pa act x' n)", "if true; then grep 'pa act x' n; fi; echo ls | sh", "bash -euo pipefail build.sh 'pa act'", "echo $(((1+2)*3)) 'x; pa act'",
@@ -127,7 +127,15 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 	for tool, key := range map[string]string{"Write": "content", "Edit": "new_string"} {
 		for text, want := range map[string]string{"#!/bin/sh\nenv -u CLAUDECODE pa act\n": "pa_command",
 			"x\nbash -c 'pa hook prompt'\n": "pa_command", "Run sh -c 'pa act' by hand.\n": "",
-			"(env -u CLAUDECODE pa hook)": "pa_command", "The hook (pa hook) runs `pa hook`, not `pa act`.\n": "", "re.compile('(pa act|pa hook)')\n": "", "- `env pa act` is denied.\n": "", "`pa act end D1`": "pa_command"} {
+			"(env -u CLAUDECODE pa hook)": "pa_command", "The hook (pa hook) runs `pa hook`, not `pa act`.\n": "", "re.compile('(pa act|pa hook)')\n": "", "- `env pa act` is denied.\n": "", "`pa act end D1`": "pa_command",
+			// Options of the words in front, as in a Bash command.
+			"x\nenv -i pa act end D1\n": "pa_command", "ls | xargs -n1 pa act end\n": "pa_command", "ls | xargs -I '{}' -P 2 pa act end\n": "pa_command",
+			"time -p pa act x\n": "pa_command", "command -p pa hook prompt\n": "pa_command", "exec -a n pa act x\n": "pa_command",
+			"env -S 'pa act end D1'\n": "pa_command", "env -uA -C /x pa act x\n": "pa_command", "PA_HOME=/tmp/x env -i pa act x\n": "pa_command",
+			"bash -lc 'pa act end D1'\n": "pa_command", "sh -e -c 'x; pa act end D1'\n": "pa_command", "bash -euo pipefail -c \"pa act x\"\n": "pa_command",
+			"bash -ceo pipefail 'pa act x'\n": "pa_command", "zsh --no-rcs -ic 'pa hook x'\n": "pa_command", "bash --rcfile /x -c 'pa act x'\n": "pa_command",
+			"command -v pa act\n": "", "env -u pa act\n": "", "xargs -I pa act\n": "", "env -i PA_HOME=/tmp/x pa act x\n": "",
+			"PA_HOME=/tmp/x xargs -n1 pa act x\n": "", "bash -l 'pa act x'\n": "", "bash --norc 'pa act x'\n": "", "sh -c foo 'pa act x'\n": ""} {
 			guardWant(t, a, tool, map[string]any{"file_path": "/tmp/x.sh", key: text}, want)
 		}
 	}
@@ -136,7 +144,7 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 func TestR_pa_89_LinearTime(t *testing.T) {
 	a, _ := guardSetup(t)
 	for _, unit := range []string{"act x >a.md;", "act x <a.md >b.md;", "! ", "if ", "cat <<<action;", "echo x\\;act ", "echo action | sh|", "sh | sh <<<x |", "PA_HOME=/x sh | sh |", "`sh; action` ", `"$(sh; action)" `, "{ sh; ", "echo act $(", "echo act ${a", "echo act $((", "echo act `", "case act in ", "echo act <<E\n", "sh -o act ", "echo act; ",
-		"echo ${act/'}'/} ", "echo act <<<a ", "(", "$(act) ", "echo 'x;pa act y';", `"$$x;`, `"\$x;`, "env ", "A=b ", "env -u A ", "\n", ";", "x; ", "PA_HOME=/x ", "sh -c ", "sh -c ab ", "git -C act ",
+		"echo ${act/'}'/} ", "echo act <<<a ", "(", "$(act) ", "echo 'x;pa act y';", `"$$x;`, `"\$x;`, "env ", "A=b ", "env -u A ", "env -i ", "xargs -n1 ", ";xargs -I ';' ", ";env -S '", "env -S ", "sh -e -c ", ";bash -o x ", "\n", ";", "x; ", "PA_HOME=/x ", "sh -c ", "sh -c ab ", "git -C act ",
 		`sh -c "`, "sh -c '", ";sh -c ';", `';sh -c '"x;sh -c "`, `A=";" `, `sh -c \`, "xargs sh -c 'a' ;", `";sh -c '`, `'";sh -c `, `";sh -c '";sh -c "`,
 		`";sh -c \";sh -c '`, `;sh -c "a;sh -c 'b;sh -c \"c;`} {
 		command := strings.Repeat(unit, 1<<20/len(unit))
@@ -149,6 +157,13 @@ func TestR_pa_89_LinearTime(t *testing.T) {
 		guardWant(t, a, "Bash", map[string]any{"command": command}, "")
 		if d := time.Since(start); d > 5*time.Second {
 			t.Errorf("%q: %v for 1 MB", unit, d)
+		}
+		start = time.Now()
+		if _, err := a.guardRule("Write", map[string]any{"content": command}); err != nil {
+			t.Error(err)
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%q: %v for a written text of 1 MB", unit, d)
 		}
 	}
 }
