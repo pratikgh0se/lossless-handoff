@@ -422,10 +422,10 @@ func (a *app) migrate(args []string) error {
 		return err
 	}
 	if *delta {
-		if len(rest) != 1 || rest[0] != "run" || *planSHA != "" {
-			return usageError("usage: pa migrate run --delta [--from <folder>]")
+		if len(rest) != 1 || rest[0] != "run" || *planSHA != "" || *from != "" {
+			return usageError("usage: pa migrate run --delta")
 		}
-		return a.migrateDelta(*from)
+		return a.migrateDelta()
 	}
 	if len(rest) == 1 && rest[0] == "run" {
 		if *planSHA == "" {

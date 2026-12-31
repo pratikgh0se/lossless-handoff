@@ -40,7 +40,7 @@ type deltaOutput struct {
 // migrateDelta is `pa migrate run --delta` (12.5): the lines of each imported
 // ledger that have no import become new entries. The latch migrate_done does not
 // stop it. A ledger with no import is left alone.
-func (a *app) migrateDelta(fromFlag string) error {
+func (a *app) migrateDelta() error {
 	runs, records, err := a.finishedRuns()
 	if err != nil {
 		return err
@@ -48,7 +48,7 @@ func (a *app) migrateDelta(fromFlag string) error {
 	if runs == 0 {
 		return a.refuse("wrong_stage", nil)
 	}
-	from, err := resolveFrom(fromFlag)
+	from, err := resolveFrom("")
 	if err != nil {
 		return err
 	}
