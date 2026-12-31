@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -88,5 +90,39 @@ func TestSaveNearDuplicateByMeaning(t *testing.T) {
 	if !slices.Contains(second.Verifier.Flags, flag) || second.Hold != 1 || second.Ask == nil ||
 		!strings.Contains(second.Ask.Text, "near_duplicate "+first.ID) {
 		t.Fatalf("second: %+v", second)
+	}
+}
+
+func TestR_pa_63_CriticalSaveOfUnsafeTextIsRefused(t *testing.T) {
+	home, _ := afterFixture(t)
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	t.Cleanup(func() { os.Stderr = old })
+	os.Stderr = write
+	var out bytes.Buffer
+	code := Run([]string{"save", "--kind", "task", "--project", "AB", "--priority", "critical",
+		"--text", "ask @bob"}, &out, io.Discard)
+	os.Stderr = old
+	write.Close()
+	hint, err := io.ReadAll(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res saveResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if code != exitRefused || res.Status != "refused" || res.Reason != "md_unsafe_text" || res.ID != nil {
+		t.Errorf("exit %d: %s", code, &out)
+	}
+	if string(hint) != "pa: reword it, or put the path in backticks\n" {
+		t.Errorf("hint %q", hint)
+	}
+	rows, err := query(store.Path(home, "ab"), "SELECT id FROM entries")
+	if err != nil || len(rows) != 1 {
+		t.Errorf("entries %v %v, want the seeded one", rows, err)
 	}
 }
