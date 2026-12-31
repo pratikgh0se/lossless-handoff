@@ -4,7 +4,9 @@ package cli
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 
@@ -22,7 +24,32 @@ func (a *app) scanner() owner.Scanner {
 func (a *app) jobScanner(j *job) owner.Scanner {
 	s := a.scanner()
 	s.Fence = func(tx *sql.Tx) error { return j.fence(tx) }
+	s.Ask = a.askLink
 	return s
+}
+
+// askLink puts the link question of a chain for a project into the common file,
+// one time for each pair (10.2, 4.10). A chat_projects row is an answered pair.
+func (a *app) askLink(tx *sql.Tx, chain string, p store.Project) error {
+	reasons := fmt.Sprintf(`["link","project:%d"]`, p.ID)
+	var done bool
+	err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM chat_projects WHERE chain = ?1 AND project_id = ?2)
+		OR EXISTS (SELECT 1 FROM questions WHERE chain = ?1 AND reasons = ?3)`, chain, p.ID, reasons).Scan(&done)
+	if err != nil || done {
+		return err
+	}
+	asked, err := a.askedBefore("")
+	if err != nil {
+		return err
+	}
+	// The name is a folder name: it is cleaned as other text that code takes.
+	name := cut(owner.Clean(owner.Printable(p.Name, false)), nameCut)
+	options, _ := json.Marshal([]string{"Link " + name, "Do not link"}) // strings always encode
+	now, tag := a.clock(), newTag(asked.tags)
+	_, err = tx.Exec(`INSERT INTO questions (id, tag, chain, reasons, strict, text, options, status, asked_at)
+		VALUES (?, ?, ?, ?, 0, ?, ?, 'pending', ?)`, store.ULIDAfter(now, asked.newest), tag, chain, reasons,
+		"This chat works mostly in "+name+". Link it? [q:"+tag+"]", string(options), now.Format(logx.TimeFormat))
+	return err
 }
 
 // callRows is what one tool call gives, nil for none.

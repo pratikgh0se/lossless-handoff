@@ -170,6 +170,19 @@ func TestPopup(t *testing.T) {
 	}
 }
 
+// The scan never takes the paste mark off a pop-up row.
+func TestR_pa_4_ScanKeepsPasteMark(t *testing.T) {
+	home := setup(t, 1,
+		`{"type":"assistant","uuid":"z","timestamp":"2026-12-02T10:00:00.000Z","message":{"content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{}}]}}`,
+		`{"type":"user","uuid":"u","timestamp":"2026-12-02T10:00:01.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1"}]},"toolUseResult":{"questions":[{"question":"Which?"}],"answers":{"Which?":"tabs"}}}`)
+	run(t, home, `INSERT INTO owner_inputs (source_id, sid, chain, kind, words, paste_suspect, text_sha, ts)
+		VALUES ('popup:t1:0', 's', 's', 'popup', 'tabs', 1, 'x', '2026-12-02T10:00:00.000Z')`)
+	var events []string
+	if m, ok := lookup(t, home, "tabs", &events); !ok || !m.Paste {
+		t.Fatal(m, ok)
+	}
+}
+
 func TestPopupToolUseBeforeCursor(t *testing.T) {
 	use := func(id, name string) string {
 		return `{"type":"assistant","uuid":"` + id + `","timestamp":"2026-12-02T10:00:00.000Z","message":{"content":[{"type":"tool_use","id":"` +
