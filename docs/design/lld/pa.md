@@ -98,7 +98,7 @@ R-pa-17: When a typed message has a question mark, has more than 40 words, or ha
   - Check: `grep -rqE 'func TestR_pa_17(_|\()' internal`
 
 
-R-pa-18: When `pa list`, `pa show`, `pa ask` or `pa statusline` starts, the program shall write no file and shall start no recovery. (LLD 11.3, 2.1)
+R-pa-18: When `pa statusline` starts, the program shall make no file and no folder, shall change no mode, shall write no log line and no store row, and shall start no recovery; when `pa list`, `pa show` or `pa ask` starts, it shall start no recovery and shall apply no spool file; the `-wal` and `-shm` files that SQLite makes for a store that exists do not count. (LLD 11.3, 2.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_18(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_18(_|\()' internal`
 
@@ -123,7 +123,7 @@ R-pa-22: When the owner runs `pa link` or `pa link --decline`, the program shall
   - Check: `grep -rqE 'func TestR_pa_22(_|\()' internal`
 
 
-R-pa-23: When Claude Code runs `pa statusline`, the program shall print one line and shall write no file. (LLD 11.3)
+R-pa-23: When Claude Code runs `pa statusline`, the program shall print one line and shall write nothing, as R-pa-18 says. (LLD 11.3)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_23(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_23(_|\()' internal`
 
@@ -271,12 +271,12 @@ R-pa-52: When the program refuses a change with `level_full`, it shall make one 
   - Check: `grep -rqE 'func TestR_pa_52(_|\()' internal`
 
 
-R-pa-53: When the owner answers a `level_full` question with `Show me the list`, the result shall list the entries of the full level, oldest first, and the open tasks that did not change for 14 days, and no entry shall change; `Not now` shall close the question and change nothing else; the typed words `yes`, `ok`, `okay`, `show me` and `list` shall count for `Show me the list`, and `no`, `not now` and `later` for `Not now`, in each question that has these options. (LLD 4.12, 4.11)
+R-pa-53: When the owner answers a `level_full` question with `Show me the list`, the result shall list the entries of the full level, oldest first, and the open tasks that did not change for 14 days, and no entry shall change; `Not now` shall close the question and change nothing else; the typed words `yes`, `ok`, `okay`, `show me` and `list` shall count for `Show me the list`, and `no`, `not now` and `later` for `Not now`, in each question that has these options, except a `review_rest` question, which takes its labels only. (LLD 4.12, 4.11)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_53(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_53(_|\()' internal`
 
 
-R-pa-54: When an answer names a question that shows no entry text, the program shall accept a typed answer only if a record that the chat showed before holds the full question text without its tag, and a pop-up answer only if the pop-up had the option labels of the question; else it shall refuse with `question_not_shown`; `pa ask` shall print such a question. (LLD 4.11, G.1)
+R-pa-54: When an answer names a question that shows no entry text, the program shall accept a typed answer only if a record that the chat showed before holds the tag and the full question text, and a pop-up answer only if the pop-up had the option labels of the question; else it shall refuse with `question_not_shown`; `pa ask` shall print such a question. (LLD 4.11, G.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_54(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_54(_|\()' internal`
 
@@ -326,7 +326,7 @@ R-pa-63: When `pa save --priority critical` gets md-unsafe text, the program sha
   - Check: `grep -rqE 'func TestR_pa_63(_|\()' internal`
 
 
-R-pa-64: When the owner answers `Only this project` on an entry of the common file, the program shall write the entry into the file of the primary project of the chat that made it (for an entry of the distiller: the chat of its window), with a new id, the status active, the same kind, text, why, priority, trust, labels and sources and the origin `move`, so that `pa recall` finds the new entry, shall archive the old entry with `moved_to` as the new id, and shall close the question as answered; when that chat has no primary project, it shall refuse with `no_project`. (LLD 10.3, 4.12)
+R-pa-64: When the owner answers `Only this project` on an entry of the common file, the program shall write the entry into the file of the primary project of the chat that made it (for an entry of the distiller: the chat of its window), with a new id, the status active, the same kind, text, why, priority, trust, labels and sources and the origin `move`, so that `pa recall` finds the new entry, shall archive the old entry with `moved_to` as the new id, and shall close the question as answered; when that chat has no primary project, it shall refuse with `no_project`; as an exception, an accepted flagged entry gets the answer as a verified source and the trust `owner`. (LLD 10.3, 4.12)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_64(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_64(_|\()' internal`
 
@@ -341,7 +341,7 @@ R-pa-66: When a move is applied, the log shall get one `move` line with the old 
   - Check: `grep -rqE 'func TestR_pa_66(_|\()' internal`
 
 
-R-pa-67: When the target file of a move holds a duplicate of the entry or an entry that contradicts it, or the entry has a pending conflict question, the program shall refuse the move with `duplicate:<id>`, `conflicts_with:<id>` or `answer_needed`, shall leave the question pending and shall consume no input of the owner. (LLD 10.3, 4.10, G.1)
+R-pa-67: When the target file of a move holds a duplicate of the entry, or the candidate set that the entry would have after the move holds an entry that contradicts it, or the entry has a pending conflict question, the program shall refuse the move with `duplicate:<id>`, `conflicts_with:<id>` or `answer_needed`, shall leave the question pending and shall consume no input of the owner. (LLD 10.3, 4.6, 4.10, G.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_67(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_67(_|\()' internal`
 
@@ -905,8 +905,16 @@ R-pa-179: When the rehearsal of the switch runs, the script shall work only on c
   - Check: `python3 tools/pa/test_rehearsal_switch.py`
 
 
+R-pa-180: When the words of the owner hold a word that is no phrase of the command, not the id of the target, not the name or the prefix of the project, and not in the short list of LLD 11.1 test 3b (for `end`, `restore`, `confirm` and `reject`: `yes`, `ok`, `okay`, `please`, `now`, `thanks`, `the`, `entry`, `rule`, `decision`, `task`, `it`), the rule shall refuse with `ambiguous_owner_words` and shall say: type the command alone, for example `end D17`; for `reject` the words shall hold exactly one of `reject`, `don't save`, `do not save` and `discard`, with or without `no`, and no `don't` outside `don't save`, so `don't reject D17`, `don't touch D17` and `no, D17` reject nothing; for `link --decline` the words shall hold exactly one phrase of the command; a bare number with only `yes`, `ok` or `okay` shall confirm nothing; each of these refusals shall have the same reason and the same sentence; the required test cases of 11.1 shall pass. (LLD 11.1)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_180(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_180(_|\()' internal`
+
+R-pa-181: When an answer moves an entry, the result shall hold the old id as `entry_id` and the new id as `new_id`; an answer that moves no entry shall hold no `new_id`. (LLD G.1)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_181(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_181(_|\()' internal`
+
 ## Test plan
 Each requirement has at least one test with its id in the test name, for example `TestR_pa_3_AuthorCannotClose`. The tests of a work also cover the sections in brackets.
 
 ## Decisions
-ADR-0019 and ADR-0020. Not here: the tools of gates 1 to 3, the review pass by a model, and the pane (S10).
+ADR-0019, ADR-0020 and ADR-0021. Not here: the tools of gates 1 to 3, the review pass by a model, and the pane (S10).

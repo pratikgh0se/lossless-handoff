@@ -187,7 +187,8 @@
    "refs": [
     "R-pa-9",
     "R-pa-70",
-    "R-pa-71"
+    "R-pa-71",
+    "R-pa-181"
    ],
    "files": [
     "internal/cli/answer.go",
@@ -201,8 +202,8 @@
     "s7-critical-question",
     "s7-move-core"
    ],
-   "why": "Two lines more: what `pa show` prints, and the rules of a conflict whose old entry moved.",
-   "est": 320
+   "why": "Three lines more: what `pa show` prints, the new id in the answer of a move, and the rules of a conflict whose old entry moved.",
+   "est": 340
   },
   {
    "id": "s7-link-answer",
@@ -373,6 +374,21 @@
    "est": 380
   },
   {
+   "id": "s8-rule-strict",
+   "title": "A typed message is an order only when it holds the command and nothing else",
+   "refs": [
+    "R-pa-180"
+   ],
+   "files": [
+    "internal/textrules/command.go"
+   ],
+   "needs": [
+    "s8-rule"
+   ],
+   "why": "The audit of s8-rule found messages that count as an order and are none. No command uses the rule before this work.",
+   "est": 140
+  },
+  {
    "id": "s8-door",
    "title": "Each command registers itself; a start path that writes nothing",
    "refs": [
@@ -419,7 +435,7 @@
    ],
    "needs": [
     "s8-edge-writer",
-    "s8-rule"
+    "s8-rule-strict"
    ],
    "why": "Last part. R-pa-19 is proved here: the one transaction is in the tree from part 1, and this part adds the message for a command with no `--quote`.",
    "est": 270
