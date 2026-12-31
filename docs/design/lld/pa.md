@@ -88,7 +88,7 @@ R-pa-15: When a save repeats the text of an imported entry, the program shall ke
   - Check: `grep -rqE 'func TestR_pa_15(_|\()' internal`
 
 
-R-pa-16: When a Bash call runs `pa act` or `pa hook` through a wrapper word or in the quoted text of a shell, or a tool call writes the `/pa` command file, the guard shall deny it. (LLD 11.5)
+R-pa-16: When a Bash call runs `pa act` or `pa hook` through a wrapper word or in the quoted text of a shell, or a tool call writes the `/pa` command file, the guard shall deny it, except in the rare forms (g) to (k) of LLD 11.5. (LLD 11.5)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_16(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_16(_|\()' internal`
 
@@ -451,7 +451,7 @@ R-pa-88: When the guard denies a call, it shall print the deny JSON of the PreTo
   - Check: `grep -rqE 'func TestR_pa_88(_|\()' internal`
 
 
-R-pa-89: When a Bash command, or the content of a Write or an Edit, has `pa act`, `plotarmor act`, `pa hook` or `plotarmor hook` at a command position after the words `env` (with its `NAME=value` and `-u NAME` words), `command`, `exec`, `nohup`, `time` or `xargs`, each with or without options, or at a command position inside the quoted text of `sh -c`, `bash -c` or `zsh -c`, also with `c` in an option group or after other options (`bash -lc`, `sh -e -c`), the guard shall deny it, and it may also deny the forms (a) to (f) that LLD 11.5 names, and no others, and it may allow the rare forms (g) to (k) that LLD 11.5 names; a `PA_HOME=<value>` word before `pa act` or `pa hook` shall stay an exception (but not in the forms (e)), and the same words at a place that is no command position and in none of the forms (a) to (f) shall be allowed. (LLD 11.5)
+R-pa-89: When a Bash command, or the content of a Write or an Edit, has `pa act`, `plotarmor act`, `pa hook` or `plotarmor hook` at a command position after the words `env` (with its `NAME=value` and `-u NAME` words), `command`, `exec`, `nohup`, `time` or `xargs`, each with or without options, or at a command position inside the quoted text of `sh -c`, `bash -c` or `zsh -c`, also with `c` in an option group or after other options (`bash -lc`, `sh -e -c`), the guard shall deny it, and it may also deny the forms (a) to (f) that LLD 11.5 names, and no others, and, as an exception to each deny of this line and to the forms (e), it may allow the rare forms (g) to (k) that LLD 11.5 names; a `PA_HOME=<value>` word before `pa act` or `pa hook` shall stay an exception (but not in the forms (e)), and the same words at a place that is no command position and in none of the forms (a) to (f) shall be allowed. (LLD 11.5)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_89(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_89(_|\()' internal`
 
