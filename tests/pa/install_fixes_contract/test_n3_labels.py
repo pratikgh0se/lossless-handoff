@@ -352,7 +352,7 @@ class Poses(Base):
     def test_IF3_D_none_form(self):
         self.stored(DROP, NONE)
 
-    def test_IF3_D_control_real_replace_is_refused(self):
+    def test_IF3_D_control_real_replace_is_a_merge(self):
         self.root = self.chat(F15_OWNER)
         args = ("--kind", "decision", "--text", "Never skip the changelog", "--why", "Readers need it",
                 "--quote", "never skip the changelog")
@@ -365,7 +365,10 @@ class Poses(Base):
         self.assertEqual(ask["text"], want)
         self.assertIsNotNone(ALSO.search(ask["text"]))
         code, res = self.popup_answer((SID, self.root), ask["tag"], "Save for all projects")
-        self.assertEqual((code, res), (1, {"reason": "level_move_not_built", "status": "refused"}))
+        self.assertEqual((code, res.get("status"), res.get("transition")), (0, "applied", ["proposed", "active"]))
+        self.assertEqual(self.entry(self.common_db(), "ALL-D1")["status"], "active")
+        old = self.entry(self.project_db(self.root), "LH-D1")
+        self.assertEqual((old["status"], old["moved_to"]), ("archived", "ALL-D1"))
 
 
 class OldRows(Base):
