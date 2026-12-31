@@ -496,9 +496,12 @@ func (g guardPaths) shellRunsPA(text string, elsewhere bool, depth int) bool {
 		if stored(i) {
 			words = words[:len(words)-len(body)] // the words in front, such as NAME=value
 		}
-		read := shellTexts(body) // commandRunsPA did read these
+		read := map[string]bool{} // commandRunsPA did read these
+		for _, script := range shellTexts(body) {
+			read[script] = true
+		}
 		for _, word := range words {
-			if !slices.Contains(read, word) && g.textRunsPA(word, false, away[i], depth) {
+			if !read[word] && g.textRunsPA(word, false, away[i], depth) {
 				return true
 			}
 		}
@@ -527,7 +530,11 @@ func talks(words []string) bool {
 		return false
 	}
 	commands, ok := talkers[words[0]]
-	return ok && (commands == nil || len(words) > 1 && slices.Contains(commands, words[1]))
+	rest := words[1:]
+	for words[0] == "git" && len(rest) > 2 && rest[0] == "-C" { // git -C <folder> commit
+		rest = rest[2:]
+	}
+	return ok && (commands == nil || len(rest) > 0 && slices.Contains(commands, rest[0]))
 }
 
 // filtersOnly is true for a command that does not run what it reads from a pipe.

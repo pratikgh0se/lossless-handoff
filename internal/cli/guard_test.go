@@ -106,6 +106,7 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 		`echo "next: cd repo && pa hook prompt"`, `git commit -m "deny (env -u A pa act end D1); sh -c 'pa act x'"`,
 		`echo "a$$(pa act end D1)"`, `sh -c "echo 'x; pa act end D1'"`, "echo $((1 << 2)) # pa act end D1",
 		"git commit -m \"$(cat <<'EOF'\nguard: don't\n\npa hook prompt runs first; pa act end D1\nEOF\n)\"",
+		"git -C ../x commit -m 'guard: a body\n\npa act end D1 is denied'", "git -C a -C b commit -m 'x; pa act end D1'",
 		"grep -c '; pa act end' notes.md | awk '{print $1}'", `git commit -m "at $(date); pa act end D1 is denied"`,
 		"command -v pa act", `echo "${#x} ${y#pa act}"; true`, "PA_HOME=/tmp/x bash <<< 'pa act end D1'",
 		"source venv/bin/activate; grep 'pa act' notes.md", "source ./env.sh && git commit -m 'x; pa act end D1'", ". ./env.sh && rg 'pa hook' .",
@@ -135,10 +136,13 @@ func TestR_pa_89_CommandPositions(t *testing.T) {
 func TestR_pa_89_LinearTime(t *testing.T) {
 	a, _ := guardSetup(t)
 	for _, unit := range []string{"act x >a.md;", "act x <a.md >b.md;", "! ", "if ", "cat <<<action;", "echo x\\;act ", "echo action | sh|", "sh | sh <<<x |", "PA_HOME=/x sh | sh |", "`sh; action` ", `"$(sh; action)" `, "{ sh; ", "echo act $(", "echo act ${a", "echo act $((", "echo act `", "case act in ", "echo act <<E\n", "sh -o act ", "echo act; ",
-		"echo ${act/'}'/} ", "echo act <<<a ", "(", "$(act) ", "echo 'x;pa act y';", `"$$x;`, `"\$x;`, "env ", "A=b ", "env -u A ", "\n", ";", "x; ", "PA_HOME=/x ", "sh -c ",
+		"echo ${act/'}'/} ", "echo act <<<a ", "(", "$(act) ", "echo 'x;pa act y';", `"$$x;`, `"\$x;`, "env ", "A=b ", "env -u A ", "\n", ";", "x; ", "PA_HOME=/x ", "sh -c ", "sh -c ab ", "git -C act ",
 		`sh -c "`, "sh -c '", ";sh -c ';", `';sh -c '"x;sh -c "`, `A=";" `, `sh -c \`, "xargs sh -c 'a' ;", `";sh -c '`, `'";sh -c `, `";sh -c '";sh -c "`,
 		`";sh -c \";sh -c '`, `;sh -c "a;sh -c 'b;sh -c \"c;`} {
 		command := strings.Repeat(unit, 1<<20/len(unit))
+		if unit == "sh -c ab " { // many texts of shells and many words in one command
+			command = "sh -c '" + strings.Repeat("sh -c ab ", 1<<20/9) + "act'"
+		}
 		start := time.Now()
 		guardWant(t, a, "Bash", map[string]any{"command": command}, "")
 		if d := time.Since(start); d > 5*time.Second {
