@@ -262,7 +262,7 @@ func TestR_pa_58_SecretSplitOverDoneAndNext(t *testing.T) {
 	refusedNote(t, home, "secret:pem", "write", "--title", "t", "--next", begin, "--refs", end)
 }
 
-func TestSEC4_4_HandoffSearchRowFollowsTheNote(t *testing.T) {
+func TestR_pa_194_SearchRowFollowsTheNote(t *testing.T) {
 	home := noteFixture(t)
 	hits := func(word string) int {
 		return len(noteRows(t, home, "SELECT rowid FROM entries_fts WHERE entries_fts MATCH '"+word+"'"))
