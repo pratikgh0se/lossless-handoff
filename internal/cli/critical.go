@@ -37,11 +37,8 @@ func (a *app) critical(q *asked, option string) (effect, bool, error) {
 			return a.askAgain(q)
 		}
 	case "All projects, critical":
-		if !inCommon {
+		if !inCommon || alsoReplaces.MatchString(q.text) { // a move or a merge (10.3)
 			return a.forAllProjects(q, option)
-		}
-		if alsoReplaces.MatchString(q.text) { // a merge (10.3), which is not built
-			return effect{}, false, nil
 		}
 	case "Only this project, critical":
 		if inCommon {

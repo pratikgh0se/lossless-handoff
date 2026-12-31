@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
@@ -29,21 +28,25 @@ func (a *app) onlyThisProject(q *asked, _ string) (effect, bool, error) {
 }
 
 // forAllProjects moves an entry of a project file into the common file, with the
-// priority of the option (4.12). A question with "Also replaces" is a merge
-// (10.3), which is not built.
+// priority of the option (4.12). A common entry whose question lists "Also
+// replaces" is a merge (10.3).
 func (a *app) forAllProjects(q *asked, option string) (effect, bool, error) {
+	priority := q.priority
+	if option == "All projects, important" {
+		priority = "important"
+	}
 	if alsoReplaces.MatchString(q.text) {
-		return effect{}, false, nil
+		if q.path != store.Path(a.home, "common") { // only a common entry has a list (4.7)
+			return effect{}, false, nil
+		}
+		e, err := a.mergeEffect(q, option, priority)
+		return e, true, err
 	}
 	if q.kind != "rule" && q.kind != "decision" { // the common file holds no other kind (10.3)
 		return effect{}, false, usageError("usage: only a rule or a decision goes to all projects")
 	}
 	if err := noPendingConflict(q); err != nil {
 		return effect{}, false, err
-	}
-	priority := q.priority
-	if option == "All projects, important" {
-		priority = "important"
 	}
 	return a.moveEffect(q, store.Project{ID: 1, Prefix: "ALL", Key: "common"}, priority), true, nil
 }
@@ -57,7 +60,6 @@ func (a *app) moveEffect(q *asked, p store.Project, priority string) effect {
 			Chain: w.chain, Source: w.in.SourceID, Now: w.at}
 	}
 	path := store.Path(a.home, p.Key)
-	old, _, _ := strings.Cut(q.entryID, "-")
 	return effect{status: "active", priority: priority,
 		before: []target{{path, func(tx *sql.Tx, w write) (err error) {
 			other, err := a.otherFile(path, w.chain)
@@ -71,11 +73,7 @@ func (a *app) moveEffect(q *asked, p store.Project, priority string) effect {
 			return err
 		}}},
 		write: func(tx *sql.Tx, w write) error { return store.ArchiveOld(tx, move(w), newID) },
-		done: func(w write) {
-			a.logEvent("move", map[string]any{"chain": w.chain, "project": p.Prefix, "old_id": q.entryID, "new_id": newID})
-			a.logEvent("status", map[string]any{"chain": w.chain, "project": old, "id": q.entryID, "field": "moved_to",
-				"from": "", "to": newID, "actor": "owner", "source": w.in.SourceID})
-		},
+		done:  func(w write) { a.logMoved(w, q.entryID, newID) },
 	}
 }
 
