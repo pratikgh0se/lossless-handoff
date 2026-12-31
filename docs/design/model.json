@@ -830,9 +830,8 @@
   },
   {
    "id": "s9-nightly-keep",
-   "title": "The night job: the order of the steps, the question clean-up, the start of the gate 2 checker",
+   "title": "The night job: the question clean-up and the start of the gate 2 checker",
    "refs": [
-    "R-pa-35",
     "R-pa-141",
     "R-pa-142"
    ],
@@ -843,7 +842,7 @@
    "needs": [
     "s9-nightly-backup"
    ],
-   "why": "Last part. R-pa-35 is proved here: each step is in the tree, so one run shows the order and the purge after the backup.",
+   "why": "One more part of the night job. R-pa-35, the order of all steps, is proved by the last part, s9-nightly-view.",
    "est": 230
   },
   {
@@ -922,8 +921,9 @@
   },
   {
    "id": "s9-nightly-view",
-   "title": "The read-only view of each project",
+   "title": "The read-only view of each project; the order of all night steps",
    "refs": [
+    "R-pa-35",
     "R-pa-39",
     "R-pa-152"
    ],

@@ -182,7 +182,7 @@ R-pa-34: When `pa install --capture` runs, the program shall set the mode and li
   - Check: `grep -rqE 'func TestR_pa_34(_|\()' internal`
 
 
-R-pa-35: When the night job runs, the program shall do its steps in the order of section G.1 (recovery, spool replay, chain repair and drain, question clean-up, missed distill jobs, index catch-up, deferred questions, backup, delivery check, md sync, level sweep, views, purges, gate 2 checker), and it shall purge only after a good backup of the same run. (LLD 2.1, 4.10, G.1)
+R-pa-35: When the night job runs, the program shall do its steps in the order of section G.1 (recovery, spool replay, chain repair and drain, question clean-up, missed distill jobs, deferred questions, backup, delivery check, md sync, level sweep, views, purges, index catch-up, gate 2 checker), and it shall purge only after a good backup of the same run. (LLD 2.1, 4.10, G.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_35(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_35(_|\()' internal`
 
@@ -606,12 +606,12 @@ R-pa-119: When the owner orders `pa set <id> --scope project` for an entry of th
   - Check: `grep -rqE 'func TestR_pa_119(_|\()' internal`
 
 
-R-pa-120: When the owner orders `pa set <id> --project <PREFIX>`, the words of the owner shall name the project by its name or its prefix and shall hold the action `move`; the program shall refuse the move with `duplicate:<id>` or `conflicts_with:<id>` when the target file has such an entry, and with `demote_first` for an active critical entry of a project file. (LLD 10.3, 11.1, G.1)
+R-pa-120: When the owner orders `pa set <id> --project <PREFIX>`, the words of the owner shall name the project by its name or its prefix and shall hold the action `move`; the program shall refuse the move with `duplicate:<id>` or `conflicts_with:<id>` when the target file has such an entry, and with `demote_first` for an active critical entry of a project file; for an active critical entry of the common file the command shall move nothing before a pop-up answer. (LLD 10.3, 11.1, G.1)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_120(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_120(_|\()' internal`
 
 
-R-pa-121: When the program asks the `leave_critical` question for `pa set --priority important`, `pa set --priority normal` or `pa end` of an active critical entry, or for `pa set --scope project` or `pa set --project` of an active critical entry of the common file, the text shall name the entry, the project, the change and the md file, the options shall be `Yes, change it` and `Keep as it is`, and the command shall return `asked`. (LLD 3.2, 4.10)
+R-pa-121: When the program asks the `leave_critical` question for `pa set --priority important`, `pa set --priority normal` or `pa end` of an active critical entry, or for `pa set --scope project` or `pa set --project` of an active critical entry of the common file, the text shall name the entry, the project, the change and the md file that the entry leaves, and for a move also the md file of the target project, the options shall be `Yes, change it` and `Keep as it is`, and the command shall return `asked`. (LLD 3.2, 4.10)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_121(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_121(_|\()' internal`
 

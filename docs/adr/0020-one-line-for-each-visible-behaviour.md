@@ -45,6 +45,8 @@ New behaviour, which the LLD did not have:
 | `pa uninstall --remove-md` keeps the lines that the owner wrote in the section | the LLD did not say what happens to them |
 | `pa uninstall` removes `install.json` | the code does it today; without it `pa install --capture` is refused later |
 | `pa` with no command prints a list of its commands | the LLD names only the exit code |
+| `pa set --priority critical` on a rule for all projects asks the question for all projects | the LLD did not say which question comes |
+| the night job updates the search index late, just before the gate 2 checker | the code does it today, so that a long index run delays no other step |
 
 Not taken: a second try of md sync for a file that it refused (the night job does it), one md backup for each day, and an import label in the conflict question.
 
