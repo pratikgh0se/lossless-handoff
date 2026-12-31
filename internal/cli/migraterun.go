@@ -110,7 +110,7 @@ func (a *app) planGuards(p plan, from string) error {
 	if len(mismatched) > 0 {
 		return a.refuse("plan_prefix_mismatch", map[string]any{"prefixes": mismatched})
 	}
-	have, err := a.importedPrefixes(p.Ledgers)
+	have, err := a.importedPrefixes(p.Ledgers, from)
 	if err != nil {
 		return err
 	}
@@ -197,7 +197,7 @@ func (a *app) planStale(data []byte, sha, from string) (stale error, err error) 
 			if l.Root != nil {
 				root = *l.Root
 			}
-			if fmt.Sprint(r["prefix"]) == l.Prefix && fmt.Sprint(r["root"]) != root {
+			if have := fmt.Sprint(r["root"]); fmt.Sprint(r["prefix"]) == l.Prefix && have != root && have != ledgerRoot(root) {
 				return errors.New("stale"), nil
 			}
 		}
@@ -247,14 +247,21 @@ func (a *app) setMigrateDone() error {
 }
 
 // importedPrefixes returns the sorted prefixes of included ledgers whose project
-// file already holds an entry (P7 check 4).
-func (a *app) importedPrefixes(ledgers []*ledger) ([]string, error) {
+// file already holds an entry (P7 check 4). The project of a ledger is the one of
+// its planned prefix or of its root (12.5).
+func (a *app) importedPrefixes(ledgers []*ledger, from string) ([]string, error) {
 	have := []string{}
 	for _, l := range ledgers {
 		if !l.Included {
 			continue
 		}
-		rows, err := query(store.Path(a.home, "common"), "SELECT project_key FROM projects WHERE prefix = ?", l.Prefix)
+		fresh, _, err := readLedger(l.Key, filepath.Join(from, l.Key, "decisions.md"), a.now)
+		if err != nil {
+			return nil, err
+		}
+		root := ledgerRoot(fresh.root)
+		rows, err := query(store.Path(a.home, "common"),
+			"SELECT prefix, project_key FROM projects WHERE prefix = ? OR (root = ? AND root <> '')", l.Prefix, root)
 		if err != nil {
 			return nil, err
 		}
@@ -268,7 +275,7 @@ func (a *app) importedPrefixes(ledgers []*ledger) ([]string, error) {
 				return nil, err
 			}
 			if fmt.Sprint(n[0]["n"]) != "0" {
-				have = append(have, l.Prefix)
+				have = append(have, fmt.Sprint(r["prefix"]))
 			}
 		}
 	}
@@ -545,14 +552,14 @@ func cutText(s string, max int) (string, bool) {
 }
 
 // importLedger writes one ledger into the project file of its root (P11 to P13).
-// fresh is the ledger read again now; planned is its entry in the plan.
-func (a *app) importLedger(planned, fresh *ledger) (ledgerResult, error) {
+func (a *app) importLedger(in ledgerImport) (ledgerResult, error) {
+	planned, fresh := in.planned, in.fresh
 	res := ledgerResult{Key: planned.Key, Prefix: planned.Prefix, Status: "imported", SHA: fresh.SHA, Lines: fresh.lines}
 	if fresh.root == "" {
 		res.Status = "no_root"
 		return res, nil
 	}
-	proj, err := a.registerProject(fresh.root, planned.Prefix)
+	proj, err := a.registerProject(in.root, planned.Prefix)
 	if err != nil {
 		return res, err
 	}
@@ -562,29 +569,20 @@ func (a *app) importLedger(planned, fresh *ledger) (ledgerResult, error) {
 		return res, err
 	}
 	defer db.Close()
-	if _, err := db.Exec(store.FTSIfMissing); err != nil {
+	for _, ddl := range []string{store.FTSIfMissing, store.ImportSeenIfMissing} {
+		if _, err := db.Exec(ddl); err != nil {
+			return res, err
+		}
+	}
+	// Before the first entry, so that no save gets a number up to the floor.
+	if err := store.RaiseFloor(db, in.floor); err != nil {
 		return res, err
 	}
 
-	res.Parsed = fresh.parsed
-	res.Duplicates = fresh.extra
-	res.Unparsed = fresh.parsed - len(fresh.accepted) - fresh.extra
-	var rows []entryRow
-	for _, line := range fresh.accepted {
-		row, ok := a.entryOf(proj, planned.Key, line)
-		if !ok {
-			res.Unparsed++
-			continue
-		}
-		rows = append(rows, row)
-		res.Cut += btoi(row.cut)
-		if line.hasQuote && row.source == "" {
-			res.NoSource++
-		}
-	}
+	rows := a.rowsOf(proj, planned.Key, fresh, &res)
 	for i := 0; i < len(rows); i += batchSize {
 		batch := rows[i:min(i+batchSize, len(rows))]
-		if err := writeBatch(db, planned.Key, batch); err != nil {
+		if err := writeBatch(db, planned.Key, batch, in.renumber); err != nil {
 			return res, err
 		}
 	}
@@ -598,6 +596,27 @@ func (a *app) importLedger(planned, fresh *ledger) (ledgerResult, error) {
 		return res, err
 	}
 	return res, nil
+}
+
+// rowsOf maps the accepted lines of a ledger and counts them in res.
+func (a *app) rowsOf(proj store.Project, key string, fresh *ledger, res *ledgerResult) []entryRow {
+	res.Parsed = fresh.parsed
+	res.Duplicates = fresh.extra
+	res.Unparsed = fresh.parsed - len(fresh.accepted) - fresh.extra
+	var rows []entryRow
+	for _, line := range fresh.accepted {
+		row, ok := a.entryOf(proj, key, line)
+		if !ok {
+			res.Unparsed++
+			continue
+		}
+		rows = append(rows, row)
+		res.Cut += btoi(row.cut)
+		if line.hasQuote && row.source == "" {
+			res.NoSource++
+		}
+	}
+	return rows
 }
 
 func btoi(b bool) int {
@@ -645,14 +664,22 @@ func (a *app) entryOf(proj store.Project, key string, l fileLine) (row entryRow,
 	return row, true
 }
 
-// writeBatch writes up to 50 entries and their rows in one transaction.
-func writeBatch(db *sql.DB, ledgerKey string, batch []entryRow) error {
+// writeBatch writes up to 50 entries and their rows in one transaction. With
+// renumber each line gets a new number, and batch holds the new ids after it.
+func writeBatch(db *sql.DB, ledgerKey string, batch []entryRow, renumber bool) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, r := range batch {
+	for i, r := range batch {
+		old, num := fmt.Sprintf("D%d", r.num), int64(r.num)
+		if renumber {
+			if r.id, num, err = store.NextEntryID(tx); err != nil {
+				return err
+			}
+			batch[i].id = r.id
+		}
 		var statusSource any
 		if r.statusSource != "" {
 			statusSource = r.statusSource
@@ -661,7 +688,7 @@ func writeBatch(db *sql.DB, ledgerKey string, batch []entryRow) error {
 			trust, origin, labels, imported_unverified, created_at, changed_at, changed_chain, status_source, rev, content_hash)
 			VALUES (?, (SELECT v FROM meta WHERE k = 'project_id'), ?, ?, ?, ?, ?, ?, ?, ?, 0, 'imported', 'migration', '', 1,
 			?, ?, 'migration', ?, 1, ?)`,
-			r.id, r.num, r.kind, r.text, r.why, strings.Join(textrules.Tokens(r.text), " "), textrules.Negative(r.text),
+			r.id, num, r.kind, r.text, r.why, strings.Join(textrules.Tokens(r.text), " "), textrules.Negative(r.text),
 			r.priority, r.status, r.createdAt, r.changedAt, statusSource,
 			store.ContentHash(r.kind, r.text, r.why, r.priority, r.status, 0, 1)); err != nil {
 			return err
@@ -671,11 +698,15 @@ func writeBatch(db *sql.DB, ledgerKey string, batch []entryRow) error {
 			return err
 		}
 		if _, err := tx.Exec("INSERT INTO import_map (ledger_key, old_id, new_id) VALUES (?, ?, ?)",
-			ledgerKey, fmt.Sprintf("D%d", r.num), r.id); err != nil {
+			ledgerKey, old, r.id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO import_seen (ledger_key, old_id, line_sha) VALUES (?, ?, ?)",
+			ledgerKey, old, fmt.Sprintf("%x", sha256.Sum256([]byte(r.raw)))); err != nil {
 			return err
 		}
 		if r.source != "" {
-			if err := addSource(tx, r.id, r.source, fmt.Sprintf("import:%s:D%d", ledgerKey, r.num), "imported", false,
+			if err := addSource(tx, r.id, r.source, "import:"+ledgerKey+":"+old, "imported", false,
 				r.createdAt); err != nil {
 				return err
 			}
@@ -750,22 +781,18 @@ func (a *app) registerProject(root, prefix string) (store.Project, error) {
 }
 
 // importAll imports the included ledgers of the plan, one after the other, and
-// runs the checks of 12.5 step 3. A failed check is an error.
+// runs the checks of 12.5 step 3. A failed check is an error. The results are in
+// plan order.
 func (a *app) importAll(p plan, from string) ([]ledgerResult, error) {
-	results := []ledgerResult{}
-	for _, l := range p.Ledgers {
-		if !l.Included {
-			continue
-		}
-		fresh, _, err := readLedger(l.Key, filepath.Join(from, l.Key, "decisions.md"), a.now)
-		if err != nil {
+	order, err := a.importOrder(p, from)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]ledgerResult, len(order))
+	for _, in := range order {
+		if results[in.at], err = a.importLedger(in); err != nil {
 			return nil, err
 		}
-		r, err := a.importLedger(l, fresh)
-		if err != nil {
-			return nil, err
-		}
-		results = append(results, r)
 	}
 	for i, l := range includedLedgers(p) {
 		data, err := os.ReadFile(filepath.Join(from, l.Key, "decisions.md"))
