@@ -127,7 +127,11 @@ func (a *app) dispatch(args []string, fail func(error) int) int {
 	if len(args) == 0 || commands[args[0]] == nil {
 		return fail(usageError("usage: pa list|show|nightly|hook|save|handoff|ask|answer|migrate|changes|install|uninstall|doctor|job"))
 	}
-	if err := commands[args[0]](args[1:]); errors.Is(err, errRefused) {
+	err := commands[args[0]](args[1:])
+	if syncsAfter(args) {
+		a.syncChanged()
+	}
+	if errors.Is(err, errRefused) {
 		return exitRefused
 	} else if err != nil {
 		return fail(err)
