@@ -12,6 +12,7 @@ import (
 // Move is the move of one entry into another file (10.3).
 type Move struct {
 	Old, Status          string // the entry to move and the status of its copy
+	Priority             string // of the copy
 	ProjectID            int64  // of the target file
 	Claim, Chain, Source string // of the owner write that moves
 	Now                  time.Time
@@ -22,7 +23,7 @@ type Move struct {
 // links row that recovery reads (2.1) in the same transaction and returns the
 // new id. The caller writes the word index row.
 func CopyMoved(tx *sql.Tx, src Querier, m Move) (string, error) {
-	rows, err := Rows(src, `SELECT kind, text, why, tokens, neg, priority, trust, labels, imported_unverified,
+	rows, err := Rows(src, `SELECT kind, text, why, tokens, neg, trust, labels, imported_unverified,
 		created_at, created_sid, created_chain, rev FROM entries WHERE id = ?`, m.Old)
 	if err != nil || len(rows) == 0 {
 		return "", fmt.Errorf("move %s: no entry: %v", m.Old, err)
@@ -35,11 +36,11 @@ func CopyMoved(tx *sql.Tx, src Querier, m Move) (string, error) {
 	at := m.Now.Format(logx.TimeFormat)
 	rev, _ := e["rev"].(int64)
 	hash := ContentHash(fmt.Sprint(e["kind"]), fmt.Sprint(e["text"]), fmt.Sprint(e["why"]),
-		fmt.Sprint(e["priority"]), m.Status, 0, int(rev))
+		m.Priority, m.Status, 0, int(rev))
 	if _, err := tx.Exec(`INSERT INTO entries (id, project_id, num, kind, text, why, tokens, neg, priority, status,
 		trust, origin, labels, imported_unverified, created_at, created_sid, created_chain, changed_at, changed_chain,
 		status_source, rev, content_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'move', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, m.ProjectID, num, e["kind"], e["text"], e["why"], e["tokens"], e["neg"], e["priority"], m.Status,
+		id, m.ProjectID, num, e["kind"], e["text"], e["why"], e["tokens"], e["neg"], m.Priority, m.Status,
 		e["trust"], e["labels"], e["imported_unverified"], e["created_at"], e["created_sid"], e["created_chain"],
 		at, m.Chain, m.Source, rev, hash); err != nil {
 		return "", err
