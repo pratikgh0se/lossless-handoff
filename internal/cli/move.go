@@ -5,13 +5,18 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
 )
 
-func init() { levelEffects["Only this project"] = (*app).onlyThisProject }
+func init() {
+	levelEffects["Only this project"] = (*app).onlyThisProject
+	levelEffects["Save for all projects"] = (*app).forAllProjects
+	levelEffects["All projects, important"] = (*app).forAllProjects
+}
 
 // onlyThisProject moves an entry of the common file into the file of the primary
 // project of the chat that made it (4.12).
@@ -20,15 +25,43 @@ func (a *app) onlyThisProject(q *asked, _ string) (effect, bool, error) {
 	if err != nil {
 		return effect{}, false, err
 	}
+	return a.moveEffect(q, p, q.priority), true, nil
+}
+
+// forAllProjects moves an entry of a project file into the common file, with the
+// priority of the option (4.12). A question with "Also replaces" is a merge
+// (10.3), which is not built.
+func (a *app) forAllProjects(q *asked, option string) (effect, bool, error) {
+	if alsoReplaces.MatchString(q.text) {
+		return effect{}, false, nil
+	}
+	if err := noPendingConflict(q); err != nil {
+		return effect{}, false, err
+	}
+	priority := q.priority
+	if option == "All projects, important" {
+		priority = "important"
+	}
+	return a.moveEffect(q, store.Project{ID: 1, Prefix: "ALL", Key: "common"}, priority), true, nil
+}
+
+// moveEffect moves the entry of q into the file of p: an active copy there with
+// priority, then the archive of the old entry (10.3, 2.1).
+func (a *app) moveEffect(q *asked, p store.Project, priority string) effect {
 	newID := ""
 	move := func(w write) store.Move {
-		return store.Move{Old: q.entryID, Status: "active", ProjectID: p.ID, Claim: w.claim, Chain: w.chain,
-			Source: w.in.SourceID, Now: w.at}
+		return store.Move{Old: q.entryID, Status: "active", Priority: priority, ProjectID: p.ID, Claim: w.claim,
+			Chain: w.chain, Source: w.in.SourceID, Now: w.at}
 	}
 	path := store.Path(a.home, p.Key)
-	return effect{status: "active", priority: q.priority,
+	old, _, _ := strings.Cut(q.entryID, "-")
+	return effect{status: "active", priority: priority,
 		before: []target{{path, func(tx *sql.Tx, w write) (err error) {
-			if err := a.moveClash(tx, q, path); err != nil {
+			other, err := a.otherFile(path, w.chain)
+			if err != nil {
+				return err
+			}
+			if err := a.moveClash(tx, q, path, other); err != nil {
 				return err
 			}
 			newID, err = a.copyInto(tx, q, move(w), w)
@@ -37,10 +70,36 @@ func (a *app) onlyThisProject(q *asked, _ string) (effect, bool, error) {
 		write: func(tx *sql.Tx, w write) error { return store.ArchiveOld(tx, move(w), newID) },
 		done: func(w write) {
 			a.logEvent("move", map[string]any{"chain": w.chain, "project": p.Prefix, "old_id": q.entryID, "new_id": newID})
-			a.logEvent("status", map[string]any{"chain": w.chain, "project": "ALL", "id": q.entryID, "field": "moved_to",
+			a.logEvent("status", map[string]any{"chain": w.chain, "project": old, "id": q.entryID, "field": "moved_to",
 				"from": "", "to": newID, "actor": "owner", "source": w.in.SourceID})
 		},
-	}, true, nil
+	}
+}
+
+// otherFile is the second file of the candidate set of a move into path (4.7):
+// for the common file that of the chain's primary project, "" with none, and for
+// a project file the common one.
+func (a *app) otherFile(path, chain string) (string, error) {
+	common := store.Path(a.home, "common")
+	if path != common {
+		return common, nil
+	}
+	_, key, err := a.lookup(primary, chain)
+	if file := store.Path(a.home, key); err == nil && slices.Contains(a.files, file) {
+		return file, nil
+	}
+	return "", err
+}
+
+// noPendingConflict refuses the move of an entry with a pending conflict
+// question (4.10).
+func noPendingConflict(q *asked) error {
+	pending, err := query(q.path, `SELECT 1 FROM questions WHERE entry_id = ? AND status = 'pending'
+		AND conflict_id IS NOT NULL`, q.entryID)
+	if err == nil && len(pending) > 0 {
+		err = refusal("answer_needed")
+	}
+	return err
 }
 
 // moveTarget is the project that the entry of q goes to. It makes the store file
@@ -55,13 +114,8 @@ func (a *app) moveTarget(q *asked) (p store.Project, err error) {
 	if len(rows) == 0 {
 		return p, refusal("no_project")
 	}
-	pending, err := query(q.path, `SELECT 1 FROM questions WHERE entry_id = ? AND status = 'pending'
-		AND conflict_id IS NOT NULL`, q.entryID)
-	if err != nil {
+	if err := noPendingConflict(q); err != nil {
 		return p, err
-	}
-	if len(pending) > 0 {
-		return p, refusal("answer_needed")
 	}
 	text := rowText(rows[0])
 	p = store.Project{Prefix: text("prefix"), Name: text("name"), Key: text("project_key")}
@@ -99,8 +153,9 @@ func (a *app) copyInto(tx *sql.Tx, q *asked, m store.Move, w write) (string, err
 }
 
 // moveClash refuses a move into the file at path: a duplicate of the entry in
-// that file (4.7), or a contradiction in it or in the common file (4.6).
-func (a *app) moveClash(tx *sql.Tx, q *asked, path string) error {
+// that file (4.7), or a contradiction in it or in the file at other, "" for none
+// (4.6).
+func (a *app) moveClash(tx *sql.Tx, q *asked, path, other string) error {
 	there, err := candidates(tx, path, a.embedModel())
 	if err != nil {
 		return err
@@ -112,13 +167,16 @@ func (a *app) moveClash(tx *sql.Tx, q *asked, path string) error {
 	if q.kind != "rule" && q.kind != "decision" {
 		return nil
 	}
-	common, err := a.candidatesOf(q.path)
-	if err != nil {
-		return err
+	if other != "" {
+		more, err := a.candidatesOf(other)
+		if err != nil {
+			return err
+		}
+		there = append(there, more...)
 	}
 	var hits []candidate
 	neg := textrules.Negative(q.body)
-	for _, c := range append(there, common...) {
+	for _, c := range there {
 		if c.id != q.entryID && c.ruled() && textrules.Contradiction(tokens, neg, c.tokens, c.neg) != "" {
 			hits = append(hits, c)
 		}
