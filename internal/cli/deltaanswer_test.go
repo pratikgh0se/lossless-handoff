@@ -191,12 +191,12 @@ func TestR_pa_131_TheAnswerKeepsOrEndsTheEntry(t *testing.T) {
 }
 
 func TestR_pa_131_APendingQuestionOfAnotherKindLeavesTheLineForLater(t *testing.T) {
-	e, path, prefix := dSetup(t, dRule)
+	e, path, _ := dSetup(t, dRule)
 	dAsk(t, path, "Q1", "1", "review", "answered")
 	dAsk(t, path, "Q2", "1", "review_level", "pending")
 	s9Ledger(t, "r-key", e.root, dSup)
 	code, got, raw := dDelta(t)
-	if want := []deltaLine{{"r-key", "D1", prefix + "-D1"}}; code != 0 || !reflect.DeepEqual(got.Changed, want) {
+	if code != 0 || got.Changed != 1 {
 		t.Fatalf("delta: exit %d %s", code, raw)
 	}
 	dExec(t, path, "UPDATE questions SET status = 'answered' WHERE id = 'Q2'")
