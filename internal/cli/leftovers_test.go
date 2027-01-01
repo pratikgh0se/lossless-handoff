@@ -36,7 +36,7 @@ func f22Home(t *testing.T) *app {
 	return &app{home: home, now: f22Now, stdout: io.Discard, logEvent: func(string, map[string]any) {}}
 }
 
-func TestR_pa_147_NightlySweepsOldSpoolTempsAndBriefMarks(t *testing.T) {
+func TestR_pa_140_NightlyDeletesOldSpoolTempsAndKeepsBriefMarks(t *testing.T) {
 	a := f22Home(t)
 	tmp := filepath.Join(a.home, "tmp")
 	mark := "brief/sid-" + strings.Repeat("a", 64)
@@ -67,7 +67,7 @@ func TestR_pa_147_NightlySweepsOldSpoolTempsAndBriefMarks(t *testing.T) {
 	if !ran {
 		t.Error("the night job has no claim_locks step")
 	}
-	for name, want := range map[string]bool{"spool-1": false, mark: false, "spool-2": true, "other": true,
+	for name, want := range map[string]bool{"spool-1": false, mark: true, "spool-2": true, "other": true,
 		"brief/sid-" + strings.Repeat("b", 64): true, "brief/other": true, "spool-link": true, "spool-dir": true} {
 		_, err := os.Lstat(filepath.Join(tmp, name))
 		if got := err == nil; got != want {

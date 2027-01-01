@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -68,7 +67,7 @@ func (a *app) nightly(args []string) error {
 func (a *app) nightSteps(backup bool, backedUp *bool) []nightStep {
 	return []nightStep{
 		{"claim_recovery", a.recoverClaims},
-		{"claim_locks", func() error { return errors.Join(store.SweepClaimLocks(a.home), a.sweepLeftovers()) }},
+		{"claim_locks", func() error { return errors.Join(store.SweepClaimLocks(a.home), a.sweepSpoolTemps()) }},
 		{"spool_replay", func() error { return store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent) }},
 		// After the replay, which can make provisional chains.
 		{"chain_repair", a.repairChains},
@@ -94,38 +93,26 @@ func (a *app) nightSteps(backup bool, backedUp *bool) []nightStep {
 	}
 }
 
-// briefMark is the name of a mark of the brief check (9.8).
-var briefMark = regexp.MustCompile(`-[0-9a-f]{64}$`)
-
-// sweepLeftovers removes the spool temp files of runs that died and the brief
-// marks, each older than 24 hours. A link is neither followed nor removed.
-func (a *app) sweepLeftovers() error {
+// sweepSpoolTemps deletes the spool temp files of hooks that died, when they are
+// older than 24 hours: one can hold words of the owner past their purge. A link
+// is neither followed nor deleted. The brief marks of tmp/brief stay (9.8).
+func (a *app) sweepSpoolTemps() error {
 	tmp := filepath.Join(a.home, "tmp")
-	var failed []error
-	for _, s := range []struct {
-		dir   string
-		match func(string) bool
-	}{
-		{tmp, func(name string) bool { return strings.HasPrefix(name, "spool-") }},
-		{filepath.Join(tmp, "brief"), briefMark.MatchString},
-	} {
-		info, err := os.Lstat(s.dir)
-		if errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+	entries, err := os.ReadDir(tmp)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	failed := []error{err}
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), "spool-") {
 			continue
 		}
-		entries, err := os.ReadDir(s.dir)
-		failed = append(failed, err)
-		for _, e := range entries {
-			if !e.Type().IsRegular() || !s.match(e.Name()) {
-				continue
-			}
-			info, err := e.Info()
-			if err == nil && a.now.Sub(info.ModTime()) > 24*time.Hour {
-				err = os.Remove(filepath.Join(s.dir, e.Name()))
-			}
-			if !errors.Is(err, fs.ErrNotExist) {
-				failed = append(failed, err)
-			}
+		info, err := e.Info()
+		if err == nil && a.now.Sub(info.ModTime()) > 24*time.Hour {
+			err = os.Remove(filepath.Join(tmp, e.Name()))
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			failed = append(failed, err)
 		}
 	}
 	return errors.Join(failed...)
