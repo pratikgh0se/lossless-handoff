@@ -478,6 +478,14 @@ func replay(tx *sql.Tx, r Record) error {
 			r.Payload["sid"]).Scan(&agent); err != nil || agent {
 			return err
 		}
+		// A merge can run between the read of the chain and this write.
+		if chain, ok := r.Payload["chain"].(string); ok {
+			into, err := MergedChain(tx, chain)
+			if err != nil {
+				return err
+			}
+			r.Payload["chain"] = into
+		}
 	}
 	if r.Type == "owner_input" && r.Payload["kind"] == "typed" {
 		if seen, err := typedSeen(tx, r.Payload); err != nil || seen {

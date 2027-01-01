@@ -473,6 +473,12 @@ func (s Scanner) commit(db *sql.DB, r *reading, got found) error {
 // putInputs decides the session and writes, confirms and revokes its owner
 // inputs. It gives what logs them after the commit.
 func (s Scanner) putInputs(tx *sql.Tx, r *reading, got found) (func(), error) {
+	// A merge can run between the read of the chain and this write.
+	chain, err := store.MergedChain(tx, r.chain)
+	if err != nil {
+		return nil, err
+	}
+	r.chain = chain
 	interactive, skipped, err := decide(tx, r.sid, r.why, r.typed)
 	if err != nil {
 		return nil, err

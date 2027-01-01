@@ -236,11 +236,11 @@ func checkKnownInput(tx *sql.Tx, p map[string]any, chain string) error {
 	// Words spooled before a merge go to the merged chain (N5 rule 5a).
 	sid, _ := p["sid"].(string)
 	old, _ := p["chain"].(string)
-	target, err := mergedChain(tx, old)
+	target, err := MergedChain(tx, old)
 	if err != nil {
 		return err
 	}
-	present, err := mergedChain(tx, chain)
+	present, err := MergedChain(tx, chain)
 	if err != nil {
 		return err
 	}
@@ -285,8 +285,8 @@ func checkKnownInput(tx *sql.Tx, p map[string]any, chain string) error {
 	return nil
 }
 
-// mergedChain follows merged_into from chain, at most 10 hops (N5 rule 5a).
-func mergedChain(tx *sql.Tx, chain string) (string, error) {
+// MergedChain follows merged_into from chain, at most 10 hops (N5 rule 5a).
+func MergedChain(tx *sql.Tx, chain string) (string, error) {
 	for hop := 0; ; hop++ {
 		var into sql.NullString
 		err := tx.QueryRow("SELECT merged_into FROM chains WHERE chain = ?", chain).Scan(&into)
