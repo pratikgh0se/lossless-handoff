@@ -154,14 +154,16 @@ func replaceFixture(t *testing.T) (home, root string, answer []string) {
 	dir := filepath.Join(os.Getenv("PA_CLAUDE_HOME"), "projects", "p")
 	transcript := filepath.Join(dir, "s.jsonl")
 	said := `{"type":"assistant","uuid":"a1","sessionId":"s","timestamp":"2026-12-02T10:58:00.000Z",` +
-		`"message":{"role":"assistant","content":[{"type":"text","text":"skip the tests [q:abcd1234]"}]}}` + "\n"
+		`"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"AskUserQuestion","input":{"questions":` +
+		`[{"question":"Which? [q:abcd1234]","header":"Plot Armor","options":[{"label":"Use new"},{"label":"Keep old"},` +
+		`{"label":"Keep both"}]}]}}]}}` + "\n"
 	if err := errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(transcript, []byte(said), 0o600)); err != nil {
 		t.Fatal(err)
 	}
 	mdExec(t, home, "UPDATE sessions SET transcript = ?", transcript)
-	mdExec(t, home, `INSERT INTO owner_inputs (source_id, sid, chain, kind, words, text_sha, ts, confirmed)
-		VALUES ('prompt:p1', 's', 'c', 'typed', 'use new', 'x', '2026-12-02T10:59:00.000Z', 1)`)
-	return home, root, []string{"answer", "q1", "--choice", "Use new", "--quote", "use new"}
+	mdExec(t, home, `INSERT INTO owner_inputs (source_id, sid, chain, kind, words, question, labels, text_sha, ts, confirmed)
+		VALUES ('popup:toolu_1:0', 's', 'c', 'popup', 'Use new', '', '["Use new"]', 'x', '2026-12-02T10:59:00.000Z', 1)`)
+	return home, root, []string{"answer", "q1", "--choice", "Use new", "--quote", "Use new"}
 }
 
 // retired reports that the answer is stored: AB-D1 is archived.

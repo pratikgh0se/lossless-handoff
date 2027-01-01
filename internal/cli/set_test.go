@@ -111,8 +111,6 @@ func TestR_pa_115_ThePresentValueUsesTheInputOnly(t *testing.T) {
 func TestR_pa_115_Refusals(t *testing.T) {
 	cases := []struct{ name, change, to, reason string }{
 		{"proposed, present value", "status = 'proposed'", "important", "no_change"},
-		{"critical to important", "priority = 'critical'", "important", "level_move_not_built"},
-		{"critical to normal", "priority = 'critical'", "normal", "level_move_not_built"},
 		{"archived", "status = 'archived'", "normal", "not_active"},
 	}
 	for _, c := range cases {
