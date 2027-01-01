@@ -1,4 +1,7 @@
 """Step 10: the nightly catch-up."""
+import os
+import re
+
 from s6b_helper import NIGHT, S6BCase, at, job_id, ms
 
 SIDS = ("nightaaa-s6b-0001", "nightbbb-s6b-0002")
@@ -120,7 +123,11 @@ class CatchUp(Base):
             self.assertEqual(self.fts_size(db), self.entry_count(db))
 
     def test_S6B10_F_run_without_no_backup(self):
-        self.assertEqual(self.pa("nightly", now=NIGHT)[0], 2)
+        # R-pa-139, R-pa-140: with no flag it runs its steps and makes one backup set
+        code, out, _ = self.pa("nightly", now=NIGHT)
+        self.assertEqual((code, out), (0, ""))
+        self.assertEqual(os.listdir(os.path.join(self.home, "backups")),
+                         [re.sub(r"[-:]|\.\d+", "", NIGHT)])
 
     def test_S6B10_F_one_job_line_for_each_job_and_no_drain_line(self):
         self.fixture()

@@ -135,7 +135,8 @@ class CompactEnd(Case):
                 "d29": dict(days=29), "h1": dict(hours=1)}
         for uuid, age in ages.items():
             e.insert("compact_marks", uuid=uuid, sid="s", ts=before(now, **age))
-        e.nightly(now)
+        # R-pa-140: only a run with a good backup purges; e.nightly() passes --no-backup
+        self.assertEqual(e.run(["nightly"], now=now).returncode, 0)
         self.assertEqual({r["uuid"] for r in e.q("SELECT uuid FROM compact_marks")}, {"d29", "h1"})
 
     def test_c2_f_silent_cases(self):
