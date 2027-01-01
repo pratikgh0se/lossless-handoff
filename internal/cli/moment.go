@@ -38,6 +38,11 @@ func classify(event string, in hookInput, ts string) (moment, block *store.Recor
 	if in.ToolUseID == "" || event != "post-tool" && event != "post-tool-failure" {
 		return nil, nil
 	}
+	// The replay refuses a whole spool file for a longer id. A cut id would not
+	// match the scan of the same call, so there is no record.
+	if max(len(in.SessionID), len(in.ToolUseID), len(in.AgentID)) > store.SpoolIDMax {
+		return nil, nil
+	}
 	var input struct {
 		Command any `json:"command"`
 	}
