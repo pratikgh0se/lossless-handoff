@@ -124,33 +124,18 @@ func check(tx *sql.Tx, r Record) error {
 			"tool": 64, "sid": SpoolIDMax, "agent_id": SpoolIDMax, "tool_use_id": SpoolIDMax}); err != nil {
 			return err
 		}
-		return bindBlock(tx, p)
+		return knownSession(tx, p["sid"])
 	}
 	return nil
 }
 
-// bindBlock gives a spooled block the primary project of its chat. The one of the
-// payload can be forged, or older than a merge or a clear, so it is replaced and
-// not refused. A chat with no primary project keeps it (N5 rule 2).
-func bindBlock(tx *sql.Tx, p map[string]any) error {
-	var chain string
-	err := tx.QueryRow("SELECT chain FROM sessions WHERE sid = ?", p["sid"]).Scan(&chain)
-	if errors.Is(err, sql.ErrNoRows) {
-		return badRecord // a hook spools a block only for a session that it read
-	}
-	if err != nil {
-		return err
-	}
-	if chain, err = MergedChain(tx, chain); err != nil {
-		return err
-	}
-	var project int64
-	err = tx.QueryRow("SELECT project_id FROM chat_projects WHERE chain = ? AND role = 'primary'", chain).Scan(&project)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err == nil {
-		p["project_id"] = project
+// knownSession refuses a spooled block of a session that has no row: a hook spools
+// a block only for a session that it read. The block keeps the project it names.
+func knownSession(tx *sql.Tx, sid any) error {
+	var known bool
+	err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM sessions WHERE sid = ?)", sid).Scan(&known)
+	if err == nil && !known {
+		return badRecord
 	}
 	return err
 }

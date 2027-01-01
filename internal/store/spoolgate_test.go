@@ -15,47 +15,6 @@ func blockRecord(sid, use string, project int) map[string]any {
 		"tool": "Bash", "guard": "dcg", "reason": "no", "shape": "git push", "sid": sid, "ts": "2026-12-02T09:00:00.000Z"}}
 }
 
-// A block of a chat with a primary project gets that project, whatever the
-// record names, also after a merge; the words beside it stay.
-func TestR_pa_148_ReplayBlockGetsThePrimaryProject(t *testing.T) {
-	home := bindHome(t)
-	detect = func(string) (string, bool) { return "/work/repo", true }
-	replayRecords(t, home, "01JGATE000000000000000000A.json", sessionRecord(filepath.Dir(home), "v"))
-	replayRecords(t, home, "01JGATE000000000000000000B.json",
-		blockRecord("v", "toolu_1", 77), inputRecord("v", "prompt:1", "typed", "hello", TextSHA("hello")))
-	primary := "SELECT project_id FROM chat_projects WHERE chain = 'v' AND role = 'primary'"
-	want := count(t, home, primary)
-	if got := count(t, home, "SELECT project_id FROM guard_blocks WHERE tool_use_id = 'toolu_1'"); got != want {
-		t.Errorf("project_id = %d, want %d", got, want)
-	}
-	if n := count(t, home, "SELECT COUNT(*) FROM jobs WHERE type = 'guard_line' AND project_id = 77"); n != 0 {
-		t.Errorf("guard_line jobs of the forged project = %d", n)
-	}
-	if n := count(t, home, "SELECT COUNT(*) FROM owner_inputs"); n != 1 {
-		t.Errorf("owner inputs = %d, want 1", n)
-	}
-
-	db, err := OpenWrite(Path(home, "common"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{
-		"INSERT INTO chains (chain, created_at) VALUES ('into', '2026-12-02T10:00:00.000Z')",
-		"INSERT INTO projects (id, root, prefix, name, project_key, created_at) VALUES (5, '/work/other', 'OT', 'other', 'other-1', '2026-12-02T10:00:00.000Z')",
-		"INSERT INTO chat_projects (chain, project_id, role, source, created_at) VALUES ('into', 5, 'primary', 'hook', '2026-12-02T10:00:00.000Z')",
-		"UPDATE chains SET merged_into = 'into' WHERE chain = 'v'",
-	} {
-		if _, err := db.Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	db.Close()
-	replayRecords(t, home, "01JGATE000000000000000000C.json", blockRecord("v", "toolu_2", want))
-	if got := count(t, home, "SELECT project_id FROM guard_blocks WHERE tool_use_id = 'toolu_2'"); got != 5 {
-		t.Errorf("project_id after the merge = %d, want 5", got)
-	}
-}
-
 // An id over 200 bytes, a tool over 64 and a block of no session are refused. A
 // key moment of no session is not: a subagent event can spool one.
 func TestR_pa_148_ReplayRefusesLongIDsAndUnknownBlocks(t *testing.T) {
