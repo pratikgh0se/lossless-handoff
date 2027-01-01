@@ -26,8 +26,12 @@ func (n note) fields() []string { return []string{n.title, n.done, n.next, n.ver
 
 func (a *app) handoff(args []string) error {
 	commands := map[string]func([]string) error{"write": a.handoffWrite, "prompt": a.handoffPrompt, "list": a.handoffList,
-		"done": a.handoffDone, "--withdraw": a.handoffWithdraw}
-	if len(args) == 0 || commands[args[0]] == nil {
+		"done": a.handoffDoneOrder, "--withdraw": a.handoffWithdraw}
+	if len(args) == 0 { // `/pa handoff` with no word (11.4)
+		_, err := fmt.Fprintln(a.stdout, handoffReminder)
+		return err
+	}
+	if commands[args[0]] == nil {
 		return usageError(handoffUsage)
 	}
 	return commands[args[0]](args[1:])
