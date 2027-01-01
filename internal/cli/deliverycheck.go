@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -52,11 +53,21 @@ func (a *app) deliveryCheck() error {
 		return err
 	}
 	logged := map[any]bool{}
-	a.logLines(func(m map[string]any) {
-		if m["ev"] == "delivery_check" {
-			logged[m["receipt"]] = true
+	logs := filepath.Join(a.home, "logs")
+	files, err := os.ReadDir(logs)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, f := range files {
+		if !strings.HasPrefix(f.Name(), "events.jsonl") { // also the older ones
+			continue
 		}
-	})
+		logFileLines(filepath.Join(logs, f.Name()), func(m map[string]any) {
+			if m["ev"] == "delivery_check" {
+				logged[m["receipt"]] = true
+			}
+		})
+	}
 	receipts = slices.DeleteFunc(receipts, func(r map[string]any) bool { return logged[r["id"]] })
 	waiting, left, err := a.checkReceipts(receipts, false)
 	if len(waiting) > 0 {

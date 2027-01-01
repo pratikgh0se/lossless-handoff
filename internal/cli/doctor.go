@@ -374,7 +374,12 @@ func countTyped(path string) (typed, human int) {
 
 // logLines calls fn with every line of events.jsonl that decodes.
 func (a *app) logLines(fn func(map[string]any)) {
-	f, err := os.Open(filepath.Join(a.home, "logs", "events.jsonl"))
+	logFileLines(filepath.Join(a.home, "logs", "events.jsonl"), fn)
+}
+
+// logFileLines is logLines for one log file, which can be an older one.
+func logFileLines(path string, fn func(map[string]any)) {
+	f, err := os.Open(path)
 	if err != nil {
 		return
 	}

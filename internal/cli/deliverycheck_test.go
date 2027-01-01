@@ -128,6 +128,15 @@ func TestR_pa_151_EachReceiptGetsOneLine(t *testing.T) {
 	if got := deliveryLines(t, home); got != "["+want+"]" {
 		t.Errorf("second run: got %s, want [%s]", got, want)
 	}
+	// After a change of the log file, the lines stand in the older one.
+	log := filepath.Join(home, "logs", "events.jsonl")
+	if err := os.Rename(log, log+".1"); err != nil {
+		t.Fatal(err)
+	}
+	deliveryReceipt(t, home, "newest", "2026-12-02T10:01:00.000Z", "c")
+	if got := deliveryLines(t, home); got != "[newest false]" {
+		t.Errorf("third run: got %s, want [newest false]", got)
+	}
 	if want := []time.Duration{55 * time.Second}; !slices.Equal(slept, want) {
 		t.Errorf("slept %v, want %v", slept, want)
 	}
