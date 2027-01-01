@@ -212,7 +212,7 @@ func rankBrief(list []*briefEntry, top int, order func(x, y *briefEntry) int) {
 func briefText(mode string, critical, others []*briefEntry) string {
 	lines, size := []string{mode}, len(mode)
 	add := func(e *briefEntry) bool {
-		line := fmt.Sprintf("- %s [%s] %s", e.id, e.kind, owner.Deliver(e.text))
+		line := fmt.Sprintf("- %s [%s] %s", owner.Deliver(e.id), e.kind, owner.Deliver(e.text))
 		if why := owner.Deliver(e.why); why != "" {
 			line += " | why: " + why
 		}

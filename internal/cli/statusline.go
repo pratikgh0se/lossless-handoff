@@ -54,9 +54,12 @@ func (a *app) statusText() (string, error) {
 func (a *app) statusProjects() (statusScope, error) {
 	var in hookInput
 	var out statusScope
-	data, err := io.ReadAll(os.Stdin)
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, inputMax+1))
 	if err != nil {
 		return out, err
+	}
+	if int64(len(data)) > inputMax {
+		return out, errors.New("stdin is over the limit")
 	}
 	if err := json.Unmarshal(data, &in); err != nil {
 		return out, err

@@ -17,8 +17,8 @@ import (
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 )
 
-// version is the PRAGMA user_version that this binary writes.
-const version = 1
+// Version is the PRAGMA user_version that this binary writes.
+const Version = 1
 
 // ImportSeenIfMissing makes import_seen; the import does it, with no new schema
 // version (2.3, 12.5).
@@ -62,7 +62,7 @@ func CheckVersion(path string, wait time.Duration) error {
 		return err
 	}
 	defer db.Close()
-	if v, err := userVersion(db); err != nil || v <= version {
+	if v, err := userVersion(db); err != nil || v <= Version {
 		return err
 	}
 	return ErrNewer
@@ -93,7 +93,7 @@ func Files(home string, logEvent func(string, map[string]any)) ([]string, error)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", e.Name(), err)
 		}
-		if v > version {
+		if v > Version {
 			return nil, ErrNewer
 		}
 		if v > 0 {
@@ -189,7 +189,7 @@ func create(home string, p Project, more func(*sql.Tx) error) error {
 		fmt.Sprint(p.ID), p.Prefix, p.Key); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", version)); err != nil {
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", Version)); err != nil {
 		return err
 	}
 	if more != nil {

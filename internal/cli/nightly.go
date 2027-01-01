@@ -4,6 +4,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
@@ -62,7 +67,7 @@ func (a *app) nightly(args []string) error {
 func (a *app) nightSteps(backup bool, backedUp *bool) []nightStep {
 	return []nightStep{
 		{"claim_recovery", a.recoverClaims},
-		{"claim_locks", func() error { return store.SweepClaimLocks(a.home) }},
+		{"claim_locks", func() error { return errors.Join(store.SweepClaimLocks(a.home), a.sweepSpoolTemps()) }},
 		{"spool_replay", func() error { return store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent) }},
 		// After the replay, which can make provisional chains.
 		{"chain_repair", a.repairChains},
@@ -88,6 +93,31 @@ func (a *app) nightSteps(backup bool, backedUp *bool) []nightStep {
 		{"index_catch_up", a.indexCatchUp},
 		{"gate2_checker", a.startChecker},
 	}
+}
+
+// sweepSpoolTemps deletes the spool temp files of hooks that died, when they are
+// older than 24 hours: one can hold words of the owner past their purge. A link
+// is neither followed nor deleted. The brief marks of tmp/brief stay (9.8).
+func (a *app) sweepSpoolTemps() error {
+	tmp := filepath.Join(a.home, "tmp")
+	if info, err := os.Lstat(tmp); errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+		return nil // a linked folder can hold files of others
+	}
+	entries, err := os.ReadDir(tmp)
+	failed := []error{err}
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), "spool-") {
+			continue
+		}
+		info, err := e.Info()
+		if err == nil && a.now.Sub(info.ModTime()) > 24*time.Hour {
+			err = os.Remove(filepath.Join(tmp, e.Name()))
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			failed = append(failed, err)
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // purge empties the words of the owner inputs and deletes the compact_marks rows

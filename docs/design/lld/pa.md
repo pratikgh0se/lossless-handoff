@@ -791,7 +791,7 @@ R-pa-156: When the owner answers `All projects` to a `review_level` question, th
   - Check: `grep -rqE 'func TestR_pa_156(_|\()' internal`
 
 
-R-pa-157: When the owner runs `pa migrate review --rest`, the program shall make one `review_rest` question for the imported rules and decisions of the project that are still proposed and have no `review` answer, with their number in the text and the options `Keep them`, `Show me the list` and `Not now`; a refusal in an active project shall have the reason `hard_words_first` and the count of the rules that the owner must read first. (LLD 12.4, 4.10)
+R-pa-157: When the owner runs `pa migrate review --rest`, the program shall make one `review_rest` question for the imported rules and decisions of the project that are still proposed and have no `review` answer, without the new entry of a changed line whose own `review` question waits while the entry that it replaces is still active or proposed, with their number in the text and the options `Keep them`, `Show me the list` and `Not now`; a refusal in an active project shall have the reason `hard_words_first` and the count of the rules that the owner must read first. (LLD 12.4, 4.10)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_157(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_157(_|\()' internal`
 
@@ -801,7 +801,7 @@ R-pa-158: When the set of entries changed between the question and the answer `K
   - Check: `grep -rqE 'func TestR_pa_158(_|\()' internal`
 
 
-R-pa-159: When the owner runs `pa migrate status`, the program shall print JSON with `ledgers`, `rules_total`, `rules_reviewed`, `active_projects_unreviewed` and `switch_ready`; `switch_ready` shall be true only when, in each active project, each imported rule has a `review` answer, is named by an applied `review_rest` answer or is archived, no `review` or `review_level` question of it is pending, and no new ledger is open; before the capture install and one finished import it shall be false. (LLD 12.4)
+R-pa-159: When the owner runs `pa migrate status`, the program shall print JSON with `ledgers`, `rules_total`, `rules_reviewed`, `active_projects_unreviewed` and `switch_ready`; `switch_ready` shall be true only when, in each active project, each imported rule has a `review` answer or a change by a command of the owner, is named by an applied `review_rest` answer or is archived, no `review` or `review_level` question of it is pending, and no new ledger is open; before the capture install and one finished import it shall be false. (LLD 12.4)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_159(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_159(_|\()' internal`
 
@@ -964,6 +964,22 @@ R-pa-193: When the program makes a store file, it shall write the real time as `
 R-pa-194: When `pa handoff write` makes or changes a note, the row of its entry in the word index shall hold the new text in the same transaction, so that `pa brief` finds an open note by its new words and not by its old words; a changed text shall also delete the vector of the entry. (LLD 6.2, 4.4)
   - Check: `go test ./internal/... -count=1 -run 'R_pa_194(_|$)'`
   - Check: `grep -rqE 'func TestR_pa_194(_|\()' internal`
+
+R-pa-195: When `pa link`, `pa link --decline` or `pa set --project` reads the words of the owner, a match of the name or the prefix of the project that lies inside a longer `has_word` match of the name or the prefix of another registered project shall not count, so with the projects `scrap` and `scrap.it` the words `link scrap.it` shall order no link of `scrap`; with no match that counts the program shall refuse with `quote_not_owner_command`. (LLD 11.1)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_195(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_195(_|\()' internal`
+
+R-pa-196: When a typed answer or a free-text answer to a `link` or a `linked_full` question holds the name or the prefix of another registered project in a match that lies neither inside a match of the name or the prefix of the project of the question nor inside a matched phrase of the option, the program shall refuse the answer with `ambiguous_owner_words` and shall change no role; with the projects `scrap` and `scrap.it` the words `link scrap.it` shall not answer the `link` question about `scrap`; an answer that is a label of the pop-up shall not get this test. (LLD 4.11)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_196(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_196(_|\()' internal`
+
+R-pa-197: When the delta, or an answer to a `review` question of the delta that keeps the new entry, archives the old entry of a changed line (R-pa-130, R-pa-31), and that entry is the old entry of an open conflict in the same file, it shall run the detected test of LLD 4.6 between each held entry and the new entry in the same transaction, if the new entry is a rule or a decision and is active or proposed; on a hit it shall make a new conflict of the two entries and a conflict question for the held entry, and the hold shall stay; with no hit the held entry shall get a question for the reasons that stay, else its hold shall end. (LLD 12.5, 4.10, 4.6)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_197(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_197(_|\()' internal`
+
+R-pa-198: When the delta makes a `review` question for a new entry that takes the place of an entry of the owner, the question shall name each entry that the answer archives, with its id and its full text; when the full texts do not fit in a strict question (1,300 bytes), the last entries shall be named by their id only, and no text shall be cut; if the entry to archive is another one at the time of an answer that keeps the new entry, the program shall change no entry, shall make the question `moot` and shall print a new one that names the entry of now. (LLD 12.5, 4.10)
+  - Check: `go test ./internal/... -count=1 -run 'R_pa_198(_|$)'`
+  - Check: `grep -rqE 'func TestR_pa_198(_|\()' internal`
 
 ## Test plan
 Each requirement has at least one test with its id in the test name, for example `TestR_pa_3_AuthorCannotClose`. The tests of a work also cover the sections in brackets.

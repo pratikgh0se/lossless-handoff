@@ -130,3 +130,32 @@ func TestReplayUnknownSidNamedLikeChain(t *testing.T) {
 		}
 	}
 }
+
+// A /clear can keep the sid. Words spooled with the sid as their chain go to the
+// clear chain if they were said after the clear.
+func TestR_pa_147_WordsAfterAClearReachTheNewChain(t *testing.T) {
+	home := bindHome(t)
+	replayRecords(t, home, "01JBIND0000000000000000001.json", sessionRecord(filepath.Dir(home), "v"))
+	db, err := OpenWrite(Path(home, "common"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"INSERT OR IGNORE INTO chains (chain, created_at) VALUES ('v', '2026-12-02T09:00:00.000Z')",
+		"INSERT INTO chains (chain, created_at) VALUES ('v:2', '2026-12-02T10:00:01.000Z')",
+		"UPDATE sessions SET chain = 'v:2' WHERE sid = 'v'"} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	before := inputRecord("v", "before", "typed", "said before", "")
+	before["payload"].(map[string]any)["ts"] = "2026-12-02T10:00:00.999Z"
+	// inputRecord says 10:00:01.000, the time of the clear.
+	replayRecords(t, home, "01JBIND0000000000000000002.json", before,
+		inputRecord("v", "after", "typed", "said after", ""))
+	for source, chain := range map[string]string{"before": "v", "after": "v:2"} {
+		if n := count(t, home, "SELECT count(*) FROM owner_inputs WHERE source_id = ? AND chain = ?", source, chain); n != 1 {
+			t.Errorf("%s: not in chain %s", source, chain)
+		}
+	}
+}
