@@ -338,3 +338,27 @@ func TestR_pa_180_EmptyName(t *testing.T) {
 		{"unlink EA now", project(LinkDecline, ".", "EA"), ""},
 	})
 }
+
+// A match inside a longer match of another project is no name (11.1, ADR-0025).
+func TestR_pa_195_TheLongestNameWins(t *testing.T) {
+	of := func(a Action, own, other string) Command {
+		c := Command{Action: a, Project: own, Named: []string{own}, Others: []string{other}}
+		if a == SetProject {
+			c.Prefix, c.Number = "ALL", 17
+		}
+		return c
+	}
+	checkQuotes(t, []quoteCase{
+		{"link scrap.it", of(Link, "scrap", "scrap.it"), notCommand},
+		{"link scrap.it", of(Link, "scrap.it", "scrap"), ""},
+		{"link scrap", of(Link, "scrap", "scrap.it"), ""},
+		{"don't link scrap.it", of(LinkDecline, "scrap", "scrap.it"), notCommand},
+		{"move D17 to scrap.it", of(SetProject, "scrap", "scrap.it"), notCommand},
+		{"link the app", of(Link, "app", "the app"), notCommand},
+		{"link the app", of(Link, "the app", "app"), ""},
+		{"link app", of(Link, "app", "the app"), ""},
+		{"link app", of(Link, "the app", "app"), notCommand},
+		// The dropped match counts in full for the rest test.
+		{"link scrap scrap.it", of(Link, "scrap", "scrap.it"), ambiguous},
+	})
+}
