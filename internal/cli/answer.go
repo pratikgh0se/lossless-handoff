@@ -495,7 +495,6 @@ func (a *app) answer(args []string) error {
 		return refuse("session_not_live")
 	}
 
-	// 1: question_closed.
 	q, err := a.findQuestion(rest[0], chain)
 	if err != nil {
 		return err
@@ -506,22 +505,12 @@ func (a *app) answer(args []string) error {
 			log["choice"] = o
 		}
 	}
-	closed, err := a.closed(q)
-	if err != nil {
+	var no refusal
+	// 1 and 2: question_closed, wrong_chain.
+	if err := a.takesAnswer(q, chain); errors.As(err, &no) {
+		return refuse(string(no))
+	} else if err != nil {
 		return err
-	}
-	if closed {
-		return refuse("question_closed")
-	}
-	// 2: wrong_chain. A question of a dead chain (4.10) is open to each chat (4.11 step 2).
-	if q.chain != nil && q.chain != chain {
-		dead, err := a.goneChain(q.chain)
-		if err != nil {
-			return err
-		}
-		if !dead {
-			return refuse("wrong_chain")
-		}
 	}
 	// 3: quote_not_found.
 	match, found, err := a.scanner().Lookup(chain, *quote)
@@ -535,47 +524,99 @@ func (a *app) answer(args []string) error {
 	if match.Paste { // pasted text answers no question
 		return refuse("quote_in_paste")
 	}
-	common := store.Path(a.home, "common")
-	in := owner.Input{SourceID: match.SourceID}
-	err = func() error {
-		db, err := store.OpenRead(common)
+	in, err := a.ownerInput(match.SourceID)
+	if err != nil {
+		return err
+	}
+	option, eff, w, err := a.answerWith(q, chain, *choice, *quote, in)
+	var full *levelFull
+	switch {
+	case errors.As(err, &full):
+		ask, err := a.askLevelFull(full, q.entryID)
 		if err != nil {
 			return err
 		}
-		defer db.Close()
-		return db.QueryRow("SELECT kind, words, labels, text_sha, ts FROM owner_inputs WHERE source_id = ?",
-			in.SourceID).Scan(&in.Kind, &in.Words, &in.Labels, &in.TextSHA, &in.TS)
-	}()
+		log["level"] = full.level.name
+		return refuse("level_full", map[string]any{"level": full.level.name, "ask": ask})
+	case errors.As(err, &no):
+		return refuse(string(no))
+	case err != nil:
+		return err
+	}
+	log["choice"] = option
+	out, err := a.applied(q, eff, w, log)
 	if err != nil {
 		return err
 	}
-	// 4: quote_used.
-	used, err := query(common, "SELECT 1 FROM consumed WHERE source_id = ? AND command = 'answer' AND target = '*'", in.SourceID)
+	return a.printJSON(out)
+}
+
+// takesAnswer is steps 1 and 2 of 4.11: the question is open and this chain may
+// answer it.
+func (a *app) takesAnswer(q *asked, chain string) error {
+	closed, err := a.closed(q)
 	if err != nil {
 		return err
+	}
+	if closed {
+		return refusal("question_closed")
+	}
+	if q.chain != nil && q.chain != chain {
+		dead, err := a.goneChain(q.chain)
+		if err != nil {
+			return err
+		}
+		if !dead {
+			return refusal("wrong_chain")
+		}
+	}
+	return nil
+}
+
+// ownerInput reads the stored owner input of a source id.
+func (a *app) ownerInput(sourceID string) (in owner.Input, err error) {
+	db, err := store.OpenRead(store.Path(a.home, "common"))
+	if err != nil {
+		return in, err
+	}
+	defer db.Close()
+	in.SourceID = sourceID
+	err = db.QueryRow("SELECT kind, words, labels, text_sha, ts FROM owner_inputs WHERE source_id = ?",
+		sourceID).Scan(&in.Kind, &in.Words, &in.Labels, &in.TextSHA, &in.TS)
+	return in, err
+}
+
+// boundOption is steps 4 to 8 of 4.11: the option that the owner input in gives,
+// which must be choice.
+func (a *app) boundOption(q *asked, chain, choice string, in owner.Input) (string, error) {
+	// 4: quote_used.
+	used, err := query(store.Path(a.home, "common"),
+		"SELECT 1 FROM consumed WHERE source_id = ? AND command = 'answer' AND target = '*'", in.SourceID)
+	if err != nil {
+		return "", err
 	}
 	if len(used) > 0 {
-		return refuse("quote_used")
+		return "", refusal("quote_used")
 	}
 	// 5: question_not_shown.
-	strict := slices.ContainsFunc(strictOptions, func(o string) bool { return strings.EqualFold(o, *choice) })
-	if !strict && strings.EqualFold(*choice, "Use new") {
+	strict := slices.ContainsFunc(strictOptions, func(o string) bool { return strings.EqualFold(o, choice) })
+	if !strict && strings.EqualFold(choice, "Use new") {
 		if strict, err = a.replacesMarked(q); err != nil {
-			return err
+			return "", err
 		}
 	}
 	seen, bound, err := a.shown(q, chain, in, strict)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !seen {
-		return refuse("question_not_shown")
+		return "", refusal("question_not_shown")
 	}
 	// 6 and 7: answer_not_bound, ambiguous_owner_words.
 	var labels []string
 	if in.Labels != "" {
 		if err := json.Unmarshal([]byte(in.Labels), &labels); err != nil {
-			return err
+			return "", err
 		}
 	}
 	var option string
@@ -591,18 +632,24 @@ func (a *app) answer(args []string) error {
 		option = labels[0]
 	}
 	if !bound && !q.names(in.Words) && !numbered {
-		return refuse("answer_not_bound")
+		return "", refusal("answer_not_bound")
 	}
 	if option == "" {
-		return refuse("ambiguous_owner_words")
+		return "", refusal("ambiguous_owner_words")
 	}
 	// 8: answer_mismatch.
-	if !choiceMatches(option, *choice, q.options) {
-		return refuse("answer_mismatch")
+	if !choiceMatches(option, choice, q.options) {
+		return "", refusal("answer_mismatch")
 	}
+	return option, nil
+}
 
-	var eff effect
-	var no refusal
+// answerWith binds the owner input in to choice and applies that option (4.11,
+// 4.12). A refusal or a *levelFull changed nothing.
+func (a *app) answerWith(q *asked, chain, choice, quote string, in owner.Input) (option string, eff effect, w write, err error) {
+	if option, err = a.boundOption(q, chain, choice, in); err != nil {
+		return option, eff, w, err
+	}
 	built := true
 	if q.plain() {
 		eff, err = a.plainEffect(q, option)
@@ -610,45 +657,27 @@ func (a *app) answer(args []string) error {
 		eff, built, err = a.effectOf(q, option)
 	}
 	switch {
-	case errors.As(err, &no):
-		return refuse(string(no))
 	case err != nil:
-		return err
+		return option, eff, w, err
 	case !built:
-		return refuse("level_move_not_built")
+		return option, eff, w, refusal("level_move_not_built")
 	}
 	if len(eff.rest) > 0 {
 		if eff.next, err = a.reask(q, eff.rest, chain); err != nil {
-			return err
+			return option, eff, w, err
 		}
 	}
 	if !q.plain() {
 		if err := a.entryWrites(q, &eff, option); err != nil {
-			return err
+			return option, eff, w, err
 		}
 	}
-	w := write{claim: store.NewULID(a.now), chain: chain, quote: *quote, now: a.now.Format(logx.TimeFormat), in: in}
-	var full *levelFull
-	err = a.apply(q, eff, option, w)
-	switch {
-	case errors.As(err, &full):
-		ask, err := a.askLevelFull(full, q.entryID)
-		if err != nil {
-			return err
-		}
-		log["level"] = full.level.name
-		return refuse("level_full", map[string]any{"level": full.level.name, "ask": ask})
-	case errors.As(err, &no):
-		return refuse(string(no))
-	case err != nil:
-		return err
-	}
-	log["choice"] = option
-	return a.applied(q, eff, w, log)
+	w = write{claim: store.NewULID(a.now), chain: chain, quote: quote, now: a.now.Format(logx.TimeFormat), in: in}
+	return option, eff, w, a.apply(q, eff, option, w)
 }
 
-// applied logs an applied answer and prints its result.
-func (a *app) applied(q *asked, eff effect, w write, log map[string]any) error {
+// applied logs an applied answer and gives its result.
+func (a *app) applied(q *asked, eff effect, w write, log map[string]any) (map[string]any, error) {
 	prefix, _, _ := strings.Cut(q.entryID, "-")
 	log["project"] = prefix
 	a.logEvent("answer", log)
@@ -675,14 +704,14 @@ func (a *app) applied(q *asked, eff effect, w write, log map[string]any) error {
 		moved, err := query(q.path, `SELECT moved_to FROM entries WHERE id = ? AND status = 'archived'
 			AND status_source = ? AND moved_to IS NOT NULL`, q.entryID, w.in.SourceID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(moved) > 0 {
 			out["new_id"] = moved[0]["moved_to"]
 		}
 	}
 	maps.Copy(out, eff.out)
-	return a.printJSON(out)
+	return out, nil
 }
 
 // refusal is the reason word of a refused answer. A handler or a target edit
