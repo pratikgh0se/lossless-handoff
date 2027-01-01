@@ -131,6 +131,25 @@ func TestR_pa_111_AFlagQuestionIsAnsweredWithSave(t *testing.T) {
 	}
 }
 
+// With no --quote the source of the answer keeps the words of the typed message.
+func TestR_pa_111_AFlagQuestionIsAnsweredByASlashCommand(t *testing.T) {
+	w := newSeamWorld(t)
+	w.targetEntry(w.ab, 17, "proposed", "use pytest")
+	w.flagAsked(true)
+	w.typedSays("p1", "59", "<command-message>pa</command-message>\n<command-name>/pa</command-name>\n"+
+		"<command-args>confirm D17</command-args>")
+	if code, got, errs := w.pa("confirm", "D17"); code != 0 || got["status"] != "applied" || got["to"] != "active" {
+		t.Fatal(code, got, errs)
+	}
+	got := w.count(w.ab, "SELECT quote || ' ' || source_id AS v FROM sources WHERE verified = 1 AND entry_id = 'AB-D17'")
+	if got != "confirm D17 prompt:p1" {
+		t.Fatal(got)
+	}
+	if s := w.used(); s != "1 prompt:p1 answer * done" {
+		t.Fatal(s)
+	}
+}
+
 func TestR_pa_111_TheRulesOfAnAnswerHold(t *testing.T) {
 	w := proposedWorld(t, "confirm AB-D17")
 	w.flagAsked(false)

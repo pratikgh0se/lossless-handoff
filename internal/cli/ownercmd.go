@@ -99,6 +99,7 @@ func (a *app) order(command string, c textrules.Command, ref string, quote *stri
 	var reason, say string
 	if quote == nil {
 		o.in, reason, say, err = a.typedOrder(o.chain, c)
+		o.quote = cut(owner.Clean(o.in.Words), 300) // a source keeps the words of the order
 	} else {
 		o.quote = *quote
 		o.in, reason, say, err = a.quotedOrder(o.chain, o.quote, c)
