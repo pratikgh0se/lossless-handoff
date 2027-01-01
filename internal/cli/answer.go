@@ -74,13 +74,15 @@ func (a *app) firstQuestion(paths []string, where string, value any) (*asked, er
 }
 
 // closed reports a question that takes no answer: it is not open, or its entry
-// is neither proposed nor active.
+// is neither proposed nor active. A question of `pa restore` also takes one for
+// an archived entry.
 func (a *app) closed(q *asked) (bool, error) {
 	if q.plain() {
 		return q.status != "pending", nil
 	}
 	open, err := a.isOpen(q.status, q.oldID)
-	return !open || q.state != "proposed" && q.state != "active", err
+	live := q.state == "proposed" || q.state == "active" || q.state == "archived" && q.restores()
+	return !open || !live, err
 }
 
 // findQuestion reads the question that ref names: a question id, a tag, an entry
@@ -353,6 +355,9 @@ func (a *app) reask(q *asked, reasons []string, chain string) (*question, error)
 	}
 	out := &question{ID: store.ULIDAfter(a.now, taken.newest), Tag: newTag(taken.tags), Reasons: reasons}
 	out.Text, out.Options, out.Strict = p.build(reasons, out.Tag)
+	if out.Strict && q.restores() { // 4.10: a restore has the options of an active entry
+		out.Options = []string{out.Options[0], "Keep as it is"}
+	}
 	return out, nil
 }
 
@@ -376,6 +381,9 @@ func (a *app) storedParts(q *asked, flagged bool) (p questionParts, err error) {
 	info, err := a.projectInfo(q.projectID)
 	if err != nil {
 		return p, err
+	}
+	if q.restores() {
+		also = nil // a restore merges no project duplicate
 	}
 	p = questionParts{id: q.entryID, name: info.name, md: info.mdName(), text: q.body, why: q.why, verified: verified, also: also}
 	if quote != "" {
@@ -703,6 +711,10 @@ type target struct {
 // entryWrites sets the writes of an answer about an entry that no handler set.
 func (a *app) entryWrites(q *asked, eff *effect, option string) error {
 	if eff.write != nil {
+		return nil
+	}
+	if q.restores() && option != "Keep as it is" { // the checks of the command, now
+		eff.write = a.restoreEdit(q.entryID, q.path)
 		return nil
 	}
 	// The file of the old entry of a "Use new", when it is another one.
