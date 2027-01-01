@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 )
 
@@ -486,7 +487,7 @@ func (a *app) badIDs(text string) (ids, list []string, err error) {
 				return nil, nil, err
 			}
 			if next != nil {
-				shown = fmt.Sprintf("%s -> %s", id, next)
+				shown = fmt.Sprintf("%s -> %s", id, owner.Deliver(fmt.Sprint(next)))
 			}
 		}
 		ids, list = append(ids, id), append(list, shown)
