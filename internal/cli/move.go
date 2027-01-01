@@ -155,6 +155,9 @@ func (a *app) moveByOrder(o ownerOrder, e *asked, field, to string) (string, err
 		from, arg = "chat_projects c JOIN projects p ON p.id = c.project_id WHERE c.role = 'primary' AND c.chain = ?", o.chain
 	}
 	p, err := a.openTarget(store.Path(a.home, "common"), from, arg)
+	if err == refusal("no_project") {
+		return "", usageError("no_project: " + field + " " + echo(to)) // exit code 2 (G.1)
+	}
 	if err != nil {
 		return "", err
 	}

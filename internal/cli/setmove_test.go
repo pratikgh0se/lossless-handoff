@@ -163,7 +163,6 @@ func TestR_pa_119_NothingMoves(t *testing.T) {
 	cases := []struct{ name, change, reason string }{
 		{"critical", "UPDATE entries SET priority = 'critical' WHERE id = 'ALL-D30'", "level_move_not_built"},
 		{"archived", "UPDATE entries SET status = 'archived' WHERE id = 'ALL-D30'", "not_active"},
-		{"no project", "DELETE FROM chat_projects", "no_project"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -172,6 +171,17 @@ func TestR_pa_119_NothingMoves(t *testing.T) {
 			w.exec(w.common, c.change)
 			w.refusedMove(c.reason, "keep ALL-D30 for this project only", "ALL-D30", "--scope", "project")
 		})
+	}
+}
+
+func TestR_pa_119_AChatWithNoProjectIsAUsageError(t *testing.T) {
+	w := endWorld(t)
+	w.targetEntry(w.common, 30, "active", "prefer short names")
+	w.exec(w.common, "DELETE FROM chat_projects")
+	before := w.row(w.common, "ALL-D30")
+	code, got, errs := w.setBy("keep ALL-D30 for this project only", "ALL-D30", "--scope", "project")
+	if code != 2 || len(got) != 0 || !strings.Contains(errs, "no_project") || w.row(w.common, "ALL-D30") != before {
+		t.Fatal(code, got, errs)
 	}
 }
 
