@@ -288,7 +288,7 @@ func (a *app) startBlock(chain, cwd string) (b startBlock, err error) {
 		}
 		if p.role == "primary" {
 			primary = &p
-			name, b.primaryID = fmt.Sprintf("%s (%s)", cut(owner.Mask(owner.Deliver(p.name)), nameCut), p.prefix), p.id
+			name, b.primaryID = fmt.Sprintf("%s (%s)", cut(owner.Mask(owner.Deliver(p.name)), nameCut), owner.Deliver(p.prefix)), p.id
 		}
 		var critical []startEntry
 		if p.role == "linked" {

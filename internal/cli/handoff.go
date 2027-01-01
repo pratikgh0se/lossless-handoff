@@ -239,6 +239,7 @@ func updateNote(tx *sql.Tx, id string, n note) error {
 
 // prompt is the paste-ready text of 6.3, with no line break at its end.
 func (n note) prompt(id, project string) string {
+	id = owner.Deliver(id)
 	lines := []string{fmt.Sprintf("Continue the work from Plot Armor handoff %s (project %s).", id, cut(owner.Mask(owner.Deliver(project)), nameCut))}
 	for _, f := range []struct{ label, value string }{{"Goal", n.title}, {"Done so far", n.done},
 		{"Next step", n.next}, {"Check with", n.verify}, {"Refs", n.refs}} {
