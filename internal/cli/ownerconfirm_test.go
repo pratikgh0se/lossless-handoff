@@ -263,6 +263,31 @@ func TestR_pa_112_RejectMakesTheQuestionMoot(t *testing.T) {
 	}
 }
 
+// The question of a conflict ends in the write that ends one of its entries
+// (4.10 Moot); the next write ends the hold that only the conflict gave.
+func TestR_pa_112_TheEndOfTheOldEntryEndsTheConflictQuestion(t *testing.T) {
+	w := newSeamWorld(t)
+	w.targetEntry(w.ab, 17, "proposed", "use pytest")
+	w.unasked("important")
+	w.flagAsked(true)
+	w.exec(w.ab, `UPDATE questions SET reasons = '["conflict"]', options = '["Use new","Keep old"]', conflict_id = 'C5'
+		WHERE id = 'Q7'`)
+	w.input("prompt:e", "typed", "end AB-D5", "", 0)
+	end := []string{"end", "AB-D5", "--quote", "end AB-D5"}
+	if code, got, errs := w.pa(end...); code != 0 {
+		t.Fatal(code, got, errs)
+	}
+	got := w.count(w.ab, `SELECT q.status || ' ' || COALESCE(q.answer_source, '') || ' ' || c.status AS v
+		FROM questions q JOIN conflicts c ON c.id = q.conflict_id`)
+	if got != "moot prompt:e moot" {
+		t.Fatal(got)
+	}
+	w.pa(end...) // refused, but each owner command starts with the recovery
+	if got := w.count(w.ab, "SELECT status || ' ' || hold AS v FROM entries WHERE id = 'AB-D17'"); got != "proposed 0" {
+		t.Fatal(got)
+	}
+}
+
 func TestR_pa_112_AnImportedEntryIsAskedForItsReview(t *testing.T) {
 	for _, command := range []string{"confirm", "reject"} {
 		for _, status := range []string{"proposed", "active"} {

@@ -304,9 +304,14 @@ func Retire(tx *sql.Tx, id string, now time.Time, chain, source string) error {
 		WHERE entry_id = ? AND status = 'pending'`, at, source, id); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE conflicts SET status = CASE WHEN new_id = ?1 AND ?2 = 'rejected' THEN 'keep_old'
+	if _, err := tx.Exec(`UPDATE conflicts SET status = CASE WHEN new_id = ?1 AND ?2 = 'rejected' THEN 'keep_old'
 		ELSE 'moot' END, closed_at = ?3, close_source = ?4 WHERE status = 'open' AND (new_id = ?1 OR old_id = ?1)`,
-		id, next, at, source)
+		id, next, at, source); err != nil {
+		return err
+	}
+	// The question of a conflict against this entry stands on the new entry.
+	_, err = tx.Exec(`UPDATE questions SET status = 'moot', answered_at = ?1, answer_source = ?2 WHERE status = 'pending'
+		AND conflict_id IN (SELECT id FROM conflicts WHERE status = 'moot' AND old_id = ?3)`, at, source, id)
 	return err
 }
 
