@@ -154,7 +154,10 @@ func (a *app) uninstall(args []string) error {
 	diff := unifiedDiff(string(current), after, "settings.json", "settings.json (after)")
 	// A missing settings.json is made only for the 0.25 entries that go back.
 	write := (readErr == nil || len(back.restored) > 0) && after != string(current)
-	if err := writeUninstalled(string(rec.Settings), after, write); err != nil {
+	err = writeUninstalled(string(rec.Settings), after, write, func() error { return sameFile(string(rec.Settings), current, readErr) })
+	if errors.Is(err, errMoved) {
+		return a.refuse("settings_changed", nil)
+	} else if err != nil {
 		return err
 	}
 	commandFile, launchd, err := a.finishUninstall(&rec)
@@ -172,10 +175,26 @@ func (a *app) uninstall(args []string) error {
 	return a.printJSON(out)
 }
 
+// sameFile gives errMoved if another program changed path after the read that
+// gave data and readErr.
+func sameFile(path string, data []byte, readErr error) error {
+	if err := switchStop("uninstall temp"); err != nil {
+		return err
+	}
+	now, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if (err == nil) != (readErr == nil) || !bytes.Equal(now, data) {
+		return errMoved
+	}
+	return nil
+}
+
 // writeUninstalled is the one write of settings.json of an uninstall.
-func writeUninstalled(settings, after string, write bool) error {
+func writeUninstalled(settings, after string, write bool, check func() error) error {
 	if write {
-		if err := writeSettings(settings, after); err != nil {
+		if err := writeSettings(settings, after, check); err != nil {
 			return err
 		}
 	}

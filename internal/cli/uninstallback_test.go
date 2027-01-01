@@ -433,3 +433,25 @@ func TestR_pa_169_InstallAndSwitchRunAgain(t *testing.T) {
 		ubGone(t, x)
 	}
 }
+
+func TestR_pa_169_AChangeDuringTheRunIsNotLost(t *testing.T) {
+	x := ulSetup(t).xwEnv
+	theirs := ""
+	sfStop(t, func(after string) error {
+		if after == "uninstall temp" && theirs == "" {
+			theirs = strings.Replace(sfRead(t, sfPath(x)), "{", "{\n  \"theirs\": \"a\\\\u2028b\",", 1)
+			s9Write(t, sfPath(x), theirs)
+		}
+		return nil
+	})
+	if code, out := f28Pa("uninstall"); code != exitRefused || !strings.Contains(out, "settings_changed") || sfRead(t, sfPath(x)) != theirs {
+		t.Fatal(code, out)
+	}
+	if code, out := f28Pa("uninstall"); code != exitOK {
+		t.Fatal(code, out)
+	}
+	var tree map[string]any
+	if err := json.Unmarshal([]byte(sfRead(t, sfPath(x))), &tree); err != nil || tree["theirs"] != `a\u2028b` {
+		t.Fatal(err, tree["theirs"])
+	}
+}
