@@ -26,8 +26,12 @@ func (n note) fields() []string { return []string{n.title, n.done, n.next, n.ver
 
 func (a *app) handoff(args []string) error {
 	commands := map[string]func([]string) error{"write": a.handoffWrite, "prompt": a.handoffPrompt, "list": a.handoffList,
-		"done": a.handoffDone, "--withdraw": a.handoffWithdraw}
-	if len(args) == 0 || commands[args[0]] == nil {
+		"done": a.handoffDoneOrder, "--withdraw": a.handoffWithdraw}
+	if len(args) == 0 { // `/pa handoff` with no word (11.4)
+		_, err := fmt.Fprintln(a.stdout, handoffReminder)
+		return err
+	}
+	if commands[args[0]] == nil {
 		return usageError(handoffUsage)
 	}
 	return commands[args[0]](args[1:])
@@ -97,7 +101,7 @@ func (a *app) noteSession() (sid, chain string, err error) {
 		return "", "", usageError("no_session: CLAUDE_CODE_SESSION_ID is not set")
 	}
 	// Claim recovery and the spool go before the command's own work (2.1).
-	if err := store.RecoverClaims(a.home, a.files, a.now, a.logEvent); err != nil {
+	if err := a.recoverClaims(); err != nil {
 		return "", "", err
 	}
 	if err := store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent); err != nil {
@@ -235,6 +239,7 @@ func updateNote(tx *sql.Tx, id string, n note) error {
 
 // prompt is the paste-ready text of 6.3, with no line break at its end.
 func (n note) prompt(id, project string) string {
+	id = owner.Deliver(id)
 	lines := []string{fmt.Sprintf("Continue the work from Plot Armor handoff %s (project %s).", id, cut(owner.Mask(owner.Deliver(project)), nameCut))}
 	for _, f := range []struct{ label, value string }{{"Goal", n.title}, {"Done so far", n.done},
 		{"Next step", n.next}, {"Check with", n.verify}, {"Refs", n.refs}} {

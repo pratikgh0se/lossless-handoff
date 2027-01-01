@@ -35,14 +35,17 @@ class Limits(Case):
                                   project=self.p.id, scope=scope)
 
 
-    def no_questions(self, reasons='["demote"]'):
-        """T9: a cut creates no question, in any store file, but the one of the full block in the file of the project (R-pa-87)."""
+    def no_questions(self, reasons='["demote"]', linked=()):
+        """T9: a cut creates no question, in any store file, but the one of the full block in the file of the project (R-pa-87)
+        and in the common file one for each linked project that was cut (R-pa-100)."""
+        common = sorted('["linked_full","project:%d"]' % p.id for p in linked)
         folder = os.path.join(self.home, "stores")
         for name in os.listdir(folder):
             if name.endswith(".db"):
                 path = os.path.join(folder, name)
                 found = [r["reasons"] for r in self.sql(path, "SELECT reasons FROM questions")]
-                self.assertEqual(found, [reasons] if os.path.samefile(path, self.p.path) else [], name)
+                self.assertEqual(sorted(found), [reasons] if os.path.samefile(path, self.p.path)
+                                 else common if name == "common.db" else [], name)
 
     def demote_asked(self, proj):
         """The question of the full block got its answer before, so no new one comes (R-pa-87)."""
@@ -168,7 +171,7 @@ class Steps(Limits):
         cuts = self.logs("linked_index_cut")
         self.assertEqual(sorted(l.get("project") for l in cuts), sorted(p.prefix for p in linked))
         self.assertEqual({l.get("receipt") for l in cuts}, {r["id"]})
-        self.no_questions('["demote","critical_count"]')
+        self.no_questions('["demote","critical_count"]', linked)
 
 
 class CriticalCut(Limits):
@@ -209,7 +212,7 @@ class CriticalCut(Limits):
         self.assertEqual([l.get("project") for l in self.logs("linked_critical_cut") if l.get("receipt") == r["id"]],
                          ["BB"])
         self.assertEqual([l for l in self.logs("block_over") if l.get("receipt") == r["id"]], [])
-        self.no_questions()
+        self.no_questions(linked=[bb])
 
     def test_d5_e_common_lines_are_cut_when_no_linked_project_is_left(self):
         self.start_project()

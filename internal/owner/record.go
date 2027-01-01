@@ -58,8 +58,23 @@ func typed(message string) (words string, paste bool) {
 	} else if f := strings.Fields(text); len(f) > 0 && f[0] == "/pa" {
 		text = strings.TrimSpace(strings.TrimPrefix(text, "/pa"))
 	}
-	paste = len(text) > pasteSize || strings.Count(text, "\n") >= pasteRows || strings.Contains(text, HandoffLine)
+	paste = pasted(text)
 	return clean(quoted.ReplaceAllString(fenced.ReplaceAllString(text, " "), "")), paste
+}
+
+// pasted reports pasted text, best effort (4.3). It reads the input before
+// cleaning.
+func pasted(text string) bool {
+	return len(text) > pasteSize || strings.Count(text, "\n") >= pasteRows || HoldsHandoffLine(text)
+}
+
+var whiteRun = regexp.MustCompile(`[\t\n\v\f\r \x{85}\p{Z}]+`) // the runs of unicode.IsSpace
+
+// HoldsHandoffLine reports HandoffLine at any place of text, in any letter case,
+// with each run of white space as one space.
+func HoldsHandoffLine(text string) bool {
+	spaced := func(s string) string { return strings.ToLower(whiteRun.ReplaceAllString(s, " ")) }
+	return strings.Contains(spaced(text), spaced(HandoffLine))
 }
 
 func input(source, sid, chain, kind, words string, ts time.Time) store.Record {
@@ -126,7 +141,8 @@ func Popup(sid, chain, toolUseID string, asked Asked, now time.Time) []store.Rec
 		encoded, _ := json.Marshal(labels) // strings always encode
 		r := input(fmt.Sprintf("popup:%s:%d", toolUseID, i), sid, chain, "popup", words, now)
 		r.Payload["question"], r.Payload["labels"] = strings.Join(question, "\n"), string(encoded)
-		if strings.Contains(answer, HandoffLine) {
+		// Free text has a part that is no label; a label is never pasted text.
+		if len(labels) < len(chosen) && pasted(answer) {
 			r.Payload["paste_suspect"] = 1
 		}
 		out = append(out, r)
@@ -263,6 +279,13 @@ func LoadRules(home string) (Rules, error) {
 	list, err := config.InteractiveEntrypoints(home)
 	return Rules{home, list}, err
 }
+
+// DefaultRules is LoadRules for a config.json that cannot be read.
+func DefaultRules(home string) Rules { return Rules{home, config.DefaultEntrypoints()} }
+
+// TerminalRules are the rules while config.json cannot be read: only a chat in a
+// terminal can be interactive. They decide what a hook prints, never a stored row.
+func TerminalRules(home string) Rules { return Rules{home, []string{"cli"}} }
 
 var scratchName = regexp.MustCompile(`^(lhbench|lhoo)-[0-9]{8}T[0-9]{6}-|^handoff-canary-`)
 

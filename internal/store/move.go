@@ -77,6 +77,24 @@ func copyParts(tx *sql.Tx, src Querier, old, id string) error {
 			return err
 		}
 	}
+	return copyNote(tx, src, old, id)
+}
+
+// copyNote copies the note row of a handoff.
+func copyNote(tx *sql.Tx, src Querier, old, id string) error {
+	notes, err := Rows(src, `SELECT title, done_so_far, next_step, verify, refs, state, author_chain, closed_by_chain,
+		closed_at FROM handoff_notes WHERE entry_id = ?`, old)
+	if err != nil {
+		return err
+	}
+	for _, n := range notes {
+		if _, err := tx.Exec(`INSERT INTO handoff_notes (entry_id, title, done_so_far, next_step, verify, refs, state,
+			author_chain, closed_by_chain, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, n["title"],
+			n["done_so_far"], n["next_step"], n["verify"], n["refs"], n["state"], n["author_chain"],
+			n["closed_by_chain"], n["closed_at"]); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -88,26 +106,6 @@ func ArchiveOld(tx *sql.Tx, m Move, id string) error {
 		err = fmt.Errorf("move %s: the entry is not live", m.Old)
 	}
 	return err
-}
-
-// StoppedMove reports a file with the links row of a move of the entry id. For
-// an entry whose question is still pending, under the answer lock, that move
-// stopped before the write in the file of id.
-func StoppedMove(files []string, id string) (bool, error) {
-	for _, path := range files {
-		db, err := OpenRead(path)
-		if err != nil {
-			return false, err
-		}
-		rows, err := column(db, "SELECT from_id FROM links WHERE to_id = ? AND source GLOB 'move:*'", id)
-		if err := errors.Join(err, db.Close()); err != nil {
-			return false, err
-		}
-		if len(rows) > 0 {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // edge is the archive edge of a move: old goes to moved_to = id.
@@ -132,5 +130,9 @@ func archiveEdge(tx *sql.Tx, e edge) (bool, error) {
 	_, err = tx.Exec(`UPDATE entries SET status = 'archived', hold = 0, moved_to = ?, changed_at = ?,
 		changed_chain = ?, status_source = ?, content_hash = ? WHERE id = ?`, e.id, e.at, e.chain, e.source,
 		ContentHash(kind, text, why, priority, "archived", 0, rev), e.old)
+	if err == nil && kind == "handoff" { // the next note of its chat must not open the archived one again
+		_, err = tx.Exec(`UPDATE handoff_notes SET state = 'withdrawn', closed_by_chain = ?, closed_at = ?
+			WHERE entry_id = ? AND state = 'open'`, e.chain, e.at, e.old)
+	}
 	return err == nil, err
 }

@@ -29,6 +29,10 @@ const (
 	markLimit = 5000
 )
 
+// inputMax is the most that is read of the stdin of a hook or of the status line;
+// a test sets it low.
+var inputMax int64 = 32 << 20
+
 // hookInput is the stdin of a hook event (J.2).
 type hookInput struct {
 	SessionID    string          `json:"session_id"`
@@ -57,7 +61,14 @@ func (a *app) hook(args []string) error {
 		return nil
 	}
 	start := time.Now()
-	data, err := io.ReadAll(os.Stdin)
+	// No cap for pre-tool: LLD 11.5 lets a call pass after an error, so a cap
+	// would turn the guard off for a long input.
+	capped := args[0] != "pre-tool"
+	var stdin io.Reader = os.Stdin
+	if capped {
+		stdin = io.LimitReader(stdin, inputMax+1)
+	}
+	data, err := io.ReadAll(stdin)
 	if err != nil {
 		return err
 	}
@@ -71,6 +82,9 @@ func (a *app) hook(args []string) error {
 		}
 		a.logEvent("hook", fields)
 	}()
+	if capped && int64(len(data)) > inputMax {
+		return errors.New("hook stdin: over the limit")
+	}
 	if err := json.Unmarshal(data, &in); err != nil {
 		return fmt.Errorf("hook stdin: %w", err)
 	}
@@ -81,6 +95,9 @@ func (a *app) hook(args []string) error {
 	if args[0] == "pre-tool" { // reads only, also of a subagent event (N16)
 		result, err = a.preTool(in)
 		return err
+	}
+	if a.storeErr != nil {
+		a.logStoreError(a.storeErr)
 	}
 	if in.AgentID != "" {
 		result = "subagent"
@@ -111,6 +128,9 @@ func (a *app) hook(args []string) error {
 // handle records the event, then runs the part that is its own.
 func (a *app) handle(event string, in hookInput) (string, error) {
 	result, err := a.record(event, in)
+	if a.storeErr != nil { // the records are queued for the spool; no block
+		return result, err
+	}
 	if err == nil && event == "session-start" {
 		result, err = a.sessionStart(in)
 	}
@@ -125,11 +145,31 @@ func (a *app) handle(event string, in hookInput) (string, error) {
 
 // record writes the session and owner-input rows of a main-chat event.
 func (a *app) record(event string, in hookInput) (string, error) {
-	r := &hookRun{event: event, in: in, wait: hookWait}
-	if event == "session-start" || event == "pre-compact" || event == "session-end" {
-		r.wait = startWait
-	}
+	r := &hookRun{event: event, in: in, wait: eventWait(event)}
 	a.lockWait = r.wait
+	if a.storeErr == nil {
+		result, err := a.recordStore(r)
+		if !storeFault(err) {
+			return result, err
+		}
+		a.storeErr = err
+		if !store.Busy(err) {
+			a.logStoreError(err)
+		}
+	}
+	return a.recordSpool(r)
+}
+
+// eventWait is the lock wait of a hook event (1.2).
+func eventWait(event string) time.Duration {
+	if event == "session-start" || event == "pre-compact" || event == "session-end" {
+		return startWait
+	}
+	return hookWait
+}
+
+// recordStore is record on a store that can be opened.
+func (a *app) recordStore(r *hookRun) (string, error) {
 	// Spooled rows go in first (2.1). A busy store sends this run to the spool.
 	busy := a.replaySpool(r.wait)
 	if err := a.load(r); err != nil {
@@ -257,15 +297,21 @@ func (a *app) flush(sid string) error {
 	if len(records) == 0 {
 		return nil
 	}
-	if err := store.WriteSpool(a.home, records, a.now); err != nil {
-		return err
-	}
 	counts := map[string]int{}
 	for _, r := range records {
 		counts[r.Type]++
 	}
+	err := store.WriteSpool(a.home, records, a.now, func(file string, r store.Record) {
+		counts[r.Type]--
+		a.logEvent("spool_bad", map[string]any{"file": file, "why": "too_big", "type": r.Type, "sid": sid})
+	})
+	if err != nil {
+		return err
+	}
 	for typ, n := range counts {
-		a.logEvent("spool_write", map[string]any{"sid": sid, "type": typ, "count": n})
+		if n > 0 {
+			a.logEvent("spool_write", map[string]any{"sid": sid, "type": typ, "count": n})
+		}
 	}
 	return nil
 }

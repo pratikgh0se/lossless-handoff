@@ -456,16 +456,7 @@ class Effects(Base):
         self.assertEqual([e["id"] for e in query(self.common, "SELECT * FROM entries")], [got["id"]])
 
 
-class NotBuilt(Base):
-    def not_built(self, make, label):
-        chat = self.chat()
-        got = make(chat)
-        self.pop(chat, got, label)
-        self.refused(chat, got["ask"]["question_id"], label, label, "level_move_not_built")
-        self.assertEqual(self.question_row(got)["status"], "pending")
-        self.assertEqual(self.consumed(), [])
-        self.assertEqual(self.entry_row(got["id"])["status"], "proposed")
-
+class Levels(Base):
     def test_s7d_only_this_project_is_applied(self):
         chat = self.chat()
         got = self.all_q(chat)
@@ -480,14 +471,33 @@ class NotBuilt(Base):
         old = self.entry_row(got["id"])
         self.assertEqual((old["status"], old["moved_to"]), ("archived", "LH-D1"))
 
-    def test_s7e_save_as_critical_is_refused(self):
-        self.not_built(self.critical, "Save as critical")
+    def critical_in_place(self, make, label):
+        chat = self.chat()
+        got = make(chat)
+        source = self.pop(chat, got, label)
+        self.applied(chat.answer(got["ask"]["question_id"], label, label), got, source)
+        row = self.entry_row(got["id"])
+        self.assertEqual((row["status"], row["priority"]), ("active", "critical"))
 
-    def test_s7e_all_projects_critical_is_refused(self):
-        self.not_built(self.both_q, "All projects, critical")
+    def test_s7e_save_as_critical_is_applied(self):
+        self.critical_in_place(self.critical, "Save as critical")
 
-    def test_s7e_only_this_project_critical_is_refused(self):
-        self.not_built(self.both_q, "Only this project, critical")
+    def test_s7e_all_projects_critical_is_applied(self):
+        self.critical_in_place(self.both_q, "All projects, critical")
+
+    def test_s7e_only_this_project_critical_is_applied(self):
+        chat = self.chat()
+        got = self.both_q(chat)
+        label = "Only this project, critical"
+        self.pop(chat, got, label)
+        r = chat.answer(got["ask"]["question_id"], label, label)
+        self.assertEqual((r.rc, r.json["status"], r.json["transition"]), (0, "applied", ["proposed", "active"]))
+        self.assertEqual(self.question_row(got)["status"], "answered")
+        moved = query(self.db("LH"), "SELECT * FROM entries")
+        self.assertEqual([(e["id"], e["status"], e["priority"], e["text"]) for e in moved],
+                         [("LH-D1", "active", "critical", BOTH_SAID)])
+        old = self.entry_row(got["id"])
+        self.assertEqual((old["status"], old["moved_to"]), ("archived", "LH-D1"))
 
 
 if __name__ == "__main__":

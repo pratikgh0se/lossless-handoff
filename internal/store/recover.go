@@ -16,11 +16,20 @@ import (
 // staleAfter is the age a claim must have before recovery looks at it (2.1).
 const staleAfter = 30 * time.Second
 
+// MaxHops is how many moves or replaces links a reader follows (2.2).
+const MaxHops = 10
+
 // RecoverClaims finishes or releases each stale claim of the common file (2.1
 // recovery) whose claim lock is free. files are the store files that hold a schema. A claim that no file
 // applied is released. An applied one is done, after the archive edge of a "Use
-// new" answer, of a move or of a merge, which can have more target files.
+// new" answer, of a move or of a merge, which can have more target files. A
+// claim that fails does not stop the others. Then it writes the moot questions
+// of moved entries.
 func RecoverClaims(home string, files []string, now time.Time, logEvent func(string, map[string]any)) error {
+	return errors.Join(recoverStale(home, files, now, logEvent), mootMoved(home, files, logEvent))
+}
+
+func recoverStale(home string, files []string, now time.Time, logEvent func(string, map[string]any)) error {
 	db, err := OpenWrite(Path(home, "common"))
 	if err != nil {
 		return err
@@ -39,10 +48,12 @@ func RecoverClaims(home string, files []string, now time.Time, logEvent func(str
 	// Only claims of dead processes. The locks stay until the rows are settled,
 	// and they come before the applied rows: a live claimer can still add one.
 	var dead []string
+	var errs []error
 	for _, claim := range claims {
 		f, free, err := tryClaim(home, claim)
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			continue
 		}
 		if free {
 			defer f.Close() // nil without a lock file, which Close accepts
@@ -50,34 +61,36 @@ func RecoverClaims(home string, files []string, now time.Time, logEvent func(str
 		}
 	}
 	if len(dead) == 0 {
-		return nil
+		return errors.Join(errs...)
 	}
 	applied, err := appliedClaims(files)
 	if err != nil {
 		return err // an unread file must not release a claim
 	}
 	// Before the common file is locked: it can be the second target.
-	if err := finishEdges(home, files, dead, applied, logEvent); err != nil {
-		return err
-	}
-	return settleClaims(db, dead, applied, logEvent)
+	finished, err := finishEdges(home, files, dead, applied, logEvent)
+	return errors.Join(append(errs, err, settleClaims(db, finished, applied, logEvent))...)
 }
 
-// finishEdges does the rest of the writes of each claim that a file applied.
+// finishEdges does the rest of the writes of each claim that a file applied. It
+// gives the claims to settle: a claim that failed stays claimed.
 func finishEdges(home string, files, claims []string, applied map[string]bool,
-	logEvent func(string, map[string]any)) error {
+	logEvent func(string, map[string]any)) (finished []string, err error) {
+	var errs []error
 	for _, claim := range claims {
-		if !applied[claim] {
-			continue
+		if applied[claim] {
+			err := finishArchive(home, files, claim)
+			if err == nil {
+				err = finishMove(home, files, claim, logEvent)
+			}
+			if err != nil {
+				errs = append(errs, fmt.Errorf("claim %s: %w", claim, err))
+				continue
+			}
 		}
-		if err := finishArchive(home, files, claim); err != nil {
-			return err
-		}
-		if err := finishMove(home, files, claim, logEvent); err != nil {
-			return err
-		}
+		finished = append(finished, claim)
 	}
-	return nil
+	return finished, errors.Join(errs...)
 }
 
 // settleClaims ends each applied claim and releases each other one.
@@ -117,7 +130,8 @@ func settleClaims(db *sql.DB, claims []string, applied map[string]bool, logEvent
 
 // finishArchive retires each old entry that the answer of claim replaced and
 // that is still live, only in the file that the prefix of its id names, as pa
-// answer does. The answer closed its conflict at the time of its applied row.
+// answer does. An old entry that moved is the entry that moved_to names, also
+// after more moves. The answer closed its conflict at the time of its applied row.
 func finishArchive(home string, files []string, claim string) error {
 	for _, path := range files {
 		db, err := OpenRead(path)
@@ -131,7 +145,10 @@ func finishArchive(home string, files []string, claim string) error {
 			return err
 		}
 		for _, r := range rows {
-			id := fmt.Sprint(r["old_id"])
+			id, err := FollowMoved(fmt.Sprint(r["old_id"]), inFiles(files))
+			if err != nil {
+				return err
+			}
 			target, err := fileOf(home, id)
 			if err != nil {
 				return err
@@ -287,10 +304,139 @@ func Retire(tx *sql.Tx, id string, now time.Time, chain, source string) error {
 		WHERE entry_id = ? AND status = 'pending'`, at, source, id); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE conflicts SET status = CASE WHEN new_id = ?1 AND ?2 = 'rejected' THEN 'keep_old'
+	if _, err := tx.Exec(`UPDATE conflicts SET status = CASE WHEN new_id = ?1 AND ?2 = 'rejected' THEN 'keep_old'
 		ELSE 'moot' END, closed_at = ?3, close_source = ?4 WHERE status = 'open' AND (new_id = ?1 OR old_id = ?1)`,
-		id, next, at, source)
+		id, next, at, source); err != nil {
+		return err
+	}
+	// The question of a conflict against this entry stands on the new entry.
+	_, err = tx.Exec(`UPDATE questions SET status = 'moot', answered_at = ?1, answer_source = ?2 WHERE status = 'pending'
+		AND conflict_id IN (SELECT id FROM conflicts WHERE status = 'moot' AND old_id = ?3)`, at, source, id)
 	return err
+}
+
+// FollowMoved gives the id of the entry that id names after its moves (2.2). all
+// runs a query on every store file.
+func FollowMoved(id string, all func(string, ...any) ([]map[string]any, error)) (string, error) {
+	for range MaxHops {
+		rows, err := all("SELECT moved_to FROM entries WHERE id = ? AND status = 'archived' AND moved_to IS NOT NULL", id)
+		if err != nil || len(rows) == 0 {
+			return id, err
+		}
+		id = fmt.Sprint(rows[0]["moved_to"])
+	}
+	return id, nil
+}
+
+func fileRows(path, q string, args ...any) ([]map[string]any, error) {
+	db, err := OpenRead(path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return Rows(db, q, args...)
+}
+
+// inFiles runs a query on each of the files.
+func inFiles(files []string) func(string, ...any) ([]map[string]any, error) {
+	return func(q string, args ...any) (out []map[string]any, err error) {
+		for _, path := range files {
+			rows, err := fileRows(path, q, args...)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, rows...)
+		}
+		return out, nil
+	}
+}
+
+// mootMoved writes moot on each pending conflict question whose old entry moved
+// and whose moved copy is no longer active or proposed, and closes its conflict
+// (4.10). A copy that moved on, past the hop limit of FollowMoved, did not end.
+func mootMoved(home string, files []string, logEvent func(string, map[string]any)) error {
+	all := inFiles(files)
+	for _, path := range files {
+		open, err := fileRows(path, `SELECT q.id, q.entry_id, q.conflict_id, c.old_id FROM questions q
+			JOIN conflicts c ON c.id = q.conflict_id WHERE q.status = 'pending'`)
+		if err != nil {
+			return err
+		}
+		for _, q := range open {
+			old := fmt.Sprint(q["old_id"])
+			id, err := FollowMoved(old, all)
+			if err != nil {
+				return err
+			}
+			if id == old {
+				continue
+			}
+			gone, err := all(`SELECT COALESCE(status_source, '') AS status_source, changed_chain FROM entries
+				WHERE id = ? AND status NOT IN ('active', 'proposed')
+				AND (status <> 'archived' OR moved_to IS NULL)`, id)
+			if err != nil {
+				return err
+			}
+			if len(gone) == 0 {
+				continue
+			}
+			closed, err := mootQuestion(home, path, q["id"], q["conflict_id"], gone[0]["status_source"])
+			if err != nil {
+				return err
+			}
+			if closed {
+				project, _, _ := strings.Cut(fmt.Sprint(q["entry_id"]), "-")
+				logEvent("conflict_close", map[string]any{"chain": gone[0]["changed_chain"], "project": project,
+					"conflict_id": q["conflict_id"], "new_id": q["entry_id"], "old_id": id,
+					"close_source": gone[0]["status_source"]})
+			}
+		}
+	}
+	return nil
+}
+
+// mootQuestion reports whether it closed the conflict.
+func mootQuestion(home, path string, question, conflict, source any) (closed bool, err error) {
+	err = writeIn(home, path, func(tx *sql.Tx, now time.Time) error {
+		at := now.Format(logx.TimeFormat)
+		if _, err := tx.Exec(`UPDATE questions SET status = 'moot', answered_at = ?, answer_source = ?
+			WHERE id = ? AND status = 'pending'`, at, source, question); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`UPDATE conflicts SET status = 'moot', closed_at = ?, close_source = ?
+			WHERE id = ? AND status = 'open'`, at, source, conflict)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		closed = n > 0
+		return err
+	})
+	return closed && err == nil, err
+}
+
+// StoppedWrite reports an unfinished claim that moved the entry id, or that
+// closed a conflict "Use new" against it (2.1): the old entry of the conflict, or
+// the moved copy that the replaces link of the answer names. Under the answer
+// lock that write stopped between two files, and recovery finishes it.
+func StoppedWrite(home string, files []string, id string) (bool, error) {
+	for _, path := range files {
+		wrote, err := fileRows(path, `SELECT substr(source, 6) AS claim, '' AS source FROM links
+			WHERE to_id = ?1 AND source GLOB 'move:*'
+			UNION ALL SELECT '', close_source FROM conflicts WHERE old_id = ?1 AND status = 'use_new'
+			UNION ALL SELECT '', source FROM links WHERE to_id = ?1 AND type = 'replaces'`, id)
+		if err != nil {
+			return false, err
+		}
+		for _, w := range wrote {
+			claimed, err := fileRows(Path(home, "common"), `SELECT 1 FROM consumed WHERE state = 'claimed'
+				AND (claim = ? OR source_id = ? AND command = 'answer')`, w["claim"], w["source"])
+			if err != nil || len(claimed) > 0 {
+				return len(claimed) > 0, err
+			}
+		}
+	}
+	return false, nil
 }
 
 // ContentHash is entries.content_hash.

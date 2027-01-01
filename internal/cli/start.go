@@ -55,6 +55,7 @@ type startEntry struct {
 // startBlock is a built start block without its header.
 type startBlock struct {
 	title     string // the header up to the marker
+	notice    string // the line after the header, with its newline; mostly ""
 	sections  []string
 	items     []startEntry // one per entry line, in block order
 	scope     []int64
@@ -86,8 +87,11 @@ func (a *app) sessionStart(in hookInput) (string, error) {
 		return "deferred", nil
 	}
 	mode, err := config.Mode(a.home)
-	if err != nil || mode != "live" {
-		return "empty", err
+	if err != nil {
+		return "", err
+	}
+	if mode != "live" {
+		return a.notLive(in.SessionID, chain)
 	}
 	return a.printStart("SessionStart", in, chain)
 }
@@ -103,6 +107,7 @@ func (a *app) printStart(event string, in hookInput, chain string) (string, erro
 	if err != nil || result == "deferred" {
 		return result, err
 	}
+	a.startPrinted(in.SessionID)
 	return result, a.printBlock(event, text)
 }
 
@@ -283,7 +288,7 @@ func (a *app) startBlock(chain, cwd string) (b startBlock, err error) {
 		}
 		if p.role == "primary" {
 			primary = &p
-			name, b.primaryID = fmt.Sprintf("%s (%s)", cut(owner.Mask(owner.Deliver(p.name)), nameCut), p.prefix), p.id
+			name, b.primaryID = fmt.Sprintf("%s (%s)", cut(owner.Mask(owner.Deliver(p.name)), nameCut), owner.Deliver(p.prefix)), p.id
 		}
 		var critical []startEntry
 		if p.role == "linked" {
@@ -362,7 +367,13 @@ func (a *app) startBlock(chain, cwd string) (b startBlock, err error) {
 			return b, err
 		}
 	}
-	a.askDemote(primary, b.fit(parts))
+	// The notice counts in the size that fit measures; receipt puts it after the marker.
+	b.notice = switchNotice(a.home)
+	b.title += b.notice
+	cut := b.fit(parts)
+	b.title = strings.TrimSuffix(b.title, b.notice)
+	a.askDemote(primary, cut)
+	a.askLinkedFull(chain, projects, parts, b.events)
 	return b, nil
 }
 
@@ -419,7 +430,7 @@ var errLost = errors.New("already delivered")
 // "spooled", or "deferred" when the chain has no row yet and nothing may print.
 func (a *app) receipt(in hookInput, chain, hook string, b startBlock) (text, result string, err error) {
 	marker := "PA-R" + newTag(nil)
-	text = strings.Join(append([]string{b.title + " · " + marker}, b.sections...), "\n\n")
+	text = strings.Join(append([]string{b.title + " · " + marker + b.notice}, b.sections...), "\n\n")
 	j := &receiptJob{a: a, chain: chain, hook: hook, items: b.items}
 	j.buildRow(in, b, text, marker)
 
@@ -430,7 +441,7 @@ func (a *app) receipt(in hookInput, chain, hook string, b startBlock) (text, res
 	result = "printed"
 	err = a.putReceipt(j)
 	if errors.Is(err, errLost) {
-		return a.skipped(in.SessionID, chain, j.row["cycle"], j.lost)
+		return a.skipped(in.SessionID, j.chain, j.row["cycle"], j.lost)
 	}
 	if store.Busy(err) {
 		if result, err = a.spoolReceipt(in, j); err != nil || result != "spooled" {
@@ -439,7 +450,7 @@ func (a *app) receipt(in hookInput, chain, hook string, b startBlock) (text, res
 	} else if err != nil {
 		return "", "", err
 	}
-	a.logReceiptEvents(in.SessionID, chain, b, j.row["id"].(string), len(text))
+	a.logReceiptEvents(in.SessionID, j.chain, b, j.row["id"].(string), len(text))
 	return text, result, nil
 }
 
@@ -489,6 +500,21 @@ func (j *receiptJob) setCycle(q interface{ QueryRow(string, ...any) *sql.Row }) 
 		d.(map[string]any)["cycle"] = cycle
 	}
 	return nil
+}
+
+// followMerge moves the receipt to the chain that took its chain after the hook
+// read it.
+func (j *receiptJob) followMerge(tx *sql.Tx) error {
+	chain, err := store.MergedChain(tx, j.chain)
+	if err != nil || chain == j.chain {
+		return err
+	}
+	j.chain, j.row["chain"] = chain, chain
+	for _, d := range j.deliveries {
+		d.(map[string]any)["chain"] = chain
+	}
+	j.waiting, err = store.SpooledReceipts(j.a.home, chain, j.a.wait())
+	return err
 }
 
 // delivered gives the items of the cycle that the store has, as "item hash".
@@ -598,6 +624,9 @@ func (a *app) putReceipt(j *receiptJob) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := j.followMerge(tx); err != nil {
+		return err
+	}
 	if err := j.setCycle(tx); err != nil {
 		return err
 	}

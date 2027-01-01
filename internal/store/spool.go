@@ -443,11 +443,34 @@ func ClearChain(tx *sql.Tx, sid, root, at string) error {
 }
 
 // WriteSpool writes the records of a run that found the store busy to one spool
-// file (2.1).
-func WriteSpool(home string, records []Record, now time.Time) error {
+// file (2.1). The replay refuses a file over spoolMax, so the largest records are
+// left out until it fits; the session record stays. leftOut, when given, gets each
+// of them with the name of the file.
+func WriteSpool(home string, records []Record, now time.Time, leftOut ...func(file string, r Record)) error {
 	data, err := json.Marshal(records)
+	var left []Record
+	for err == nil && len(data) > spoolMax {
+		i := largest(records)
+		if i < 0 {
+			break
+		}
+		left = append(left, records[i])
+		records = slices.Delete(slices.Clone(records), i, i+1)
+		data, err = json.Marshal(records)
+	}
 	if err != nil {
 		return err
+	}
+	name := NewULID(now) + ".json"
+	defer func() {
+		for _, log := range leftOut {
+			for _, r := range left {
+				log(name, r)
+			}
+		}
+	}()
+	if len(records) == 0 {
+		return nil // an empty file is a bad one
 	}
 	// A temp file (mode 0600) and a rename: no reader sees half a file.
 	f, err := os.CreateTemp(filepath.Join(home, "tmp"), "spool-*")
@@ -459,7 +482,18 @@ func WriteSpool(home string, records []Record, now time.Time) error {
 	if err = errors.Join(err, f.Chmod(0o600), f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), filepath.Join(home, "spool", NewULID(now)+".json"))
+	return os.Rename(f.Name(), filepath.Join(home, "spool", name))
+}
+
+// largest gives the index of the largest record that is no session, -1 for none.
+func largest(records []Record) int {
+	at, size := -1, 0
+	for i, r := range records {
+		if one, err := json.Marshal(r); err == nil && r.Type != "session" && len(one) > size {
+			at, size = i, len(one)
+		}
+	}
+	return at
 }
 
 func replay(tx *sql.Tx, r Record) error {
@@ -469,6 +503,23 @@ func replay(tx *sql.Tx, r Record) error {
 	}
 	if r.Type == "receipt" {
 		return PutReceipt(tx, r.Payload)
+	}
+	if r.Type == "owner_input" {
+		// The hook that spooled it could not read the stored value, and a stored 0
+		// is final (4.3). With no value the session record before it gave 1.
+		var agent bool
+		if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM sessions WHERE sid = ? AND interactive = 0)",
+			r.Payload["sid"]).Scan(&agent); err != nil || agent {
+			return err
+		}
+		// A merge can run between the read of the chain and this write.
+		if chain, ok := r.Payload["chain"].(string); ok {
+			into, err := MergedChain(tx, chain)
+			if err != nil {
+				return err
+			}
+			r.Payload["chain"] = into
+		}
 	}
 	if r.Type == "owner_input" && r.Payload["kind"] == "typed" {
 		if seen, err := typedSeen(tx, r.Payload); err != nil || seen {

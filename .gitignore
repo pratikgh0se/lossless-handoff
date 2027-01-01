@@ -3,3 +3,7 @@
 __pycache__/
 *.bak-*
 .claude-handoff-backup-*/
+.env
+.env.*
+*.pem
+*.key

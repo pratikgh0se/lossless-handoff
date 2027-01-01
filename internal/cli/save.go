@@ -141,7 +141,7 @@ func (a *app) save(args []string) error {
 		return usageError("no_session: CLAUDE_CODE_SESSION_ID is not set")
 	}
 	// Claim recovery and the spool go before the command's own work (2.1).
-	if err := store.RecoverClaims(a.home, a.files, a.now, a.logEvent); err != nil {
+	if err := a.recoverClaims(); err != nil {
 		return err
 	}
 	if err := store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent); err != nil {
@@ -357,7 +357,8 @@ func (a *app) target(s saveArgs, chain string) (p store.Project, err error) {
 }
 
 // dependencies turns each --depends-on value into the full id of an entry. A
-// short id is in the file of the chain's primary project (2.2).
+// short id is in the file of the chain's primary project (2.2). The id of a
+// moved entry gives the id that moved_to names.
 func (a *app) dependencies(ids []string, chain string) ([]string, error) {
 	var out []string
 	for _, id := range ids {
@@ -386,7 +387,11 @@ func (a *app) dependencies(ids []string, chain string) ([]string, error) {
 		if entry == nil {
 			return nil, usageError("unknown_id: " + echo(id))
 		}
-		out = append(out, fmt.Sprint(entry["id"]))
+		now, err := store.FollowMoved(fmt.Sprint(entry["id"]), a.queryAll)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, now)
 	}
 	return out, nil
 }

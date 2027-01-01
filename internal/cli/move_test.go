@@ -72,7 +72,7 @@ func TestR_pa_64_TheEntryMovesIntoTheProjectFile(t *testing.T) {
 	w := moveWorld(t)
 	got := w.move()
 	id := w.movedID()
-	if got["status"] != "applied" || got["new_id"] != nil || !strings.HasPrefix(id, "AB-D") {
+	if got["status"] != "applied" || got["new_id"] != id || !strings.HasPrefix(id, "AB-D") {
 		t.Fatal(got)
 	}
 	row := w.count(w.ab, fmt.Sprintf(`SELECT concat_ws('|', status, kind, text, why, priority, trust, labels, origin,

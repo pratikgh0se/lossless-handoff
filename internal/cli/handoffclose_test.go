@@ -86,13 +86,13 @@ func TestR_pa_3_AuthorWithdrawsTheNote(t *testing.T) {
 	}
 }
 
-// Without words of the owner: --quote is no argument of this work.
-func TestR_pa_3_AQuoteIsAUsageError(t *testing.T) {
+// A withdraw takes no words of the owner (6.4).
+func TestR_pa_3_AWrongArgumentIsAUsageError(t *testing.T) {
 	home := noteFixture(t)
 	noteWrite(t)
 	before := noteState(t, home)
-	for _, args := range [][]string{{"done", "AB-D2", "--quote", "mark AB-D2 done"}, {"--withdraw", "AB-D2", "--quote", "x"},
-		{"done"}, {"done", "AB-D2", "AB-D3"}, {"--withdraw"}, {"--withdraw", "D2"}, {"done", "AB-D9"}, {"done", "ZZ-D2"}} {
+	for _, args := range [][]string{{"--withdraw", "AB-D2", "--quote", "x"}, {"done"},
+		{"done", "AB-D2", "AB-D3"}, {"--withdraw"}, {"--withdraw", "D2"}, {"done", "AB-D9"}, {"done", "ZZ-D2"}} {
 		if code, out, errs := noteRun(args...); code != 2 {
 			t.Fatal(args, code, out, errs)
 		}
