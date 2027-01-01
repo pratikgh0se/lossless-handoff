@@ -37,6 +37,8 @@ func InClaudeProjects(path string) bool {
 	// No Clean first: ".." after a link must resolve as the file open does.
 	if _, err := os.Lstat(path); err != nil { // not written yet: resolve its folder
 		path = filepath.Join(realPath(filepath.Dir(path)), filepath.Base(path))
+	} else if _, err := filepath.EvalSymlinks(path); err != nil {
+		return false // a link with no target can get one outside later
 	}
 	return strings.HasPrefix(realPath(path), realPath(filepath.Join(home, "projects"))+string(filepath.Separator))
 }

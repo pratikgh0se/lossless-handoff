@@ -24,6 +24,10 @@ func TestInClaudeProjects(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
 	}
+	dangling := filepath.Join(proj, "dangling.jsonl")
+	if err := os.Symlink(filepath.Join(root, "gone.jsonl"), dangling); err != nil {
+		t.Fatal(err)
+	}
 	// ".." after a link leaves projects, though the cleaned text stays inside.
 	away := filepath.Join(root, "away", "d")
 	if err := os.MkdirAll(away, 0o700); err != nil {
@@ -44,6 +48,7 @@ func TestInClaudeProjects(t *testing.T) {
 		filepath.Join(proj, "new.jsonl"):           true, // not written yet
 		outside:                                    false,
 		link:                                       false,
+		dangling:                                   false,
 		"s.jsonl":                                  false,
 		filepath.Join(root, "claude", "projects"): false,
 	} {
