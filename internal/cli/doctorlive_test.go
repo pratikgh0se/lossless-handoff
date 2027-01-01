@@ -88,6 +88,23 @@ func TestR_pa_143_AProbeThatProvesNothingWarns(t *testing.T) {
 	wantCheck(t, a.checkDistillerFlags(), "warn", "not proved")
 }
 
+// A run with the flags that hangs, or that a signal ends, is no proof that the
+// settings stay out.
+func TestR_pa_143_ARunWithTheFlagsThatDoesNotEndIsNoProof(t *testing.T) {
+	t.Setenv("PA_DOCTOR_TIMEOUT_S", "5")
+	for _, end := range []string{"exec sleep 30", "kill -9 $$"} {
+		a := liveFixture(t, `case " $* " in *" --setting-sources "*) `+end+` ;; esac
+`+stubLoads)
+		wantCheck(t, a.checkDistillerFlags(), "warn", "not proved: the run with the flags did not end by itself")
+	}
+}
+
+// A program that is gone before the run with the flags is no proof either.
+func TestR_pa_143_AProgramThatDoesNotStartFails(t *testing.T) {
+	a := liveFixture(t, stubLoads+"\nrm -f \"$0\"")
+	wantCheck(t, a.checkDistillerFlags(), "fail", "the flag probe did not run")
+}
+
 func TestR_pa_143_TheProbeGetsNoKeyOfTheOwner(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "owner-key")
 	t.Setenv("CLAUDE_CODE_USE_BEDROCK", "1")

@@ -37,7 +37,7 @@ func (a *app) checkOllama() check {
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return newCheck("ollama", "warn", "no answer: "+resp.Status)
+		return newCheck("ollama", "warn", fmt.Sprintf("no answer: status %d", resp.StatusCode))
 	}
 	return newCheck("ollama", "ok", "answers")
 }
@@ -46,14 +46,14 @@ func (a *app) checkOllama() check {
 // the weekly limit of the usage alert (7.6) is not set.
 func (a *app) checkDistillerFlags() check {
 	status, details := "ok", []string{}
-	loaded, proved, err := a.probeFlags()
+	loaded, gap, err := a.probeFlags()
 	switch {
 	case err != nil:
 		status, details = "fail", append(details, "the flag probe did not run: "+err.Error())
 	case loaded:
 		status, details = "fail", append(details, "the distiller call loads the settings of the owner")
-	case !proved:
-		status, details = "warn", append(details, "not proved: the program ran no settings hook without --setting-sources")
+	case gap != "":
+		status, details = "warn", append(details, "not proved: "+gap)
 	}
 	if !a.weeklyLimitSet() {
 		if status == "ok" {
@@ -80,17 +80,17 @@ func (p flagProbe) marker() string { return filepath.Join(p.dir, "loaded") }
 
 // probeFlags runs the model program two times with a planted settings file, and
 // with an API address on this machine that refuses each request, so no run can
-// cost money. proved is true if the run without --setting-sources loaded the
-// file; loaded is true if the run with the flags of the design loaded it.
-func (a *app) probeFlags() (loaded, proved bool, err error) {
+// cost money. loaded is true if the run with the flags of the design loaded the
+// file. gap says why a run that did not load it proves nothing, or is "".
+func (a *app) probeFlags() (loaded bool, gap string, err error) {
 	dir, err := os.MkdirTemp(filepath.Join(a.home, "tmp"), "doctor-*")
 	if err != nil {
-		return false, false, err
+		return false, "", err
 	}
 	defer os.RemoveAll(dir)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return false, false, err
+		return false, "", err
 	}
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "pa doctor", http.StatusBadRequest)
@@ -99,16 +99,23 @@ func (a *app) probeFlags() (loaded, proved bool, err error) {
 	defer server.Close()
 	p := flagProbe{dir: dir, url: "http://" + listener.Addr().String()}
 	if err := p.plant(); err != nil {
-		return false, false, err
+		return false, "", err
 	}
 
 	i := slices.Index(modelArgs, "--setting-sources")
 	without := slices.Concat(modelArgs[:i], modelArgs[i+2:])
-	if proved, err = a.probeRun(p, without); err != nil {
-		return false, false, err
+	control, _, err := a.probeRun(p, without)
+	if err != nil {
+		return false, "", err
 	}
-	loaded, err = a.probeRun(p, modelArgs)
-	return loaded, proved, err
+	loaded, ended, err := a.probeRun(p, modelArgs)
+	switch {
+	case !control:
+		gap = "the program ran no settings hook without --setting-sources"
+	case !ended:
+		gap = "the run with the flags did not end by itself"
+	}
+	return loaded, gap, err
 }
 
 func (p flagProbe) plant() error {
@@ -124,12 +131,13 @@ func (p flagProbe) plant() error {
 	return os.WriteFile(filepath.Join(p.dir, "cfg", "settings.json"), data, 0o600)
 }
 
-// probeRun runs the program once and says if it loaded the planted settings. The
-// exit code does not count: the request is always refused. The environment is a
-// new one, so no key, address or provider of the owner reaches the program.
-func (a *app) probeRun(p flagProbe, args []string) (bool, error) {
+// probeRun runs the program once and says if it loaded the planted settings, and
+// if it ended by itself and not by the time limit or a signal. The exit code does
+// not count: the request is always refused. The environment is a new one, so no
+// key, address or provider of the owner reaches the program.
+func (a *app) probeRun(p flagProbe, args []string) (loaded, ended bool, err error) {
 	if err := os.RemoveAll(p.marker()); err != nil {
-		return false, err
+		return false, false, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), a.seam("PA_DOCTOR_TIMEOUT_S", probeTimeout))
 	defer cancel()
@@ -137,9 +145,12 @@ func (a *app) probeRun(p flagProbe, args []string) (bool, error) {
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + p.dir,
 		"CLAUDE_CONFIG_DIR=" + filepath.Join(p.dir, "cfg"), "ANTHROPIC_BASE_URL=" + p.url,
 		"ANTHROPIC_API_KEY=pa-doctor-no-key", "PA_DISTILLER=1"}
-	_ = cmd.Run()
-	_, err := os.Stat(p.marker())
-	return err == nil, nil
+	err = cmd.Run()
+	if cmd.ProcessState == nil { // it did not start
+		return false, false, err
+	}
+	_, statErr := os.Stat(p.marker())
+	return statErr == nil, cmd.ProcessState.Exited() && ctx.Err() == nil, nil
 }
 
 // oldCommands are the parts of the commands of the 0.25 entries (15.2 step 5 f).
