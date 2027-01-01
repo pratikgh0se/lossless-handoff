@@ -22,7 +22,7 @@ const (
 	noBare     = "\\s;&|(`\"'<>" // the signs that no bare word holds
 	wordValue  = "[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|[^" + noBare + "])+"
 	// The words in front of a file that a command writes.
-	writeSign = `(?:>(?:>|\|)?\s*|\btee\s+(?:-\S+\s+)*)`
+	writeSign = `(?:>(?:>|\||&)?\s*|\btee\s+(?:-\S+\s+)*)`
 	// The options of a shell in front of its text. One of them holds c.
 	shellOption = "(?:[ \t]+(?:[-+][A-Za-z]*[oO][ \t]+[a-z_]+|--(?:rcfile|init-file)" + wordValue + "|[-+][A-Za-z-]+))*"
 	shellGiven  = shellOption + "[ \t]+-[A-Za-z]*c[A-Za-z]*(?:[ \t]+pipefail)?" + shellOption
@@ -67,6 +67,10 @@ var (
 	quotedTarget  = regexp.MustCompile(writeSign + `((?:'[^'\n]*'|"[^"\n]*"|[^\s'";|&<>()])+)`) // the whole word
 	decodeToShell = regexp.MustCompile(`(base64\s+(-d|-D|--decode)|xxd\s+-r)\b[^|;&]*\|\s*(env\s+(\S+\s+)*)?(\S*/)?(sh|bash|zsh)\b`)
 	loaderWord    = regexp.MustCompile(`\b(runpy|importlib)\b`)
+
+	// The option that names the target folder of cp, mv and install.
+	targetOption = regexp.MustCompile(`^(?:--target-directory=?|-[A-Za-su-z]*t)(.*)$`)
+	inPlace      = regexp.MustCompile(`^(?:-[nErsz]*i|--in-place)`) // of sed
 
 	// The brief id check (9.8).
 	headlessRun = regexp.MustCompile(`(^|[;&|(]\s*)claude\s+([^;&|]*\s)?(-p|--print)(\s|$)`)
@@ -166,7 +170,89 @@ func (a *app) guardRule(tool string, input map[string]any) (string, error) {
 	if decodeToShell.MatchString(command) {
 		return "decode_to_shell", nil
 	}
-	return "", nil
+	// Last, so that a command that a rule above denies keeps its rule word.
+	return g.wordRule(command, targets), nil
+}
+
+// wordRule reads the words of a Bash command without their quotes. It gives
+// store_path for a word, the value after its = or a redirected file that is a
+// store path, and transcript_write for a command that writes a transcript.
+// targets are the files that a redirect or tee writes. It does not read the
+// text inside a quoted word or a here-document.
+func (g guardPaths) wordRule(command string, targets [][]string) string {
+	p, _ := parseShell(command) // of a text with no end it gives what it read
+	files := p.input
+	for _, m := range targets {
+		files = append(files, strings.NewReplacer(`"`, "", "'", "").Replace(m[1]))
+	}
+	if slices.ContainsFunc(files, g.stored) {
+		return "store_path"
+	}
+	for _, words := range p.commands {
+		for _, word := range words {
+			if _, value, _ := strings.Cut(word, "="); g.stored(word) || g.stored(value) {
+				return "store_path"
+			}
+		}
+		if g.writesTranscript(words) {
+			return "transcript_write"
+		}
+	}
+	return ""
+}
+
+// writesTranscript is true for a dd, sed, cp, mv or install command that changes
+// a file under the projects folder, or takes one away.
+func (g guardPaths) writesTranscript(words []string) bool {
+	// Drop the words in front of the command name. front is not used here: its
+	// time is not linear for many env -S words.
+	wrapper := "" // the last one: some of its options take the next word
+	for len(words) > 0 {
+		word := words[0]
+		if _, ok := wrappers[filepath.Base(word)]; ok {
+			wrapper = filepath.Base(word)
+		} else if slices.Contains(wrappers[wrapper], word) {
+			words = words[1:] // the value of the option
+		} else if !slices.Contains(keywords, word) && !strings.Contains(word, "=") && !strings.HasPrefix(word, "-") {
+			break
+		}
+		words = words[min(1, len(words)):]
+	}
+	if len(words) == 0 {
+		return false
+	}
+	name, args := filepath.Base(words[0]), words[1:]
+	switch name {
+	case "dd":
+		return slices.ContainsFunc(args, func(arg string) bool {
+			path, ok := strings.CutPrefix(arg, "of=")
+			return ok && g.transcript(path)
+		})
+	case "sed":
+		return slices.ContainsFunc(args, inPlace.MatchString) && slices.ContainsFunc(args, g.transcript)
+	case "cp", "mv", "install":
+		var files []string
+		target := ""
+		for i := 0; i < len(args); i++ {
+			if m := targetOption.FindStringSubmatch(args[i]); m != nil {
+				target = m[1]
+				if target == "" && i+1 < len(args) {
+					i++
+					target = args[i]
+				}
+			} else if !strings.HasPrefix(args[i], "-") {
+				files = append(files, args[i])
+			}
+		}
+		if target == "" && len(files) > 0 {
+			target = files[len(files)-1]
+		}
+		// A file in a folder is under projects also when the folder is projects.
+		under := func(path string) bool { return path != "" && g.transcript(path+"/x") }
+		// mv takes each of its sources away.
+		return under(target) || name == "mv" && slices.ContainsFunc(files, under)
+	}
+	return false
 }
 
 // guardFields gives the command, file and content of a Bash, Write or Edit
