@@ -4,6 +4,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
@@ -62,7 +68,7 @@ func (a *app) nightly(args []string) error {
 func (a *app) nightSteps(backup bool, backedUp *bool) []nightStep {
 	return []nightStep{
 		{"claim_recovery", a.recoverClaims},
-		{"claim_locks", func() error { return store.SweepClaimLocks(a.home) }},
+		{"claim_locks", func() error { return errors.Join(store.SweepClaimLocks(a.home), a.sweepLeftovers()) }},
 		{"spool_replay", func() error { return store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent) }},
 		// After the replay, which can make provisional chains.
 		{"chain_repair", a.repairChains},
@@ -86,6 +92,43 @@ func (a *app) nightSteps(backup bool, backedUp *bool) []nightStep {
 		// After the other parts, so that a long index run delays none of them.
 		{"index_catch_up", a.indexCatchUp},
 	}
+}
+
+// briefMark is the name of a mark of the brief check (9.8).
+var briefMark = regexp.MustCompile(`-[0-9a-f]{64}$`)
+
+// sweepLeftovers removes the spool temp files of runs that died and the brief
+// marks, each older than 24 hours. A link is neither followed nor removed.
+func (a *app) sweepLeftovers() error {
+	tmp := filepath.Join(a.home, "tmp")
+	var failed []error
+	for _, s := range []struct {
+		dir   string
+		match func(string) bool
+	}{
+		{tmp, func(name string) bool { return strings.HasPrefix(name, "spool-") }},
+		{filepath.Join(tmp, "brief"), briefMark.MatchString},
+	} {
+		info, err := os.Lstat(s.dir)
+		if errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+			continue
+		}
+		entries, err := os.ReadDir(s.dir)
+		failed = append(failed, err)
+		for _, e := range entries {
+			if !e.Type().IsRegular() || !s.match(e.Name()) {
+				continue
+			}
+			info, err := e.Info()
+			if err == nil && a.now.Sub(info.ModTime()) > 24*time.Hour {
+				err = os.Remove(filepath.Join(s.dir, e.Name()))
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				failed = append(failed, err)
+			}
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // purge empties the words of the owner inputs and deletes the compact_marks rows
