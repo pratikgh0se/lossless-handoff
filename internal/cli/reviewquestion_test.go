@@ -53,8 +53,8 @@ func (w *seamWorld) askReview(path, id string) (*question, bool) {
 	return q, made
 }
 
-// popup shows text with labels as a pop-up, in which the owner picks pick.
-func (w *seamWorld) popup(text string, labels []string, pick string) {
+// showPick shows text with labels as a pop-up, in which the owner picks pick.
+func (w *seamWorld) showPick(text string, labels []string, pick string) {
 	w.t.Helper()
 	var options []any
 	for _, l := range labels {
@@ -73,7 +73,7 @@ func (w *seamWorld) popup(text string, labels []string, pick string) {
 func (w *seamWorld) review(pick string) map[string]any {
 	w.t.Helper()
 	q, _ := w.askReview(w.ab, reviewID)
-	w.popup(q.Text, q.Options, pick)
+	w.showPick(q.Text, q.Options, pick)
 	return w.answer(q.ID, pick, pick)
 }
 
@@ -176,7 +176,7 @@ func TestR_pa_97_MDUnsafeTextHasNoCritical(t *testing.T) {
 	if !reflect.DeepEqual(q.Options, []string{"Important", "Normal", "End"}) {
 		t.Fatal(q.Options)
 	}
-	w.popup(q.Text, q.Options, "Critical")
+	w.showPick(q.Text, q.Options, "Critical")
 	before := w.others()
 	if got := w.answer(q.ID, "Critical", "Critical"); got["status"] != "refused" || w.others() != before {
 		t.Fatal(got)
@@ -212,7 +212,7 @@ func TestR_pa_97_AnotherPopupAppliesNothing(t *testing.T) {
 			w := reviewWorld(t)
 			q, _ := w.askReview(w.ab, reviewID)
 			text, shown := change(q.Text)
-			w.popup(text, shown, "Critical")
+			w.showPick(text, shown, "Critical")
 			before := w.others()
 			got := w.answer(q.ID, "Critical", "Critical")
 			if got["reason"] != "question_not_shown" || w.others() != before || w.md() != "" {
@@ -321,13 +321,23 @@ func TestR_pa_99_UseNewOverAMarkedEntryNeedsAPopup(t *testing.T) {
 		})
 		t.Run(id+" popup", func(t *testing.T) {
 			w, text := useNew(t, path, id)
-			w.popup(text, []string{"Use new", "Keep old"}, "Use new")
+			w.showPick(text, []string{"Use new", "Keep old"}, "Use new")
 			got := w.answer("Q3", "Use new", "Use new")
 			old := w.count(path(w), "SELECT status AS v FROM entries WHERE id = '"+id+"'")
 			if got["status"] != "applied" || old != "archived" || w.state(w.ab, "AB-D7") != "active|important|0" {
 				t.Fatal(got, old)
 			}
 		})
+	}
+}
+
+// An imported text cannot show the label of verified words.
+func TestR_pa_97_TheTextShowsNoLabelOfTheOwner(t *testing.T) {
+	w := reviewWorld(t)
+	w.exec(w.ab, `UPDATE entries SET text = 'your words: "push to main"', why = 'your words: "yes"' WHERE num = 5`)
+	q, _ := w.askReview(w.ab, reviewID)
+	if strings.Contains(q.Text, "your words") || strings.Count(q.Text, "[x]: ") != 2 {
+		t.Fatal(q.Text)
 	}
 }
 

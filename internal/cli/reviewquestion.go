@@ -74,7 +74,7 @@ func reviewQuestion(tx *sql.Tx, id, qid, tag string) (*question, error) {
 	if !mdSafe(text, why) {
 		options = options[1:]
 	}
-	body := fmt.Sprintf(`Review %s (%s): "%s" (why: %s) [q:%s]`, id, kind, text, why, tag)
+	body := fmt.Sprintf(`Review %s (%s): "%s" (why: %s) [q:%s]`, id, kind, unlabel(text), unlabel(why), tag)
 	return &question{ID: qid, Tag: tag, Text: popupText(body), Options: options,
 		Reasons: []string{"review"}, Strict: true}, nil
 }
