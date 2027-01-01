@@ -58,11 +58,11 @@ func TestR_pa_19_TheChangeHasTheNewestTypedMessage(t *testing.T) {
 	}
 	w.typedSays("p3", "40", "end ALL-D3")
 	w.kill(w.common, "UPDATE ON entries")
-	if got, state := w.endByWords(a), w.state(w.common, "ALL-D3"); got != "not written" || state != "proposed important -" {
+	if got, state := w.endByWords(a), w.statusOf(w.common, "ALL-D3"); got != "not written" || state != "proposed important -" {
 		t.Fatal(got, state)
 	}
 	w.exec(w.common, "DROP TRIGGER kill")
-	if got, state := w.endByWords(a), w.state(w.common, "ALL-D3"); got != "" || state != "archived important prompt:p3" {
+	if got, state := w.endByWords(a), w.statusOf(w.common, "ALL-D3"); got != "" || state != "archived important prompt:p3" {
 		t.Fatal(got, state)
 	}
 }
