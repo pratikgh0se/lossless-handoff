@@ -1,10 +1,13 @@
 package store
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 )
 
 func TestRegisterAndFirstWrite(t *testing.T) {
@@ -81,8 +84,13 @@ func TestRegisterAndFirstWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "prefix=LH project_id=2 project_key=" + p.Key; meta[0]["m"] != want {
-		t.Errorf("meta = %v, want %s", meta[0]["m"], want)
+	made, rest, _ := strings.Cut(strings.TrimPrefix(fmt.Sprint(meta[0]["m"]), "made_at="), " ")
+	if want := "prefix=LH project_id=2 project_key=" + p.Key; rest != want {
+		t.Errorf("meta = %v, want made_at and %s", meta[0]["m"], want)
+	}
+	// The real time, not the time that the caller gave.
+	if at, err := time.Parse(logx.TimeFormat, made); err != nil || time.Since(at).Abs() > time.Minute {
+		t.Errorf("made_at %q: %v", made, err)
 	}
 }
 

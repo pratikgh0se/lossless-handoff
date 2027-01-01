@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,7 +29,8 @@ const partial = "partial-"
 
 // backupStores copies every store file into a new set backups/<ts>/ and then
 // keeps setsKept sets. done reports a complete set, also when an old set could
-// not be removed.
+// not be removed. While a kept set holds a lost store file, it is not done: no
+// old set goes and nothing is purged.
 func (a *app) backupStores() (done bool, err error) {
 	dir := filepath.Join(a.home, "backups")
 	if err := errors.Join(os.MkdirAll(dir, 0o700), os.Chmod(dir, 0o700)); err != nil {
@@ -43,8 +45,9 @@ func (a *app) backupStores() (done bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	if err := a.newSet(dir); err != nil {
-		return false, err // no old set goes: one can hold what the new one lacks
+	// No old set goes after an error: one can hold what the new one lacks.
+	if err := errors.Join(a.newSet(dir), a.lostStores(dir, old)); err != nil {
+		return false, err
 	}
 	// old does not hold the new set, so that one stays also when the clock was set back.
 	for _, name := range old[:max(0, len(old)-(setsKept-1))] {
@@ -129,6 +132,64 @@ func (a *app) newSet(dir string) error {
 		}
 		name = filepath.Join(dir, ts+"-"+strconv.Itoa(n))
 	}
+}
+
+// lostStores names each store file of the sets that is not in stores/, or was
+// made again after its copy, with the newest set that holds it. sets are oldest
+// first.
+func (a *app) lostStores(dir string, sets []string) error {
+	newest := map[string]string{} // lost file -> set
+	var errs []error
+	for _, set := range sets {
+		files, err := os.ReadDir(filepath.Join(dir, set))
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, file := range files {
+			name := file.Name()
+			if filepath.Ext(name) != ".db" {
+				continue
+			}
+			copied := filepath.Join(dir, set, name)
+			lost, err := lostStore(filepath.Join(a.home, "stores", name), copied)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s in backups/%s: %w", name, set, err))
+			} else if lost {
+				newest[name] = set
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(newest)) {
+		errs = append(errs, fmt.Errorf("the store file %s is lost: put it back from backups/%s, or move each set that holds it out of backups/", name, newest[name]))
+	}
+	return errors.Join(errs...)
+}
+
+// lostStore is true when the store file is gone, or has a later made_at than
+// its copy.
+func lostStore(file, copied string) (bool, error) {
+	if _, err := os.Lstat(file); errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	} else if err != nil {
+		return false, err
+	}
+	now, err := madeAt(file)
+	if err != nil {
+		return false, err
+	}
+	then, err := madeAt(copied)
+	return now > then, err
+}
+
+// madeAt is the time at which a store file was made, "" for a file with no such
+// row, which counts as older than each file with one (2.1).
+func madeAt(path string) (string, error) {
+	rows, err := query(path, "SELECT v FROM meta WHERE k = 'made_at'")
+	if err != nil || len(rows) == 0 {
+		return "", err
+	}
+	return rowText(rows[0])("v"), nil
 }
 
 // syncPath puts a file or a folder on the disk: the purges that follow a backup
