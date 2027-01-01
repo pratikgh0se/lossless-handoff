@@ -3,6 +3,7 @@ package cli
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -58,6 +59,9 @@ func (a *app) load(r *hookRun) (err error) {
 	}
 	rules, err := owner.LoadRules(a.home)
 	if err != nil {
+		if r.event == "session-start" {
+			err = errors.Join(err, a.damagedStart(r.in, r.chain))
+		}
 		return err
 	}
 	r.interactive, r.why = rules.Hook(os.Getenv("CLAUDE_CODE_ENTRYPOINT"), r.in.Cwd, r.in.Transcript)

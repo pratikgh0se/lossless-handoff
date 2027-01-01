@@ -55,6 +55,7 @@ type startEntry struct {
 // startBlock is a built start block without its header.
 type startBlock struct {
 	title     string // the header up to the marker
+	notice    string // the line after the header, with its newline; mostly ""
 	sections  []string
 	items     []startEntry // one per entry line, in block order
 	scope     []int64
@@ -86,8 +87,11 @@ func (a *app) sessionStart(in hookInput) (string, error) {
 		return "deferred", nil
 	}
 	mode, err := config.Mode(a.home)
-	if err != nil || mode != "live" {
-		return "empty", err
+	if err != nil {
+		return "", err
+	}
+	if mode != "live" {
+		return a.notLive(in.SessionID, chain)
 	}
 	return a.printStart("SessionStart", in, chain)
 }
@@ -362,7 +366,12 @@ func (a *app) startBlock(chain, cwd string) (b startBlock, err error) {
 			return b, err
 		}
 	}
-	a.askDemote(primary, b.fit(parts))
+	// The notice counts in the size that fit measures; receipt puts it after the marker.
+	b.notice = switchNotice(a.home)
+	b.title += b.notice
+	cut := b.fit(parts)
+	b.title = strings.TrimSuffix(b.title, b.notice)
+	a.askDemote(primary, cut)
 	a.askLinkedFull(chain, projects, parts, b.events)
 	return b, nil
 }
@@ -420,7 +429,7 @@ var errLost = errors.New("already delivered")
 // "spooled", or "deferred" when the chain has no row yet and nothing may print.
 func (a *app) receipt(in hookInput, chain, hook string, b startBlock) (text, result string, err error) {
 	marker := "PA-R" + newTag(nil)
-	text = strings.Join(append([]string{b.title + " · " + marker}, b.sections...), "\n\n")
+	text = strings.Join(append([]string{b.title + " · " + marker + b.notice}, b.sections...), "\n\n")
 	j := &receiptJob{a: a, chain: chain, hook: hook, items: b.items}
 	j.buildRow(in, b, text, marker)
 
