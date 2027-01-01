@@ -124,18 +124,35 @@ func check(tx *sql.Tx, r Record) error {
 			"tool": 64, "sid": SpoolIDMax, "agent_id": SpoolIDMax, "tool_use_id": SpoolIDMax}); err != nil {
 			return err
 		}
-		return knownSession(tx, p["sid"])
+		return bindBlock(tx, p)
 	}
 	return nil
 }
 
-// knownSession refuses a spooled block of a session that has no row: a hook spools
-// a block only for a session that it read. The block keeps the project it names.
-func knownSession(tx *sql.Tx, sid any) error {
-	var known bool
-	err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM sessions WHERE sid = ?)", sid).Scan(&known)
-	if err == nil && !known {
-		return badRecord
+// bindBlock gives a spooled block the primary project of its chat (8.1). The one of
+// the payload can be forged, or older than a merge or a clear. The project of a
+// provisional chat is itself only a guess from the spool, so its block keeps the
+// one that the hook read (contract C1-F).
+func bindBlock(tx *sql.Tx, p map[string]any) error {
+	var chain string
+	err := tx.QueryRow("SELECT chain FROM sessions WHERE sid = ?", p["sid"]).Scan(&chain)
+	if errors.Is(err, sql.ErrNoRows) {
+		return badRecord // a hook spools a block only for a session that it read
+	}
+	if err != nil {
+		return err
+	}
+	if chain, err = MergedChain(tx, chain); err != nil {
+		return err
+	}
+	var project int64
+	err = tx.QueryRow(`SELECT p.project_id FROM chat_projects p JOIN chains c ON c.chain = p.chain
+		WHERE p.chain = ? AND p.role = 'primary' AND c.provisional = 0`, chain).Scan(&project)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err == nil {
+		p["project_id"] = project
 	}
 	return err
 }
