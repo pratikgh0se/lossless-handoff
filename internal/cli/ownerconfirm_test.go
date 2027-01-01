@@ -235,6 +235,7 @@ func TestR_pa_111_AnUnaskedConflictIsAskedFirst(t *testing.T) {
 	}{
 		{"confirm", "important", "confirm AB-D17", []string{"confirm", "AB-D17"}},
 		{"confirm of a critical entry", "critical", "confirm AB-D17", []string{"confirm", "AB-D17"}},
+		{"to critical", "important", "make AB-D17 critical", []string{"set", "AB-D17", "--priority", "critical"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := proposedWorld(t, c.words)

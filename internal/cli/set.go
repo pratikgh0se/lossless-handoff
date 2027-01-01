@@ -104,6 +104,9 @@ func (a *app) setPriority(o ownerOrder, to string) (map[string]any, error) {
 		return result("applied", to), a.consume(o, priorityEdit(o.id, to))
 	}
 	// Every refusal and the cap check come before the question.
+	if err := a.noOpenConflict(e); err != nil {
+		return nil, err
+	}
 	if err := a.tryEdit(o, priorityEdit(o.id, to)); err != nil {
 		return nil, err
 	}
