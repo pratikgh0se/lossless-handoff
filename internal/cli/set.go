@@ -238,7 +238,7 @@ func (a *app) setPlace(o ownerOrder, field, to string) (map[string]any, error) {
 // askAll gives the strict question that moves the project entry e to all
 // projects. Its answer moves it.
 func (a *app) askAll(e *asked, chain string) (*question, error) {
-	if err := noPendingConflict(e); err != nil {
+	if err := a.noOpenConflict(e); err != nil {
 		return nil, err
 	}
 	reasons := []string{"all"}

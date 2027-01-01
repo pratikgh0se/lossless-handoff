@@ -147,10 +147,7 @@ func (a *app) moveByOrder(o ownerOrder, e *asked, field, to string) (string, err
 	default:
 		return "", refusal("demote_first")
 	}
-	if err := noPendingConflict(e); err != nil {
-		return "", err
-	}
-	if err := a.stillHere(o.id); err != nil {
+	if err := a.noOpenConflict(e); err != nil {
 		return "", err
 	}
 	from, arg := "projects p WHERE p.prefix = ?", to
@@ -200,20 +197,6 @@ func (a *app) moveByOrder(o ownerOrder, e *asked, field, to string) (string, err
 			"entry_id": newID, "reasons": next.Reasons})
 	}
 	return newID, nil
-}
-
-// stillHere refuses an entry with a move that stopped between its writes:
-// recovery finishes it, and a second move would make a second copy.
-func (a *app) stillHere(id string) error {
-	files, err := store.Files(a.home, a.logEvent) // a stopped move can have made a file
-	if err != nil {
-		return err
-	}
-	stopped, err := store.StoppedWrite(a.home, files, id)
-	if err == nil && stopped {
-		err = refusal("not_active")
-	}
-	return err
 }
 
 // askMoved gives the new entry q of a move the hold and the question of the
