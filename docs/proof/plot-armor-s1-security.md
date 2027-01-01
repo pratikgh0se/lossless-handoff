@@ -43,7 +43,20 @@ Run-2 found no boundary crossing. Each note is a robustness or defense-in-depth 
 | 6 | Spool poison: a spool file with a bad `ts` or an unknown type stays and is retried on each run. | `internal/store/spool.go:82-84, 220, 248` | f6 (proposed) |
 | 7 | Retire reuse: a level-move path that reuses `Retire` must check the owner quote again. | `internal/store/recover.go:145` | f1 (contract) |
 
-The run-1 hardening notes that PR #103 did not fix are still open, and none has an owner yet (they are not in the queue): stale status guard, stored quote, transcript path stored raw (`internal/cli/hook.go:112`), store key width, `PA_HOME` owner check, masking gaps, size caps, and `.gitignore` patterns. The run-1 report lists them in full.
+## Hardening notes from run-1
+
+PR #103 did not fix 8 notes of run-1. They became follow-up f12 of the queue. This is the state of each note.
+
+| Note | State |
+|---|---|
+| Stale status guard | Closed. An answer does not overwrite a newer status: `TestR_pa_65_AnAnswerDoesNotOverwriteANewerStatus` in `internal/cli/statusguard_test.go`. |
+| Transcript path | Closed for a link with no target: `InClaudeProjects` gives false (`internal/paths/paths_test.go`). The path is stored as the hook gives it. Each reader checks the path again before it reads the file. |
+| `PA_HOME` owner check | No code change. `paths.Ensure` sets the mode of the folder, and the system refuses that for a folder of another user, so the program stops. A link to a folder of the same user is accepted. |
+| Size caps | Closed in PR #183 for hook events, the status line and the spool. The guard hook has no cap, because an error there lets the call pass (LLD 11.5). |
+| `.gitignore` patterns | Closed: `.env`, `.env.*`, `*.pem` and `*.key`. |
+| Stored quote | Open. The stored quote is the string of the model, which must match the words of the owner after Norm. A change needs a decision of the owner. |
+| Store key width | Open. LLD 2.1 sets 8 hex characters. A change needs a decision of the owner. |
+| Masking gaps | Open. LLD B.1 and B.2 set the patterns: a PEM key with no END line, a password of letters only, and a secret that is split between two fields are not masked. A change needs a decision of the owner. |
 
 ## Sources
 
