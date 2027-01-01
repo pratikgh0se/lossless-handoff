@@ -82,6 +82,9 @@ func (a *app) hook(args []string) error {
 		result, err = a.preTool(in)
 		return err
 	}
+	if a.storeErr != nil {
+		a.logStoreError(a.storeErr)
+	}
 	if in.AgentID != "" {
 		result = "subagent"
 		a.lockWait = hookWait
@@ -111,6 +114,9 @@ func (a *app) hook(args []string) error {
 // handle records the event, then runs the part that is its own.
 func (a *app) handle(event string, in hookInput) (string, error) {
 	result, err := a.record(event, in)
+	if a.storeErr != nil { // the records are queued for the spool; no block
+		return result, err
+	}
 	if err == nil && event == "session-start" {
 		result, err = a.sessionStart(in)
 	}
@@ -125,11 +131,31 @@ func (a *app) handle(event string, in hookInput) (string, error) {
 
 // record writes the session and owner-input rows of a main-chat event.
 func (a *app) record(event string, in hookInput) (string, error) {
-	r := &hookRun{event: event, in: in, wait: hookWait}
-	if event == "session-start" || event == "pre-compact" || event == "session-end" {
-		r.wait = startWait
-	}
+	r := &hookRun{event: event, in: in, wait: eventWait(event)}
 	a.lockWait = r.wait
+	if a.storeErr == nil {
+		result, err := a.recordStore(r)
+		if !storeFault(err) {
+			return result, err
+		}
+		a.storeErr = err
+		if !store.Busy(err) {
+			a.logStoreError(err)
+		}
+	}
+	return a.recordSpool(r)
+}
+
+// eventWait is the lock wait of a hook event (1.2).
+func eventWait(event string) time.Duration {
+	if event == "session-start" || event == "pre-compact" || event == "session-end" {
+		return startWait
+	}
+	return hookWait
+}
+
+// recordStore is record on a store that can be opened.
+func (a *app) recordStore(r *hookRun) (string, error) {
 	// Spooled rows go in first (2.1). A busy store sends this run to the spool.
 	busy := a.replaySpool(r.wait)
 	if err := a.load(r); err != nil {

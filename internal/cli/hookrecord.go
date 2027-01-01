@@ -1,12 +1,17 @@
 package cli
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"time"
+
+	"modernc.org/sqlite"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/owner"
@@ -46,12 +51,77 @@ func (a *app) replaySpool(wait time.Duration) (busy bool) {
 	return false
 }
 
+// storeFault reports an error of the store itself: a lock, or a file that cannot
+// be used. A row that the store turns down is none (code 19).
+func storeFault(err error) bool {
+	var e *sqlite.Error
+	return errors.As(err, &e) && e.Code()&0xff != 19
+}
+
+func (a *app) logStoreError(err error) {
+	a.logEvent("error", map[string]any{"message": "store: " + err.Error()})
+}
+
+// recordSpool queues the records of a run that cannot use the store (2.1). A run
+// that read no session takes the session as a new one with its own chain.
+func (a *app) recordSpool(r *hookRun) (string, error) {
+	if r.records == nil {
+		r.chain, r.value, r.seen, r.known = r.in.SessionID, sql.NullInt64{}, sql.NullString{}, false
+		if err := a.setInteractive(r); err != nil {
+			return "", err
+		}
+		if err := a.build(r); err != nil {
+			return "", err
+		}
+	}
+	a.queued = r.records
+	// A guard block needs its project; without one the scan finds it later (8.1).
+	if r.block != nil && r.project.Valid {
+		a.queued = spoolBlock(a.queued, r.block, r.project)
+		a.logBlock(r.block, r.project)
+	}
+	if r.event != "session-start" {
+		return "spooled", nil
+	}
+	// The session can be a known one: then only the mark tells its next prompt.
+	if store.Busy(a.storeErr) && (r.on || r.interactive == nil) {
+		if err := os.WriteFile(a.startMark(r.in.SessionID), nil, 0o600); err != nil {
+			return "", err
+		}
+	}
+	return "deferred", nil
+}
+
+// startMark is the file that says that a start block of the session is still to
+// print. Its name has no `.json`, so no replay reads it.
+func (a *app) startMark(sid string) string {
+	return filepath.Join(a.home, "spool", fmt.Sprintf("%x.start", sha256.Sum256([]byte(sid))))
+}
+
+// startLost reports a start block of the session that a lock stopped.
+func (a *app) startLost(sid string) bool {
+	_, err := os.Lstat(a.startMark(sid))
+	return err == nil
+}
+
+// startPrinted takes the mark away; most sessions have none.
+func (a *app) startPrinted(sid string) {
+	if err := os.Remove(a.startMark(sid)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		a.logEvent("error", map[string]any{"message": "start mark: " + err.Error()})
+	}
+}
+
 // load reads the stored session, the time of the run and the interactive decision.
 func (a *app) load(r *hookRun) (err error) {
 	r.chain, r.value, r.seen, r.known, err = a.session(r.in.SessionID, r.wait)
 	if err != nil {
 		return err
 	}
+	return a.setInteractive(r)
+}
+
+// setInteractive sets the time of the run and the interactive decision.
+func (a *app) setInteractive(r *hookRun) error {
 	r.now = a.heartbeatTime(r)
 	if r.value.Valid {
 		r.interactive = r.value.Int64
