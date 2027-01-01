@@ -349,16 +349,31 @@ func (a *app) reask(q *asked, reasons []string, chain string) (*question, error)
 	if err != nil {
 		return nil, err
 	}
+	if slices.Contains(reasons, "conflict") {
+		if p.conflict, err = a.conflictOf(q); err != nil {
+			return nil, err
+		}
+	}
 	taken, err := a.askedBefore("")
 	if err != nil {
 		return nil, err
 	}
 	out := &question{ID: store.ULIDAfter(a.now, taken.newest), Tag: newTag(taken.tags), Reasons: reasons}
 	out.Text, out.Options, out.Strict = p.build(reasons, out.Tag)
-	if out.Strict && q.restores() { // 4.10: a restore has the options of an active entry
+	if out.Strict && (q.state == "active" || q.restores()) { // 4.10: the options of an active entry
 		out.Options = []string{out.Options[0], "Keep as it is"}
 	}
 	return out, nil
+}
+
+// conflictOf is openConflict of the entry of q.
+func (a *app) conflictOf(q *asked) (*conflict, error) {
+	db, err := store.OpenRead(q.path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return a.openConflict(db, q.entryID)
 }
 
 // storedParts reads what a question shows of a stored entry. With flagged it
@@ -382,8 +397,8 @@ func (a *app) storedParts(q *asked, flagged bool) (p questionParts, err error) {
 	if err != nil {
 		return p, err
 	}
-	if q.restores() {
-		also = nil // a restore merges no project duplicate
+	if q.restores() || q.state == "active" {
+		also = nil // an answer on such an entry merges no project duplicate
 	}
 	p = questionParts{id: q.entryID, name: info.name, md: info.mdName(), text: q.body, why: q.why, verified: verified, also: also}
 	if quote != "" {
