@@ -11,7 +11,7 @@ import (
 // runDone calls `pa done` as Run does, with the app of the fixture.
 func runDone(t *testing.T, home string, args ...string) (out string, err error) {
 	t.Helper()
-	files, err := openStores(home, time.Date(2026, 12, 2, 10, 1, 0, 0, time.UTC), func(string, map[string]any) {})
+	files, err := openStores(nil, home, time.Date(2026, 12, 2, 10, 1, 0, 0, time.UTC), func(string, map[string]any) {})
 	if err != nil {
 		t.Fatal(err)
 	}
