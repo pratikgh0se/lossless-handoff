@@ -678,6 +678,7 @@ type write struct {
 	claim, chain, quote, now string    // now: the time of the claim
 	at                       time.Time // read after the lock of the file (F10-5)
 	in                       owner.Input
+	lines                    *[]map[string]any // `status` log lines of one file, written after its commit
 }
 
 // editFunc writes in the transaction of one file.
@@ -709,10 +710,17 @@ func (a *app) entryWrites(q *asked, eff *effect, option string) error {
 	eff.write = writeEntry(q, *eff, option, oldPath == q.path)
 	if oldPath != "" && oldPath != q.path {
 		eff.after = append(eff.after, target{oldPath, func(tx *sql.Tx, w write) error {
-			return store.Retire(tx, fmt.Sprint(q.oldID), w.at, w.chain, w.in.SourceID)
+			return w.retire(tx, fmt.Sprint(q.oldID))
 		}})
 	}
 	return nil
+}
+
+// retire takes the replaced entry id out of use and keeps its log line.
+func (w write) retire(tx *sql.Tx, id string) error {
+	lines, err := retireEdge(tx, id, w.at, w.chain, w.in.SourceID)
+	*w.lines = append(*w.lines, lines...)
+	return err
 }
 
 // writeEntry writes the effect on the asked entry, its conflict and the old
@@ -724,12 +732,12 @@ func writeEntry(q *asked, eff effect, option string, retireHere bool) editFunc {
 			if eff.next != nil {
 				hold = 1
 			}
-			if _, err := tx.Exec(`UPDATE entries SET status = ?, priority = ?, hold = ?, changed_at = ?,
-				changed_chain = ?, status_source = ?, content_hash = ? WHERE id = ?`,
-				eff.status, eff.priority, hold, w.at.Format(logx.TimeFormat), w.chain, w.in.SourceID,
-				store.ContentHash(q.kind, q.body, q.why, eff.priority, eff.status, hold, q.rev), q.entryID); err != nil {
+			lines, err := writeEdge(tx, ownerEdge{id: q.entryID, status: eff.status, priority: eff.priority,
+				chain: w.chain, source: w.in.SourceID, hold: hold, at: w.at})
+			if err != nil {
 				return err
 			}
+			*w.lines = append(*w.lines, lines...)
 		}
 		// An accepted flagged entry has the owner's answer as a source (4.4).
 		if eff.status == "active" && option != "Keep as it is" && slices.Contains(q.reasons, "flag") {
@@ -744,7 +752,7 @@ func writeEntry(q *asked, eff effect, option string, retireHere bool) editFunc {
 			return err
 		}
 		if eff.conflict == "use_new" && retireHere {
-			if err := store.Retire(tx, fmt.Sprint(q.oldID), w.at, w.chain, w.in.SourceID); err != nil {
+			if err := w.retire(tx, fmt.Sprint(q.oldID)); err != nil {
 				return err
 			}
 		}
@@ -920,6 +928,7 @@ func (a *app) inFile(t target, w write) error {
 	}
 	defer tx.Rollback()
 	w.at = a.clock() // read after the lock (F10-5)
+	w.lines = new([]map[string]any)
 	err = guardLevels(tx, t.path == store.Path(a.home, "common"), func() error { return t.edit(tx, w) })
 	var full *levelFull
 	if errors.As(err, &full) {
@@ -931,5 +940,11 @@ func (a *app) inFile(t target, w write) error {
 	if _, err := tx.Exec("INSERT INTO applied (claim, ts) VALUES (?, ?)", w.claim, w.now); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, line := range *w.lines {
+		a.logEvent("status", line)
+	}
+	return nil
 }
