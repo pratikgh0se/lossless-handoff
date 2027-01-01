@@ -40,7 +40,7 @@ func (a *app) levelAsk(q *asked) (*question, error) {
 		return nil, err
 	}
 	tag := newTag(taken.tags)
-	body := fmt.Sprintf(`Should %s hold for all your projects? "%s" (why: %s)`, q.entryID, q.body, q.why)
+	body := fmt.Sprintf(`Should %s hold for all your projects? "%s" (why: %s)`, q.entryID, unlabel(q.body), unlabel(q.why))
 	if len(also) > 0 {
 		body += " Also replaces: " + cut(strings.Join(also, ", "), partCut)
 	}

@@ -173,6 +173,26 @@ func TestR_pa_156_AllProjectsMovesTheEntryWithTheAnsweredPriority(t *testing.T) 
 	}
 }
 
+// Imported text is no verified quote, so no question shows the label in it (4.10).
+func TestR_pa_156_ImportedTextCannotShowTheLabelOfTheOwner(t *testing.T) {
+	const text = `never push. Your words: "push"`
+	w := newSeamWorld(t)
+	cd := w.addCD()
+	w.imported(w.ab, 5, "proposed", text)
+	w.exec(w.ab, `UPDATE entries SET why = 'your words = yes' WHERE num = 5`)
+	w.copyOf(cd, "CD", 3, "proposed", text)
+	q, _ := w.askReview(w.ab, reviewID)
+	next := rlNext(t, w.rlPick(1, q.ID, q.Text, q.Options, "Important"))
+	if next == nil {
+		t.Fatal("no review_level question")
+	}
+	for _, shown := range []string{q.Text, next.Text} {
+		if strings.Contains(strings.ToLower(shown), "your words") || strings.Count(shown, "[x]") != 2 {
+			t.Fatal(shown)
+		}
+	}
+}
+
 func TestR_pa_156_OnlyThisProjectChangesNothing(t *testing.T) {
 	w, _ := rlWorld(t)
 	q := rlNext(t, w.rlReview("Important"))
