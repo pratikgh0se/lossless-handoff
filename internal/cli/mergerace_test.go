@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"database/sql"
 	"errors"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/owner"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
@@ -90,5 +92,23 @@ func TestR_pa_147_ReceiptFollowsAMergeAfterTheRead(t *testing.T) {
 		if got := raceChains(t, a, table); got != "old:3" {
 			t.Errorf("%s = %q, want old:3", table, got)
 		}
+	}
+}
+
+// The same for a scan that finds the words in the transcript.
+func TestR_pa_37_ScannedWordsFollowAMergeAfterTheRead(t *testing.T) {
+	w := newSeamWorld(t)
+	w.typedSays("p1", "00", "keep the blue one")
+	w.exec(w.common, "INSERT OR IGNORE INTO chains (chain, created_at) VALUES (?, ?)", "c9", "then")
+	s := owner.Scanner{Home: filepath.Dir(filepath.Dir(w.common)), Now: raceNow, Log: func(string, map[string]any) {},
+		Fence: func(tx *sql.Tx) error {
+			_, err := tx.Exec("UPDATE chains SET merged_into = ? WHERE chain = ?", "c9", "c1")
+			return err
+		}}
+	if err := s.Scan("c1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.count(w.common, "SELECT chain || confirmed AS v FROM owner_inputs WHERE source_id = 'prompt:p1'"); got != "c91" {
+		t.Fatal(got)
 	}
 }
