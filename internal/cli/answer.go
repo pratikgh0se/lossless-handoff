@@ -259,6 +259,7 @@ type effect struct {
 	after  []target       // run after it: entries that the write archives in other files
 	out    map[string]any // more fields of the result
 	done   func(write)    // logs more after the answer is applied
+	still  func() error   // under the answer lock: refuses an effect that is out of date
 }
 
 // levelHandler gives the effect of an option that builtEffect does not do. It
@@ -937,6 +938,9 @@ func (a *app) apply(q *asked, eff effect, option string, w write) error {
 	return nil
 }
 
+// beforeAnswerLock is where a test runs another answer.
+var beforeAnswerLock = func() {}
+
 // applyFiles runs the edits in their order and gives how many of them committed.
 func (a *app) applyFiles(q *asked, eff effect, option string, w write) (done int, err error) {
 	answered := target{q.path, func(tx *sql.Tx, w write) error {
@@ -955,6 +959,7 @@ func (a *app) applyFiles(q *asked, eff effect, option string, w write) (done int
 	}}
 	// A lost race must not leave a new entry with no owner, so one answer at a
 	// time tests the question and writes its files.
+	beforeAnswerLock()
 	unlock, err := a.lockMD("answer")
 	if err != nil {
 		return 0, err
@@ -975,6 +980,11 @@ func (a *app) applyFiles(q *asked, eff effect, option string, w write) (done int
 			return 0, err
 		}
 	}
+	if eff.still != nil {
+		if err := eff.still(); err != nil {
+			return 0, err
+		}
+	}
 	for _, t := range slices.Concat(eff.before, []target{answered}, eff.after) {
 		if err := a.inFile(t, w); err != nil {
 			return done, err
@@ -992,6 +1002,7 @@ func (a *app) entriesStay(q *asked, conflict string) error {
 	if err != nil {
 		return err
 	}
+	a.files = files // the checks after this one see that file too
 	touched := []any{q.entryID}
 	if conflict == "use_new" { // the old entry too: its copy must not stay live
 		touched = append(touched, q.oldID)
@@ -1010,7 +1021,6 @@ func (a *app) entriesStay(q *asked, conflict string) error {
 	}
 	// A move that ended since q was read left no claim: follow again, and after the
 	// claims, because recovery can finish a move at any time.
-	a.files = files
 	id, err := store.FollowMoved(fmt.Sprint(q.oldID), a.queryAll)
 	if err != nil {
 		return err
