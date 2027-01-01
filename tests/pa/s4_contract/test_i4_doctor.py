@@ -25,11 +25,9 @@ def test_i4_c4a_shape():
         ck(r.rc == 0 and d["ok"] is True)
         ck([c["name"] for c in d["checks"]] == CHECK_NAMES)
         for c in d["checks"]:
-            ck(isinstance(c["detail"], str) and c["status"] in ("ok", "fail", "skipped"))
-            if c["name"] in ("ollama", "pane", "distiller_flags"):
-                ck(c["status"] == "skipped" and c["detail"] == "not_built")
-            else:
-                ck(c["status"] == "ok")
+            ck(isinstance(c["detail"], str))
+            # R-pa-143: no embed server answers, and the stub runs no settings hook
+            ck(c["status"] == {"ollama": "warn", "pane": "not available", "distiller_flags": "warn"}.get(c["name"], "ok"))
         ck(env.check(d, "binary")["detail"] != "")
         ck(env.check(d, "hooks")["state"] == "not_installed")
         r2 = env.run(["doctor"])
@@ -70,7 +68,8 @@ def test_i4_c4b_claude():
         ck(others == [x for x in statuses(base) if x[0] != "claude"])
         for body in bad["unreadable"]:
             env.set_claude(body=body)
-            r, d = env.doctor()
+            # a hung program also holds the 2 flag probes of R-pa-143, 15 s each
+            r, d = env.doctor(extra={"PA_DOCTOR_TIMEOUT_S": "1"})
             c = env.check(d, "claude")
             ck(r.rc == 1 and c["status"] == "fail" and c["detail"] == "unreadable" and c["version"] is None)
             ck([x for x in statuses(d) if x[0] != "claude"] == others)

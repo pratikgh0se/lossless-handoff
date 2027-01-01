@@ -74,20 +74,21 @@ func (a *app) doctor(args []string) error {
 	return nil
 }
 
-// runChecks runs the 12 checks of P16 and names those that failed.
+// runChecks runs the 12 checks of P16, adds the faults of the switch states and
+// names the checks that failed.
 func (a *app) runChecks() (checks []check, failed []string) {
-	skipped := func(name string) check { return newCheck(name, "skipped", "not_built") }
 	checks = []check{
 		newCheck("binary", "ok", binaryVersion()),
 		a.checkClaude(),
 		a.checkStores(),
 		a.checkHooks(),
 		a.checkSpool(),
-		skipped("ollama"), skipped("pane"), skipped("distiller_flags"), a.checkMD(),
+		a.checkOllama(), newCheck("pane", "not available", ""), a.checkDistillerFlags(), a.checkMD(),
 		a.checkOrigin(),
 		a.checkOwnerSkipped(),
 		a.checkLevelDuplicate(),
 	}
+	checks = append(checks, a.switchFaults()...)
 	failed = []string{}
 	for _, c := range checks {
 		if c["status"] == "fail" {
@@ -404,12 +405,25 @@ func (a *app) checkOwnerSkipped() check {
 	return newCheck("owner_input_skipped", "ok", "", "counts", counts)
 }
 
+// checkLevelDuplicate gives the pairs of the newest level sweep, and, while the
+// log holds no `level_sweep` line, the number of `level_duplicate` lines that
+// count (4.7). It never fails.
 func (a *app) checkLevelDuplicate() check {
-	n := 0
+	n, swept := 0, -1
 	a.logLines(func(m map[string]any) {
-		if m["ev"] == "level_duplicate" {
-			n++
+		switch m["ev"] {
+		case "level_duplicate":
+			if m["kept_critical"] != true {
+				n++
+			}
+		case "level_sweep":
+			if pairs, ok := m["pairs"].(float64); ok {
+				swept = int(pairs)
+			}
 		}
 	})
+	if swept >= 0 {
+		n = swept
+	}
 	return newCheck("level_duplicate", "ok", "", "count", n)
 }

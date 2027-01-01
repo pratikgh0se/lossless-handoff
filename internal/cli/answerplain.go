@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -85,9 +84,9 @@ func readPlain(path string, id any) (*asked, error) {
 	return q, json.Unmarshal([]byte(options), &q.options)
 }
 
-// ensurePlain gives the pending question of the file with the reasons of want
-// and a text that starts with head; else it stores want, with a new id and tag,
-// for any chain. want.Text is the text without its tag.
+// ensurePlain gives the pending question of the file with the reasons, chain and
+// op of want and a text that starts with head; else it stores want, with a new id
+// and tag. want.Text is the text without its tag.
 func (a *app) ensurePlain(path, head string, want question) (q *question, made bool, err error) {
 	taken, err := a.askedBefore("")
 	if err != nil {
@@ -111,18 +110,19 @@ func (a *app) ensurePlain(path, head string, want question) (q *question, made b
 	var old question
 	var oldOptions string
 	err = tx.QueryRow(`SELECT id, tag, text, options FROM questions
-		WHERE status = 'pending' AND reasons = ? AND instr(text, ?) = 1`, string(reasons), head).
+		WHERE status = 'pending' AND reasons = ? AND instr(text, ?) = 1 AND chain IS ? AND op IS ?`,
+		string(reasons), head, want.chain, want.op).
 		Scan(&old.ID, &old.Tag, &old.Text, &oldOptions)
 	if err == nil {
-		old.Reasons = want.Reasons
+		old.Reasons, old.Strict = want.Reasons, want.Strict
 		return &old, false, json.Unmarshal([]byte(oldOptions), &old.Options)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, false, err
 	}
-	if _, err := tx.Exec(`INSERT INTO questions (id, tag, reasons, strict, text, options, status, asked_at)
-		VALUES (?, ?, ?, 0, ?, ?, 'pending', ?)`, want.ID, want.Tag, string(reasons), want.Text, string(options),
-		a.now.Format(logx.TimeFormat)); err != nil {
+	if _, err := tx.Exec(`INSERT INTO questions (id, tag, chain, reasons, op, strict, text, options, status, asked_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`, want.ID, want.Tag, want.chain, string(reasons), want.op,
+		want.Strict, want.Text, string(options), a.now.Format(logx.TimeFormat)); err != nil {
 		return nil, false, err
 	}
 	return &want, true, tx.Commit()
@@ -136,7 +136,8 @@ func plainNorm(s string) string {
 }
 
 // choosePlain is choose() of 4.11 step 7 for a question with no entry, whose
-// words textrules does not hold: the one option that words name, or "".
+// words textrules does not hold: the one option that words name, or "". Words of
+// a link or linked_full question that name another project name none (step 7e).
 func choosePlain(words string, q *asked) string {
 	w := plainNorm(words)
 	type phrase struct{ text, option string }
@@ -157,15 +158,19 @@ func choosePlain(words string, q *asked) string {
 		}
 	}
 	slices.SortStableFunc(phrases, func(a, b phrase) int { return cmp.Compare(len(b.text), len(a.text)) })
+	left := w // w with each matched phrase as "|", so the places stay
 	option, found := "", map[string]bool{}
 	for _, p := range phrases {
-		word := regexp.MustCompile(`(^|[^a-z0-9])` + regexp.QuoteMeta(p.text) + `($|[^a-z0-9])`)
-		for word.MatchString(w) { // has_word; no phrase matches across a deletion
-			w = word.ReplaceAllString(w, "${1}|${2}")
+		// has_word; no phrase matches across a deletion
+		for at := textrules.Places(left, p.text); len(at) > 0; at = textrules.Places(left, p.text) {
+			left = left[:at[0]] + strings.Repeat("|", len(p.text)) + left[at[0]+len(p.text):]
 			option, found[p.option] = p.option, true
 		}
 	}
-	if len(found) != 1 || option != "Not now" && option != doNotLink && textrules.Negative(w) {
+	if len(found) != 1 || option != "Not now" && option != doNotLink && option != doNotProceed && textrules.Negative(left) {
+		return ""
+	}
+	if namesOtherProject(q, w, left) {
 		return ""
 	}
 	return option

@@ -287,6 +287,13 @@ def typed(sid, text, human=True, pid="p1"):
     return rec
 
 
+# R-pa-143: the 2 lines of the flag probe of `pa doctor`, without and with --setting-sources. The stub puts
+# the API address (its port cut off) first, so a model call to another address is not in this list.
+_PROBE = ('http://127.0.0.1 -p --model haiku --output-format json --max-budget-usd 0.05 --strict-mcp-config'
+          ' --mcp-config {"mcpServers":{}} --tools  %s--no-session-persistence')
+PROBES = (_PROBE % "", _PROBE % "--setting-sources  ")
+
+
 class Env(object):
     def __init__(self, now=NOW, claude_version="2.1.326"):
         j = os.path.join
@@ -328,7 +335,7 @@ class Env(object):
 
     def set_claude(self, version=None, body=None):
         if body is None:
-            body = 'printf "%%s\\n" "$*" >> "%s/claude"\necho "%s (Claude Code)"\n' % (self.calls, version)
+            body = 'printf "%%s\\n" "${ANTHROPIC_BASE_URL:+${ANTHROPIC_BASE_URL%%:*} }$*" >> "%s/claude"\necho "%s (Claude Code)"\n' % (self.calls, version)
         self.stub("claude", body)
 
     def no_stub_ran(self):
@@ -338,7 +345,7 @@ class Env(object):
         if os.path.exists(p):
             with open(p) as f:
                 for line in f.read().splitlines():
-                    ck(line.strip() == "--version")
+                    ck(line.strip() in ("--version",) + PROBES)
 
     # ---- running pa
     def envvars(self, now=None, extra=None):

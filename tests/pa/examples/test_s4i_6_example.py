@@ -8,7 +8,7 @@ import os
 import re
 import unittest
 
-from pa_harness import NOW, PaCase
+from pa_harness import NOW, PROBES, PaCase
 
 LATER = "2026-12-02T11:00:00Z"
 STUBS = ("launchctl", "pkill", "killall", "kill", "osascript", "open")
@@ -75,7 +75,8 @@ class S4Case(PaCase):
     def stub(self, name, body):
         path = os.path.join(self.bin_dir, name)
         with open(path, "w", encoding="utf-8") as f:
-            f.write('#!/bin/sh\necho "$@" >> "%s/%s"\n%s\n' % (self.calls, name, body))
+            f.write('#!/bin/sh\necho "${ANTHROPIC_BASE_URL:+${ANTHROPIC_BASE_URL%%:*} }$@" >> "%s/%s"\n%s\n'
+                    % (self.calls, name, body))
         os.chmod(path, 0o755)
 
     def env(self, now=NOW, **extra):
@@ -91,7 +92,7 @@ class S4Case(PaCase):
         record = os.path.join(self.calls, "claude")
         if os.path.exists(record):
             with open(record, encoding="utf-8") as f:
-                self.assertEqual({line.strip() for line in f}, {"--version"})
+                self.assertEqual({line.strip() for line in f} - set(PROBES), {"--version"})
         self.assertFalse(os.path.exists(os.path.join(self.fake_home, "Library")))
 
     def ledger(self, key, content):
