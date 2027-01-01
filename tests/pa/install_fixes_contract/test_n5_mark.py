@@ -363,16 +363,19 @@ class Acts(Base):
         res = self.save(self.root, "--kind", "decision", "--text", "use port 7070", "--why", "9090 is taken too",
                         "--quote", "use port 7070 from now on", "--replaces", self.eid(2), now=self.tick())
         self.assertEqual(res["ask"]["options"][:2], ["Use new", "Keep old"])
-        code, got = self.typed_answer((SID, self.root), res["ask"]["tag"], words, choice)
+        if words is None:  # a pop-up answer
+            code, got = self.popup_answer((SID, self.root), res["ask"]["tag"], choice)
+        else:
+            code, got = self.typed_answer((SID, self.root), res["ask"]["tag"], words, choice)
         self.assertEqual((code, got.get("status")), (0, "applied"))
         return res["id"]
 
     def test_IF5_G_case3_use_new_on_another_entry(self):
         before = self.imported_rows(1, 3, 4, 5)
-        new = self.replace_d2("use new", "Use new")
+        new = self.replace_d2(None, "Use new")
         old = self.entry(self.db, self.eid(2))
         self.assertEqual(old["status"], "rejected")
-        self.assertTrue(old["status_source"].startswith("prompt:"))
+        self.assertTrue(old["status_source"].startswith("popup:"))
         self.assertEqual(self.entry(self.db, new)["status"], "active")
         lines = self.next_block()
         self.assertEqual([l for l in lines if l.startswith("- %s " % self.eid(2))], [])
@@ -392,7 +395,7 @@ class Acts(Base):
 
     def test_IF5_G_case5_nightly(self):
         before = self.imported_rows(1, 3, 4, 5)
-        self.replace_d2("use new", "Use new")
+        self.replace_d2(None, "Use new")
         self.nightly()
         self.later()
         self.unchanged(before, 1, 3, 4, 5)
