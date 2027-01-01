@@ -441,7 +441,7 @@ func (a *app) receipt(in hookInput, chain, hook string, b startBlock) (text, res
 	result = "printed"
 	err = a.putReceipt(j)
 	if errors.Is(err, errLost) {
-		return a.skipped(in.SessionID, chain, j.row["cycle"], j.lost)
+		return a.skipped(in.SessionID, j.chain, j.row["cycle"], j.lost)
 	}
 	if store.Busy(err) {
 		if result, err = a.spoolReceipt(in, j); err != nil || result != "spooled" {
@@ -450,7 +450,7 @@ func (a *app) receipt(in hookInput, chain, hook string, b startBlock) (text, res
 	} else if err != nil {
 		return "", "", err
 	}
-	a.logReceiptEvents(in.SessionID, chain, b, j.row["id"].(string), len(text))
+	a.logReceiptEvents(in.SessionID, j.chain, b, j.row["id"].(string), len(text))
 	return text, result, nil
 }
 
@@ -500,6 +500,21 @@ func (j *receiptJob) setCycle(q interface{ QueryRow(string, ...any) *sql.Row }) 
 		d.(map[string]any)["cycle"] = cycle
 	}
 	return nil
+}
+
+// followMerge moves the receipt to the chain that took its chain after the hook
+// read it.
+func (j *receiptJob) followMerge(tx *sql.Tx) error {
+	chain, err := store.MergedChain(tx, j.chain)
+	if err != nil || chain == j.chain {
+		return err
+	}
+	j.chain, j.row["chain"] = chain, chain
+	for _, d := range j.deliveries {
+		d.(map[string]any)["chain"] = chain
+	}
+	j.waiting, err = store.SpooledReceipts(j.a.home, chain, j.a.wait())
+	return err
 }
 
 // delivered gives the items of the cycle that the store has, as "item hash".
@@ -609,6 +624,9 @@ func (a *app) putReceipt(j *receiptJob) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := j.followMerge(tx); err != nil {
+		return err
+	}
 	if err := j.setCycle(tx); err != nil {
 		return err
 	}
