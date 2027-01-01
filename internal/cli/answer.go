@@ -45,6 +45,7 @@ type asked struct {
 	body, why                      string
 	num, projectID                 int64
 	hold, rev                      int
+	from                           *asked // the old entry, while a move has not committed the new one
 }
 
 // byIDOrTag matches the questions that a question id or a tag names.
@@ -380,7 +381,8 @@ func (a *app) conflictOf(q *asked) (*conflict, error) {
 // runs the checks of 4.5 and 4.7 again and gives their flags.
 func (a *app) storedParts(q *asked, flagged bool) (p questionParts, err error) {
 	quote, verified := "", false
-	rows, err := query(q.path, "SELECT quote, verified FROM sources WHERE entry_id = ? ORDER BY verified DESC, id DESC LIMIT 1", q.entryID)
+	src := cmp.Or(q.from, q)
+	rows, err := query(src.path, "SELECT quote, verified FROM sources WHERE entry_id = ? ORDER BY verified DESC, id DESC LIMIT 1", src.entryID)
 	if err != nil {
 		return p, err
 	}
@@ -440,7 +442,7 @@ func (a *app) othersOf(q *asked, tokens []string) (cands []candidate, vec []floa
 		}
 		for _, c := range list {
 			switch {
-			case c.id == q.entryID:
+			case c.id == q.entryID || q.from != nil && c.id == q.from.entryID:
 				vec = c.vec
 			case c.id == q.oldID: // the conflict is answered
 			case common && path != q.path && c.status == "active" && c.kind == q.kind &&

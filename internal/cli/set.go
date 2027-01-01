@@ -1,7 +1,7 @@
 package cli
 
-// `pa set --priority` (3.1, 3.2, 11.1): the priority change and, for critical,
-// its strict question.
+// `pa set` (3.1, 3.2, 10.3, 11.1): the priority change and, for critical, its
+// strict question; the change of level or project.
 
 import (
 	"database/sql"
@@ -17,18 +17,17 @@ import (
 	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
 )
 
-const setUsage = usageError("usage: pa set <id> --priority critical|important|normal")
+const setUsage = usageError("usage: pa set <id> --priority critical|important|normal | --scope project|all | --project <PREFIX>")
 
 var setPriorities = map[string]textrules.Action{"critical": textrules.SetCritical,
 	"important": textrules.SetImportant, "normal": textrules.SetNormal}
 
-// set is `pa set <id> --priority p [--quote q]`. --scope and --project are not
-// built.
+// set is `pa set <id> [--quote q]` with one of --priority, --scope, --project.
 func (a *app) set(args []string) error {
 	fs := flag.NewFlagSet("set", flag.ContinueOnError)
 	priority := fs.String("priority", "", "")
-	fs.String("scope", "", "")
-	fs.String("project", "", "")
+	scope := fs.String("scope", "", "")
+	project := fs.String("project", "", "")
 	ref, quote, err := ownerArgs(fs, args)
 	if err != nil {
 		return err
@@ -39,11 +38,31 @@ func (a *app) set(args []string) error {
 			given = append(given, f.Name)
 		}
 	})
-	action, ok := setPriorities[*priority]
-	if len(given) != 1 || given[0] != "priority" || !ok {
+	if len(given) != 1 {
 		return setUsage
 	}
-	o, err := a.order("set", textrules.Command{Action: action}, ref, quote)
+	var command textrules.Command
+	var change func(ownerOrder) (map[string]any, error)
+	switch {
+	case given[0] == "priority" && setPriorities[*priority] != "":
+		command.Action = setPriorities[*priority]
+		change = func(o ownerOrder) (map[string]any, error) { return a.setPriority(o, *priority) }
+	case given[0] == "scope" && (*scope == "all" || *scope == "project"):
+		command.Action = textrules.SetScopeAll
+		if *scope == "project" {
+			command.Action = textrules.SetScopeProject
+		}
+		change = func(o ownerOrder) (map[string]any, error) { return a.setPlace(o, "scope", *scope) }
+	case given[0] == "project" && *project != "":
+		if _, _, err := a.context(*project); err != nil { // a registered prefix
+			return err
+		}
+		command = textrules.Command{Action: textrules.SetProject, Project: *project}
+		change = func(o ownerOrder) (map[string]any, error) { return a.setPlace(o, "project", *project) }
+	default:
+		return setUsage
+	}
+	o, err := a.order("set", command, ref, quote)
 	if err != nil {
 		return err
 	}
@@ -53,7 +72,7 @@ func (a *app) set(args []string) error {
 		return err
 	}
 	defer unlock()
-	out, err := a.setPriority(o, *priority)
+	out, err := change(o)
 	var full *levelFull
 	var no refusal
 	switch {
@@ -173,6 +192,63 @@ func (a *app) questionAfter(e *asked, to string) (next afterChange, err error) {
 	chain, _ := q.chain.(string)
 	next.question, err = a.reask(q, reasons, chain)
 	return next, err
+}
+
+// setPlace moves the entry of o to another level or project (10.3), or asks the
+// `all` question. field is "scope" with to "all" or "project", or "project"
+// with to the prefix of the target.
+func (a *app) setPlace(o ownerOrder, field, to string) (map[string]any, error) {
+	e, marked, err := a.decidedEntry(o)
+	if err != nil {
+		return nil, err
+	}
+	old, _, _ := strings.Cut(o.id, "-")
+	if field == "scope" {
+		old = "project"
+		if o.path == store.Path(a.home, "common") {
+			old = "all"
+		}
+	}
+	out := map[string]any{"status": "applied", "id": o.id, "field": field, "old": old, "new": to}
+	asked := func(q *question, err error) (map[string]any, error) {
+		out["status"], out["new"], out["ask"] = "asked", old, q
+		return out, err
+	}
+	switch {
+	case e.state != "active" && e.state != "proposed":
+		return nil, refusal("not_active")
+	case marked: // an imported entry changes by a pop-up answer only (11.1)
+		q, _, err := a.askReview(o.path, o.id, o.chain)
+		return asked(q, err)
+	case to == "all" && e.kind != "rule" && e.kind != "decision":
+		return nil, usageError("usage: only a rule or a decision goes to all projects")
+	case old == to && e.state == "proposed":
+		return nil, refusal("no_change")
+	case old == to:
+		return out, a.useInput(o)
+	case to == "all":
+		return asked(a.askAll(e, o.chain))
+	case to == "ALL":
+		return nil, usageError("usage: pa set <id> --scope all moves an entry to all projects")
+	}
+	out["new_id"], err = a.moveByOrder(o, e, field, to)
+	return out, err
+}
+
+// askAll gives the strict question that moves the project entry e to all
+// projects. Its answer moves it.
+func (a *app) askAll(e *asked, chain string) (*question, error) {
+	if err := a.noOpenConflict(e); err != nil {
+		return nil, err
+	}
+	reasons := []string{"all"}
+	if e.priority == "critical" {
+		if !mdSafe(e.body, e.why) {
+			return nil, refusal("md_unsafe_text")
+		}
+		reasons = []string{"critical", "all"}
+	}
+	return a.askStrict(e, reasons, chain)
 }
 
 // useInput uses the owner input of o for an order that changes nothing.

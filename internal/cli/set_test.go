@@ -151,13 +151,13 @@ func TestR_pa_116_AnImportedEntryGetsItsReviewQuestion(t *testing.T) {
 
 func TestR_pa_116_OneOfTheThreeFlags(t *testing.T) {
 	cases := map[string][]string{
-		"none":     {},
-		"two":      {"--priority", "normal", "--scope", "all"},
-		"other":    {"--scope", "all", "--project", "AB"},
-		"value":    {"--priority", "high"},
-		"empty":    {"--priority", ""},
-		"notBuilt": {"--scope", "all"},
-		"move":     {"--project", "AB"},
+		"none":    {},
+		"two":     {"--priority", "normal", "--scope", "all"},
+		"other":   {"--scope", "all", "--project", "AB"},
+		"value":   {"--priority", "high"},
+		"empty":   {"--priority", ""},
+		"scope":   {"--scope", "global"},
+		"unknown": {"--project", "ZZ"},
 	}
 	for name, flags := range cases {
 		t.Run(name, func(t *testing.T) {
