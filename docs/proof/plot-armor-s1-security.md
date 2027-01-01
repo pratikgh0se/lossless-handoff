@@ -50,8 +50,8 @@ PR #103 did not fix 8 notes of run-1. They became follow-up f12 of the queue. Th
 | Note | State |
 |---|---|
 | Stale status guard | Closed. An answer does not overwrite a newer status: `TestR_pa_65_AnAnswerDoesNotOverwriteANewerStatus` in `internal/cli/statusguard_test.go`. |
-| Transcript path | Closed for a link with no target in any part of the path: `InClaudeProjects` gives false (`internal/paths/paths_test.go`). The path is stored as the hook gives it. Each reader checks the path again before it reads the file. |
-| `PA_HOME` owner check | No code change. `paths.Ensure` sets the mode of the folder, and the system refuses that for a folder of another user, so a command that sets up the folder stops. The status line does not set it up, and it writes nothing there. A link to a folder of the same user is accepted. |
+| Transcript path | Closed for a link with no target in any part of the path: `InClaudeProjects` gives false (`internal/paths/paths_test.go`). The path is stored as the hook gives it. Each reader of the text checks the path again; two callers take only the size of the file, with no check. |
+| `PA_HOME` owner check | No code change. `paths.Ensure` sets the mode of the folder, and the system refuses that for a folder of another user, so a command that sets up the folder stops. The status line and an unknown command do not set it up, and they write nothing there. A link to a folder of the same user is accepted. |
 | Size caps | Closed in PR #183 for hook events, the status line and the spool. The guard hook has no cap, because an error there lets the call pass (LLD 11.5). |
 | `.gitignore` patterns | Closed: `.env`, `.env.*`, `*.pem` and `*.key`. |
 | Stored quote | Open. The stored quote is the string of the model, which must match the words of the owner after Norm. A change needs a decision of the owner. |

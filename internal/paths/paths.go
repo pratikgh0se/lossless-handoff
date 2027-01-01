@@ -52,7 +52,7 @@ func resolved(path string) (string, bool) {
 			return filepath.Join(real, rest), err == nil
 		}
 		i := strings.LastIndexByte(path, filepath.Separator)
-		if path[i+1:] == ".." {
+		if i < 0 || path[i+1:] == ".." { // i < 0: a relative HOME
 			return "", false
 		}
 		path, rest = path[:i], path[i:]+rest

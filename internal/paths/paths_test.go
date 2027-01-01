@@ -70,6 +70,14 @@ func TestInClaudeProjects(t *testing.T) {
 	}
 }
 
+func TestInClaudeProjectsRelativeHome(t *testing.T) {
+	t.Setenv("PA_CLAUDE_HOME", "")
+	t.Setenv("HOME", "gone")
+	if InClaudeProjects(filepath.Join(t.TempDir(), "s.jsonl")) {
+		t.Error("a path is accepted with no Claude folder")
+	}
+}
+
 // The Claude folder can itself be a link. The first chat of a project names a
 // folder that does not exist yet.
 func TestInClaudeProjectsBehindALink(t *testing.T) {
