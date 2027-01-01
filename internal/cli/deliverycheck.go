@@ -23,11 +23,17 @@ import (
 const (
 	checkedSpan   = 24 * time.Hour   // the receipts that a night checks (5.6)
 	deliveryLimit = 60 * time.Second // from the receipt to its record
-	lateNight     = time.Hour        // a night can start this much later than the one before
 )
 
-// checkedReceipts is the key of the receipts that have their line, as JSON.
-const checkedReceipts = "delivery_checked"
+// checkedKey is the key of the last deliveryRun, as JSON.
+const checkedKey = "delivery_checked"
+
+// deliveryRun is the time of a run and the receipts that it saw and that have
+// their line.
+type deliveryRun struct {
+	At  time.Time `json:"at"`
+	IDs []string  `json:"ids"`
+}
 
 // delivered is one attachment record of hook context (J.1).
 type delivered struct {
@@ -37,33 +43,36 @@ type delivered struct {
 
 // deliveryCheck logs for each receipt of the last 24 hours whether its marker is
 // in a hook context record of the chat (5.6). Each receipt gets one line, also when
-// the job runs again: a receipt that still has time for its record waits for the
-// next run. A transcript that cannot be read counts as holding no record; its
+// the job runs again. A receipt that still has time for its record waits for the
+// next run, which starts where this one ends, however late it is. A transcript that cannot be read counts as holding no record; its
 // error is returned after the last line.
 func (a *app) deliveryCheck() error {
 	common := store.Path(a.home, "common")
+	last, err := a.lastDeliveryRun()
+	failed := []error{err} // with no time of a last run, the 24 hours count
+	from := a.now.Add(-checkedSpan)
+	if open := last.At.Add(-deliveryLimit); !last.At.IsZero() && open.Before(from) {
+		from = open
+	}
 	receipts, err := query(common, "SELECT id, ts, sid, chain, marker FROM receipts WHERE ts >= ? AND ts <= ? ORDER BY ts, id",
-		a.now.Add(-checkedSpan-lateNight).Format(logx.TimeFormat), a.now.Add(-deliveryLimit).Format(logx.TimeFormat))
+		from.Format(logx.TimeFormat), a.now.Format(logx.TimeFormat))
 	if err != nil {
 		return err
 	}
-	before, err := a.checkedBefore()
-	if err != nil {
-		return err
-	}
-	checked := []string{}            // of the receipts that the next run can still see
+	run := deliveryRun{At: a.now, IDs: []string{}}
 	read := map[string][]delivered{} // by transcript path, so that each is read once
-	var failed []error
 	for _, r := range receipts {
 		id := rowText(r)("id")
-		if checked = append(checked, id); slices.Contains(before, id) {
+		if slices.Contains(last.IDs, id) {
+			run.IDs = append(run.IDs, id)
 			continue
 		}
 		// A merge moves the sessions of a chat to another chain and leaves its receipts.
 		sessions, err := query(common, `SELECT sid, transcript FROM sessions
 			WHERE chain = ?1 OR chain = (SELECT chain FROM sessions WHERE sid = ?2)`, r["chain"], r["sid"])
 		if err != nil {
-			return err
+			failed = append(failed, err)
+			continue
 		}
 		sent, err := time.Parse(logx.TimeFormat, fmt.Sprint(r["ts"]))
 		if err != nil {
@@ -83,23 +92,29 @@ func (a *app) deliveryCheck() error {
 			}
 			found = found || holdsMarker(records, fmt.Sprint(r["marker"]), sent)
 		}
+		if !found && a.now.Sub(sent) < deliveryLimit {
+			continue
+		}
+		run.IDs = append(run.IDs, id)
 		a.logEvent("delivery_check", map[string]any{"receipt": id, "delivered": found,
 			"sid": r["sid"], "chain": r["chain"]})
 	}
-	return errors.Join(append(failed, a.keepChecked(checked))...)
+	return errors.Join(append(failed, a.keepDeliveryRun(run))...)
 }
 
-// checkedBefore is the receipts that the last run checked.
-func (a *app) checkedBefore() (ids []string, err error) {
-	rows, err := query(store.Path(a.home, "common"), "SELECT v FROM meta WHERE k = ?", checkedReceipts)
+func (a *app) lastDeliveryRun() (last deliveryRun, err error) {
+	rows, err := query(store.Path(a.home, "common"), "SELECT v FROM meta WHERE k = ?", checkedKey)
 	if err != nil || len(rows) == 0 {
-		return nil, err
+		return last, err
 	}
-	return ids, json.Unmarshal([]byte(rowText(rows[0])("v")), &ids)
+	if err := json.Unmarshal([]byte(rowText(rows[0])("v")), &last); err != nil {
+		return deliveryRun{}, err // this run writes a good one
+	}
+	return last, nil
 }
 
-func (a *app) keepChecked(ids []string) error {
-	data, err := json.Marshal(ids)
+func (a *app) keepDeliveryRun(run deliveryRun) error {
+	data, err := json.Marshal(run)
 	if err != nil {
 		return err
 	}
@@ -108,7 +123,7 @@ func (a *app) keepChecked(ids []string) error {
 		return err
 	}
 	defer db.Close()
-	_, err = db.Exec("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", checkedReceipts, string(data))
+	_, err = db.Exec("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", checkedKey, string(data))
 	return err
 }
 
