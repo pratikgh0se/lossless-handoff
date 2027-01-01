@@ -349,6 +349,11 @@ func (a *app) reask(q *asked, reasons []string, chain string) (*question, error)
 	if err != nil {
 		return nil, err
 	}
+	if slices.Contains(reasons, "conflict") {
+		if p.conflict, err = a.conflictOf(q); err != nil {
+			return nil, err
+		}
+	}
 	taken, err := a.askedBefore("")
 	if err != nil {
 		return nil, err
@@ -359,6 +364,16 @@ func (a *app) reask(q *asked, reasons []string, chain string) (*question, error)
 		out.Options = []string{out.Options[0], "Keep as it is"}
 	}
 	return out, nil
+}
+
+// conflictOf is openConflict of the entry of q.
+func (a *app) conflictOf(q *asked) (*conflict, error) {
+	db, err := store.OpenRead(q.path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return a.openConflict(db, q.entryID)
 }
 
 // storedParts reads what a question shows of a stored entry. With flagged it

@@ -284,3 +284,77 @@ func TestR_pa_117_AProposedEntryGetsItsCriticalQuestion(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+const setQuestions = `SELECT group_concat(v, ', ') AS v FROM (SELECT status || ' ' || reasons || ' ' || ifnull(answer_source, '-') ||
+	' ' || ifnull(conflict_id, '-') AS v FROM questions WHERE entry_id LIKE '%-D17' ORDER BY id)`
+
+// A priority change makes the pending question of its entry moot (4.10 Moot).
+func TestR_pa_26_ThePendingQuestionOfAProposedEntryEnds(t *testing.T) {
+	const moot = `moot ["critical"] prompt:p -`
+	conflicted := `INSERT INTO conflicts (id, new_id, old_id, type, score, reason, status, opened_at)
+		VALUES ('C5', 'AB-D17', 'AB-D5', 'contradiction', 1, 'polarity', 'open', 'then')`
+	for _, c := range []struct{ name, setup, questions, entry, option string }{
+		{"no reason stays", "", moot, "proposed normal 0", ""},
+		{"flag", `UPDATE questions SET reasons = '["critical","flag"]'`,
+			`moot ["critical","flag"] prompt:p -, pending ["flag"] - -`, "proposed normal 1", "Save"},
+		{"conflict", conflicted, moot + `, pending ["conflict"] - C5`, "proposed normal 1", "Use new"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := endWorld(t)
+			w.targetEntry(w.ab, 5, "active", "use unittest")
+			w.exec(w.ab, "UPDATE entries SET status = 'proposed', hold = 1 WHERE id = 'AB-D17'")
+			old := w.criticalAsk(w.ab, "AB-D17")
+			w.exec(w.ab, "UPDATE entries SET priority = 'critical' WHERE id = 'AB-D17'")
+			if c.setup != "" {
+				w.exec(w.ab, c.setup)
+			}
+			w.input("prompt:p", "typed", "make D17 normal", "", 0)
+			code, got, errs := w.pa(setD17("normal")...)
+			if code != 0 || got["status"] != "applied" {
+				t.Fatal(code, got, errs)
+			}
+			ask, _ := got["ask"].(map[string]any)
+			if (ask == nil) != (c.option == "") || ask != nil && labels(ask)[0] != c.option {
+				t.Fatal(got)
+			}
+			if s := w.count(w.ab, setQuestions); s != c.questions {
+				t.Fatal(s)
+			}
+			const entry = "SELECT status || ' ' || priority || ' ' || hold AS v FROM entries WHERE id = 'AB-D17'"
+			if s := w.count(w.ab, entry); s != c.entry {
+				t.Fatal(s)
+			}
+			if got := w.pick(old, "Save as important"); got["status"] == "applied" || w.count(w.ab, entry) != c.entry {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestR_pa_26_ThePendingQuestionOfAnActiveEntryEnds(t *testing.T) {
+	w := endWorld(t)
+	old := w.criticalAsk(w.ab, "AB-D17")
+	w.input("prompt:p", "typed", "make D17 normal", "", 0)
+	w.applies("important", "normal", setD17("normal")...)
+	if s := w.count(w.ab, setQuestions); s != `moot ["critical"] prompt:p -` {
+		t.Fatal(s)
+	}
+	if got := w.pick(old, "Save as critical"); got["status"] == "applied" || w.statusOf(w.ab, "AB-D17") != "active normal prompt:p" {
+		t.Fatal(got, w.statusOf(w.ab, "AB-D17"))
+	}
+}
+
+func TestR_pa_26_ACommonEntryIsAskedAgain(t *testing.T) {
+	w := endWorld(t)
+	w.targetEntry(w.common, 17, "proposed", "use pytest")
+	w.exec(w.common, "UPDATE entries SET hold = 1 WHERE id = 'ALL-D17'")
+	w.criticalAsk(w.common, "ALL-D17")
+	w.input("prompt:p", "typed", "make ALL-D17 normal", "", 0)
+	code, got, errs := w.pa("set", "ALL-D17", "--priority", "normal", "--quote", "make ALL-D17 normal")
+	if ask, _ := got["ask"].(map[string]any); code != 0 || ask == nil || labels(ask)[0] != "Save for all projects" {
+		t.Fatal(code, got, errs)
+	}
+	if s := w.count(w.common, setQuestions); s != `moot ["critical","all"] prompt:p -, pending ["all"] - -` {
+		t.Fatal(s)
+	}
+}

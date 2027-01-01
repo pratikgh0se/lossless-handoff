@@ -9,6 +9,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
@@ -101,13 +103,28 @@ func (a *app) setPriority(o ownerOrder, to string) (map[string]any, error) {
 	case e.priority == to:
 		return result("applied", to), a.useInput(o)
 	case to != "critical":
-		return result("applied", to), a.consume(o, priorityEdit(o.id, to))
+		next, err := a.questionAfter(e, to)
+		if err != nil {
+			return nil, err
+		}
+		out := result("applied", to)
+		if err := a.consume(o, priorityEdit(o.id, to, next)); err != nil {
+			return nil, err
+		}
+		if q := next.question; q != nil {
+			prefix, _, _ := strings.Cut(o.id, "-")
+			a.logEvent("question", map[string]any{"chain": next.chain, "project": prefix, "question_id": q.ID,
+				"entry_id": o.id, "reasons": q.Reasons})
+			q.Text, q.Options = forPopup(q.Text, q.Options)
+			out["ask"] = q
+		}
+		return out, nil
 	}
 	// Every refusal and the cap check come before the question.
 	if err := a.noOpenConflict(e); err != nil {
 		return nil, err
 	}
-	if err := a.tryEdit(o, priorityEdit(o.id, to)); err != nil {
+	if err := a.tryEdit(o, priorityEdit(o.id, to, afterChange{})); err != nil {
 		return nil, err
 	}
 	reasons := []string{"critical"}
@@ -115,6 +132,47 @@ func (a *app) setPriority(o ownerOrder, to string) (map[string]any, error) {
 		reasons = append(reasons, "all")
 	}
 	return asked(a.askStrict(e, reasons, o.chain))
+}
+
+// afterChange is what a priority change does for the pending question of its
+// entry (4.10 Moot): question takes its place, and free ends the hold.
+type afterChange struct {
+	question        *question
+	chain, conflict any
+	free            bool
+}
+
+// questionAfter gives the question for the reasons that stay when the entry e
+// gets the priority to. It reads other files, so it runs before the lock.
+func (a *app) questionAfter(e *asked, to string) (next afterChange, err error) {
+	rows, err := query(e.path, "SELECT id FROM questions WHERE entry_id = ? AND status = 'pending'", e.entryID)
+	if err != nil || len(rows) == 0 {
+		return next, err
+	}
+	q, err := a.movedQuestion(e.path, rows[0]["id"])
+	if err != nil || q.state != "proposed" || q.hold != 1 {
+		return next, err
+	}
+	c, err := a.conflictOf(q)
+	if err != nil {
+		return next, err
+	}
+	if c != nil {
+		next.conflict = c.ID
+	}
+	var flags []string
+	if slices.Contains(q.reasons, "flag") {
+		flags = []string{"flag"}
+	}
+	reasons := openReasons(c != nil, to, e.path == store.Path(a.home, "common"), flags)
+	if len(reasons) == 0 {
+		next.free = true
+		return next, nil
+	}
+	next.chain = q.chain
+	chain, _ := q.chain.(string)
+	next.question, err = a.reask(q, reasons, chain)
+	return next, err
 }
 
 // useInput uses the owner input of o for an order that changes nothing.
@@ -140,8 +198,9 @@ func (a *app) useInput(o ownerOrder) error {
 }
 
 // priorityEdit sets the priority of the active or proposed entry id. For
-// critical it is only tried: the pop-up answer applies that change (3.2).
-func priorityEdit(id, to string) editFunc {
+// critical it is only tried: the pop-up answer applies that change (3.2). The
+// pending question of the entry becomes moot, and next follows it (4.10).
+func priorityEdit(id, to string, next afterChange) editFunc {
 	return func(tx *sql.Tx, w write) error {
 		var kind, trust, status, priority, text, why string
 		var hold int
@@ -159,12 +218,25 @@ func priorityEdit(id, to string) editFunc {
 		case to != "critical" && status == "active" && priority == "critical":
 			return refusal("level_move_not_built") // needs leave_critical (3.2)
 		}
+		if next.free && hold == 1 {
+			hold = 0
+			prefix, _, _ := strings.Cut(id, "-")
+			*w.lines = append(*w.lines, map[string]any{"chain": w.chain, "project": prefix, "id": id, "field": "hold",
+				"from": 1, "to": 0, "actor": "code", "source": w.in.SourceID})
+		}
 		lines, err := writeEdge(tx, ownerEdge{id: id, status: status, priority: to, hold: hold, chain: w.chain,
 			source: w.in.SourceID, at: w.at})
 		if err != nil {
 			return err
 		}
 		*w.lines = append(*w.lines, lines...)
+		if _, err := tx.Exec(`UPDATE questions SET status = 'moot', answered_at = ?, answer_source = ?
+			WHERE entry_id = ? AND status = 'pending'`, w.at.Format(logx.TimeFormat), w.in.SourceID, id); err != nil {
+			return err
+		}
+		if next.question != nil {
+			return insertQuestion(tx, next.question, id, next.conflict, next.chain, w.now)
+		}
 		return nil
 	}
 }
