@@ -24,6 +24,10 @@ import (
 // spoolMax is the largest spool file that is read (N5 rule 1).
 const spoolMax = 1 << 20
 
+// SpoolIDMax is the longest id of a spooled key moment or guard block; the hook
+// makes no such record with a longer one.
+const SpoolIDMax = 200
+
 // refused is a bad spool file; its text is the why of the spool_bad line (N6).
 type refused string
 
@@ -113,11 +117,44 @@ func check(tx *sql.Tx, r Record) error {
 	case "receipt":
 		return checkReceipt(tx, p, r.Payload)
 	case "key_moment":
-		return checkBytes(p, map[string]int{"detail": 300})
+		// No session is asked for: a subagent event of a chat with no row spools one.
+		return checkBytes(p, map[string]int{"detail": 300, "sid": SpoolIDMax, "tool_use_id": SpoolIDMax})
 	case "guard_block":
-		return checkBytes(p, map[string]int{"guard": 24, "reason": 120, "shape": 120, "alternative": 120})
+		if err := checkBytes(p, map[string]int{"guard": 24, "reason": 120, "shape": 120, "alternative": 120,
+			"tool": 64, "sid": SpoolIDMax, "agent_id": SpoolIDMax, "tool_use_id": SpoolIDMax}); err != nil {
+			return err
+		}
+		return bindBlock(tx, p)
 	}
 	return nil
+}
+
+// bindBlock gives a spooled block the primary project of its chat (8.1). The one of
+// the payload can be forged, or older than a merge or a clear. The project of a
+// provisional chat is itself only a guess from the spool, so its block keeps the
+// one that the hook read (contract C1-F).
+func bindBlock(tx *sql.Tx, p map[string]any) error {
+	var chain string
+	err := tx.QueryRow("SELECT chain FROM sessions WHERE sid = ?", p["sid"]).Scan(&chain)
+	if errors.Is(err, sql.ErrNoRows) {
+		return badRecord // a hook spools a block only for a session that it read
+	}
+	if err != nil {
+		return err
+	}
+	if chain, err = MergedChain(tx, chain); err != nil {
+		return err
+	}
+	var project int64
+	err = tx.QueryRow(`SELECT p.project_id FROM chat_projects p JOIN chains c ON c.chain = p.chain
+		WHERE p.chain = ? AND p.role = 'primary' AND c.provisional = 0`, chain).Scan(&project)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err == nil {
+		p["project_id"] = project
+	}
+	return err
 }
 
 // checkSession holds a spooled session record against the sessions and chains

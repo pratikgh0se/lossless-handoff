@@ -73,29 +73,44 @@ func (a *app) planStart(r *hookRun) (*startPlan, error) {
 	return plan, nil
 }
 
+// lineMax is the longest transcript line that is held in memory; a test sets it
+// low.
+var lineMax = 32 << 20
+
 // records reads the whole lines of a transcript. next gives the offset just
-// after each one; record is nil for a line that is not a record.
+// after each one; record is nil for a line that is not a record, also for one
+// over lineMax.
 func records(in io.Reader, next func(record *transcriptHead, end int64) (more bool)) error {
 	lines := bufio.NewReader(in)
+	var line []byte
+	long := false
 	for end := int64(0); ; {
-		line, err := lines.ReadBytes('\n')
+		part, err := lines.ReadSlice('\n') // at most one buffer of the line
+		end += int64(len(part))
+		if long = long || len(line)+len(part) > lineMax; long {
+			line = nil
+		} else {
+			line = append(line, part...)
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
 		if errors.Is(err, io.EOF) {
 			return nil // a line with no end is not a whole record
 		}
 		if err != nil {
 			return err
 		}
-		end += int64(len(line))
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
+		if long || len(bytes.TrimSpace(line)) > 0 {
+			record := &transcriptHead{}
+			if long || json.Unmarshal(line, record) != nil {
+				record = nil
+			}
+			if !next(record, end) {
+				return nil
+			}
 		}
-		record := &transcriptHead{}
-		if json.Unmarshal(line, record) != nil {
-			record = nil
-		}
-		if !next(record, end) {
-			return nil
-		}
+		line, long = line[:0], false
 	}
 }
 

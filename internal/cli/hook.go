@@ -29,6 +29,10 @@ const (
 	markLimit = 5000
 )
 
+// inputMax is the most that is read of the stdin of a hook or of the status line;
+// a test sets it low.
+var inputMax int64 = 32 << 20
+
 // hookInput is the stdin of a hook event (J.2).
 type hookInput struct {
 	SessionID    string          `json:"session_id"`
@@ -57,7 +61,14 @@ func (a *app) hook(args []string) error {
 		return nil
 	}
 	start := time.Now()
-	data, err := io.ReadAll(os.Stdin)
+	// No cap for pre-tool: LLD 11.5 lets a call pass after an error, so a cap
+	// would turn the guard off for a long input.
+	capped := args[0] != "pre-tool"
+	var stdin io.Reader = os.Stdin
+	if capped {
+		stdin = io.LimitReader(stdin, inputMax+1)
+	}
+	data, err := io.ReadAll(stdin)
 	if err != nil {
 		return err
 	}
@@ -71,6 +82,9 @@ func (a *app) hook(args []string) error {
 		}
 		a.logEvent("hook", fields)
 	}()
+	if capped && int64(len(data)) > inputMax {
+		return errors.New("hook stdin: over the limit")
+	}
 	if err := json.Unmarshal(data, &in); err != nil {
 		return fmt.Errorf("hook stdin: %w", err)
 	}
@@ -283,15 +297,21 @@ func (a *app) flush(sid string) error {
 	if len(records) == 0 {
 		return nil
 	}
-	if err := store.WriteSpool(a.home, records, a.now); err != nil {
-		return err
-	}
 	counts := map[string]int{}
 	for _, r := range records {
 		counts[r.Type]++
 	}
+	err := store.WriteSpool(a.home, records, a.now, func(file string, r store.Record) {
+		counts[r.Type]--
+		a.logEvent("spool_bad", map[string]any{"file": file, "why": "too_big", "type": r.Type, "sid": sid})
+	})
+	if err != nil {
+		return err
+	}
 	for typ, n := range counts {
-		a.logEvent("spool_write", map[string]any{"sid": sid, "type": typ, "count": n})
+		if n > 0 {
+			a.logEvent("spool_write", map[string]any{"sid": sid, "type": typ, "count": n})
+		}
 	}
 	return nil
 }
