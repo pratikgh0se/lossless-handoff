@@ -73,6 +73,27 @@ func TestR_pa_109_AReplacedEntryStaysArchived(t *testing.T) {
 	w.refused("replaced_by:ALL-D19", restoreD17...)
 }
 
+// A chain has one open note for a project (6.2): the ended one does not come back
+// next to a newer one.
+func TestR_pa_109_AnEndedNoteStaysArchivedNextToANewerOne(t *testing.T) {
+	for chain, reason := range map[string]string{"c1": "replaced_by:AB-D18", "another": ""} {
+		t.Run(chain, func(t *testing.T) {
+			w := restoreWorld(t)
+			w.targetEntry(w.ab, 18, "active", "the newer note")
+			w.exec(w.ab, "UPDATE entries SET kind = 'handoff' WHERE num IN (17, 18)")
+			w.exec(w.ab, `INSERT INTO handoff_notes (entry_id, title, done_so_far, next_step, state, author_chain)
+				VALUES ('AB-D17', 't', '', 'n', 'done', 'c1'), ('AB-D18', 't', '', 'n', 'open', ?)`, chain)
+			if reason != "" {
+				w.refused(reason, restoreD17...)
+				return
+			}
+			if code, got, errs := w.pa(restoreD17...); code != 0 || got["status"] != "applied" {
+				t.Fatal(code, got, errs)
+			}
+		})
+	}
+}
+
 func TestR_pa_109_AReplacementThatIsGoneDoesNotRefuse(t *testing.T) {
 	w := restoreWorld(t)
 	w.targetEntry(w.ab, 18, "rejected", "something else")
@@ -132,9 +153,9 @@ func TestR_pa_110_ACriticalOrCommonEntryIsAsked(t *testing.T) {
 	cases := []struct {
 		name, id, priority, words, reasons, option string
 	}{
-		{"critical", "AB-D17", "critical", "restore D17", "critical restore", "Save as critical"},
-		{"common", "ALL-D17", "important", "restore ALL-D17", "all restore", "Save for all projects"},
-		{"common critical", "ALL-D17", "critical", "restore ALL-D17", "critical all restore", "All projects, critical"},
+		{"critical", "AB-D17", "critical", "restore D17", "critical", "Save as critical"},
+		{"common", "ALL-D17", "important", "restore ALL-D17", "all", "Save for all projects"},
+		{"common critical", "ALL-D17", "critical", "restore ALL-D17", "critical all", "All projects, critical"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -338,7 +359,7 @@ func TestR_pa_109_TheAnswerRunsTheChecksAgain(t *testing.T) {
 
 func TestR_pa_110_AnotherQuestionOfAnArchivedEntryStaysClosed(t *testing.T) {
 	w, path, ask := askedWorld(t, "AB-D17")
-	w.exec(path, `UPDATE questions SET reasons = '["critical"]' WHERE entry_id = 'AB-D17'`)
+	w.exec(path, `UPDATE questions SET reasons = '["flag"]' WHERE entry_id = 'AB-D17'`)
 	before := w.statusOf(path, "AB-D17")
 	if got := w.pick(ask, "Save as critical"); got["reason"] != "question_closed" || w.statusOf(path, "AB-D17") != before {
 		t.Fatal(got)

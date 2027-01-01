@@ -87,11 +87,13 @@ func (a *app) archivedEntry(o ownerOrder) (*asked, error) {
 	return e, err
 }
 
-// restoreReason marks a question of `pa restore`: only such a question takes an
-// answer while its entry is archived.
-const restoreReason = "restore"
-
-func (q *asked) restores() bool { return slices.Contains(q.reasons, restoreReason) }
+// restores reports a question of `pa restore`: no other question with only these
+// reasons is open while its entry is archived, because the edge to archived
+// closes the questions of an entry (4.10 Moot).
+func (q *asked) restores() bool {
+	return q.state == "archived" && len(q.reasons) > 0 &&
+		!slices.ContainsFunc(q.reasons, func(r string) bool { return r != "critical" && r != "all" })
+}
 
 // restoreEdit makes the archived entry id of the file at path active, after its
 // refusals.
@@ -119,10 +121,14 @@ func (a *app) restoreEdit(id, path string) editFunc {
 		if by != "" {
 			return refusal("replaced_by:" + by)
 		}
-		if kind == "rule" || kind == "decision" {
-			if err := a.restoreClash(tx, path, w.chain, text); err != nil {
-				return err
-			}
+		switch kind {
+		case "handoff":
+			err = newerNote(tx, id)
+		case "rule", "decision":
+			err = a.restoreClash(tx, path, w.chain, text)
+		}
+		if err != nil {
+			return err
 		}
 		lines, err := writeEdge(tx, ownerEdge{id: id, status: "active", priority: priority, chain: w.chain,
 			source: w.in.SourceID, at: w.at})
@@ -132,6 +138,23 @@ func (a *app) restoreEdit(id, path string) editFunc {
 		*w.lines = append(*w.lines, lines...)
 		return nil
 	}
+}
+
+// newerNote refuses the restore of a handoff note when its author chain has
+// written another one since: a project has one open note for each chain (6.2).
+func newerNote(tx *sql.Tx, id string) error {
+	var by string
+	err := tx.QueryRow(`SELECT e.id FROM handoff_notes old JOIN entries o ON o.id = old.entry_id
+		JOIN handoff_notes h ON h.author_chain = old.author_chain AND h.entry_id <> old.entry_id AND h.state = 'open'
+		JOIN entries e ON e.id = h.entry_id AND e.project_id = o.project_id AND e.status = 'active'
+		WHERE old.entry_id = ?`, id).Scan(&by)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return err
+	}
+	return refusal("replaced_by:" + by)
 }
 
 // replacement is an active or proposed entry that replaces id, directly or
@@ -233,7 +256,7 @@ func (a *app) askRestore(e *asked, chain string) (*question, error) {
 		return nil, err
 	}
 	if q == nil {
-		e.reasons = append(reasons, restoreReason)
+		e.reasons = reasons
 		if q, err = a.reask(e, e.reasons, chain); err != nil {
 			return nil, err
 		}
