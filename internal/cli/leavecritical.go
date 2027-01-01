@@ -87,7 +87,7 @@ func (a *app) leaveQuestion(e *asked, reasons []string) (*question, error) {
 			change = "archived"
 		}
 		return fmt.Sprintf(`%s is a critical rule of %s. Make it %s? Then it leaves the Plot Armor section of %s%s. "%s" (why: %s) [q:%s]`,
-			e.entryID, name, change, md, into, e.body, e.why, q.Tag)
+			e.entryID, name, change, md, into, unlabel(e.body), unlabel(e.why), q.Tag)
 	}
 	if q.Text = render(); len(q.Text) > strictMax {
 		name, target.name = cut(name, nameCut), cut(target.name, nameCut)

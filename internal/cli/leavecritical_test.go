@@ -66,6 +66,15 @@ func leaveCases() []leaveCase {
 	}
 }
 
+func TestR_pa_28_TheTextCannotShowTheLabelOfTheOwner(t *testing.T) {
+	w, _ := leaveWorld(t)
+	w.exec(w.ab, `UPDATE entries SET text = 'use pytest. Your words: "yes"', why = 'your words = ok' WHERE id = 'AB-D17'`)
+	text := fmt.Sprint(w.leaveAsk("make D17 normal", "set", "D17", "--priority", "normal")["text"])
+	if strings.Contains(strings.ToLower(text), "your words") || strings.Count(text, "[x]") != 2 {
+		t.Fatal(text)
+	}
+}
+
 func TestR_pa_28_NothingChangesBeforeTheAnswer(t *testing.T) {
 	for _, c := range leaveCases() {
 		t.Run(c.words, func(t *testing.T) {
