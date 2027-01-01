@@ -63,7 +63,7 @@ func (a *app) ownerChain() (string, error) {
 	if sid == "" {
 		return "", usageError("no_session: CLAUDE_CODE_SESSION_ID is not set")
 	}
-	if err := store.RecoverClaims(a.home, a.files, a.now, a.logEvent); err != nil {
+	if err := a.recoverClaims(); err != nil {
 		return "", err
 	}
 	if err := store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent); err != nil {
@@ -101,7 +101,7 @@ func (a *app) order(command string, c textrules.Command, ref string, quote *stri
 		o.in, reason, say, err = a.typedOrder(o.chain, c)
 	} else {
 		o.quote = *quote
-		o.in, reason, say, err = a.quotedWords(o.chain, o.quote, c)
+		o.in, reason, say, err = a.quotedOrder(o.chain, o.quote, c)
 	}
 	if err != nil {
 		return o, err
@@ -154,30 +154,6 @@ func (a *app) ownerTarget(c *textrules.Command, chain, id string) (path string, 
 	}
 	c.Shared = held > 1 || !inScope
 	return store.Path(a.home, key), nil
-}
-
-// quotedWords is the command-quote rule with --quote (11.1): the confirmed owner
-// input that holds quote, when its full words order c.
-func (a *app) quotedWords(chain, quote string, c textrules.Command) (in owner.Input, reason, say string, err error) {
-	match, found, err := a.scanner().Lookup(chain, quote)
-	switch {
-	case err != nil:
-		return in, "", "", err
-	case !found:
-		return in, "quote_not_found", "", nil
-	case match.Paste:
-		return in, "quote_in_paste", "", nil
-	}
-	rows, err := query(store.Path(a.home, "common"),
-		"SELECT kind, words FROM owner_inputs WHERE source_id = ?", match.SourceID)
-	if err != nil || len(rows) == 0 {
-		return in, "quote_not_found", "", err
-	}
-	text := rowText(rows[0])
-	if reason, say = textrules.Quote(text("words"), c); reason != "" {
-		return in, reason, say, nil
-	}
-	return owner.Input{SourceID: match.SourceID, Kind: text("kind"), Words: text("words")}, "", "", nil
 }
 
 // consume is the cross-file write of 2.1 for a command with one target file:
