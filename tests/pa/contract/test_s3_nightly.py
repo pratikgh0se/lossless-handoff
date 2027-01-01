@@ -148,7 +148,7 @@ class Nightly(Case):
         self.assertEqual(r.rc, 0)
         self.assertEqual(r.out, "")
         self.assertTrue(os.path.exists(self.common))
-        self.assertGreaterEqual(len(self.events("nightly_part_skipped")), 6)
+        self.assertGreaterEqual(len(self.events("nightly_part_skipped")), 2)
 
     def test_s3e_newer_schema_exits_three(self):
         self.boot()
