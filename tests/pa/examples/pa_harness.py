@@ -30,6 +30,13 @@ def mode(path):
     return stat.S_IMODE(os.stat(path).st_mode)
 
 
+# R-pa-143: the 2 lines of the flag probe of `pa doctor`, without and with --setting-sources. The stub puts
+# the API address (its port cut off) first, so a model call to another address is not in this list.
+_PROBE = ('http://127.0.0.1 -p --model haiku --output-format json --max-budget-usd 0.05 --strict-mcp-config'
+          ' --mcp-config {"mcpServers":{}} --tools  %s--no-session-persistence')
+PROBES = (_PROBE % "", _PROBE % "--setting-sources  ")
+
+
 class PaCase(unittest.TestCase):
     """One temp folder T per test: T/pa (PA_HOME), T/claude (PA_CLAUDE_HOME), T/home (HOME), T/work (cwd)."""
 
