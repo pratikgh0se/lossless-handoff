@@ -83,11 +83,37 @@ func TestR_pa_151_OnlyAHookContextRecordWithinSixtySecondsCounts(t *testing.T) {
 
 func TestR_pa_151_ReceiptsOfTheLast24Hours(t *testing.T) {
 	home, _ := deliveryFixture(t) // no transcript file
-	deliveryReceipt(t, home, "old", "2026-12-01T09:59:59.999Z", "c")
-	deliveryReceipt(t, home, "edge", "2026-12-01T10:00:00.000Z", "c")
+	deliveryReceipt(t, home, "old", "2026-12-01T08:59:59.999Z", "c")
+	deliveryReceipt(t, home, "edge", "2026-12-01T09:00:00.000Z", "c") // a night that starts late loses none
 	deliveryReceipt(t, home, "new", "2026-12-02T09:00:00.000Z", "c")
 	if got, want := deliveryLines(t, home), "[edge false new false]"; got != want {
 		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
+// A receipt whose 60 seconds are not over waits for the next run.
+func TestR_pa_151_EachReceiptGetsOneLineAfterItsSixtySeconds(t *testing.T) {
+	home, transcript := deliveryFixture(t)
+	deliveryReceipt(t, home, "early", "2026-12-02T09:00:00.000Z", "c")
+	deliveryReceipt(t, home, "full", "2026-12-02T09:59:00.000Z", "c")
+	deliveryReceipt(t, home, "young", "2026-12-02T09:59:00.001Z", "c")
+	if got, want := deliveryLines(t, home), "[early false full false]"; got != want {
+		t.Errorf("first run: got %s, want %s", got, want)
+	}
+	if err := os.WriteFile(transcript, []byte(deliveredLine("SessionStart", "2026-12-02T10:00:00.001Z", "young")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// From the spool, older than the last run.
+	deliveryReceipt(t, home, "spooled", "2026-12-02T08:00:00.000Z", "c")
+	t.Setenv("PA_NOW", "2026-12-02T10:05:00Z")
+	if got, want := deliveryLines(t, home), "[early false full false spooled false young true]"; got != want {
+		t.Errorf("second run: got %s, want %s", got, want)
+	}
+	// The next night starts 30 seconds late.
+	deliveryReceipt(t, home, "late", "2026-12-02T10:04:40.000Z", "c")
+	t.Setenv("PA_NOW", "2026-12-03T10:05:30Z")
+	if got, want := deliveryLines(t, home), "[early false full false spooled false young true late false]"; got != want {
+		t.Errorf("next night: got %s, want %s", got, want)
 	}
 }
 
