@@ -62,7 +62,7 @@ func CheckVersion(path string, wait time.Duration) error {
 		return err
 	}
 	defer db.Close()
-	if v, err := userVersion(db); err != nil || v <= version {
+	if v, err := userVersion(db); err != nil || v <= Version {
 		return err
 	}
 	return ErrNewer
