@@ -95,14 +95,15 @@ func TestR_pa_143_ARunWithTheFlagsThatDoesNotEndIsNoProof(t *testing.T) {
 	for _, end := range []string{"exec sleep 30", "kill -9 $$"} {
 		a := liveFixture(t, `case " $* " in *" --setting-sources "*) `+end+` ;; esac
 `+stubLoads)
-		wantCheck(t, a.checkDistillerFlags(), "warn", "not proved: the run with the flags did not end by itself")
+		wantCheck(t, a.checkDistillerFlags(), "warn", "not proved: the run with the flags did not start, or did not end by itself")
 	}
 }
 
-// A program that is gone before the run with the flags is no proof either.
-func TestR_pa_143_AProgramThatDoesNotStartFails(t *testing.T) {
+// A program that is gone before the run with the flags is no proof either. Only
+// the `claude` check fails for it.
+func TestR_pa_143_AProgramThatDoesNotStartIsNoProof(t *testing.T) {
 	a := liveFixture(t, stubLoads+"\nrm -f \"$0\"")
-	wantCheck(t, a.checkDistillerFlags(), "fail", "the flag probe did not run")
+	wantCheck(t, a.checkDistillerFlags(), "warn", "not proved: the run with the flags did not start")
 }
 
 func TestR_pa_143_TheProbeGetsNoKeyOfTheOwner(t *testing.T) {

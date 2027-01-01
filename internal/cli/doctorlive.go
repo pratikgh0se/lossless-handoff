@@ -113,7 +113,7 @@ func (a *app) probeFlags() (loaded bool, gap string, err error) {
 	case !control:
 		gap = "the program ran no settings hook without --setting-sources"
 	case !ended:
-		gap = "the run with the flags did not end by itself"
+		gap = "the run with the flags did not start, or did not end by itself"
 	}
 	return loaded, gap, err
 }
@@ -145,12 +145,10 @@ func (a *app) probeRun(p flagProbe, args []string) (loaded, ended bool, err erro
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + p.dir,
 		"CLAUDE_CONFIG_DIR=" + filepath.Join(p.dir, "cfg"), "ANTHROPIC_BASE_URL=" + p.url,
 		"ANTHROPIC_API_KEY=pa-doctor-no-key", "PA_DISTILLER=1"}
-	err = cmd.Run()
-	if cmd.ProcessState == nil { // it did not start
-		return false, false, err
-	}
-	_, statErr := os.Stat(p.marker())
-	return statErr == nil, cmd.ProcessState.Exited() && ctx.Err() == nil, nil
+	_ = cmd.Run()
+	_, err = os.Stat(p.marker())
+	// With no state the program did not start: the `claude` check reports that.
+	return err == nil, cmd.ProcessState != nil && cmd.ProcessState.Exited() && ctx.Err() == nil, nil
 }
 
 // oldCommands are the parts of the commands of the 0.25 entries (15.2 step 5 f).
