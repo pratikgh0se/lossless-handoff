@@ -61,7 +61,7 @@ func (w *seamWorld) checkNames(cases []nameCase) {
 	}
 }
 
-const link, unlink, move = textrules.Link, textrules.LinkDecline, textrules.SetProject
+const link, declineIt, move = textrules.Link, textrules.LinkDecline, textrules.SetProject
 
 func TestR_pa_188_ThePlaceOfTheName(t *testing.T) {
 	w := newSeamWorld(t)
@@ -78,8 +78,8 @@ func TestR_pa_188_ThePlaceOfTheName(t *testing.T) {
 		{"link the project later", link, "LA", true},
 		{"link this chat to example-app", link, "EA", true},
 		{"link example-app EA", link, "EA", true},
-		{"unlink this chat from EA", unlink, "EA", true},
-		{"don't link EA", unlink, "EA", true},
+		{"unlink this chat from EA", declineIt, "EA", true},
+		{"don't link EA", declineIt, "EA", true},
 		{"link this chat from EA", link, "EA", false},
 	})
 }
