@@ -98,17 +98,21 @@ func TestR_pa_127_SeenLinesAndASecondRunChangeNothing(t *testing.T) {
 	}
 }
 
-func TestR_pa_127_AChangedLineTheOwnerActedOnIsCountedAndChangesNothing(t *testing.T) {
-	e, path, _ := dSetup(t, s9Line(1, "one"), s9Line(2, "two"))
+func TestR_pa_31_AChangedLineOfAnActedEntryImportsNoOtherLine(t *testing.T) {
+	e, path, prefix := dSetup(t, s9Line(1, "one"), s9Line(2, "two"))
 	dExec(t, path, "UPDATE entries SET status_source = 'typed:owner' WHERE num = 2") // the owner acted
-	before := s9State(t, path)
+	rows := "SELECT * FROM entries WHERE num <= 2 ORDER BY num"
+	before := f28Rows(t, path, rows)
 	s9Ledger(t, "r-key", e.root, s9Line(1, "one"), s9Line(2, "two, changed"))
 	code, got, raw := dDelta(t)
-	if code != 0 || got.Ledgers[0].Imported != 0 || got.Changed != 1 {
+	if code != 0 || got.Ledgers[0].Imported != 0 || got.Changed != 0 {
 		t.Fatalf("delta: exit %d %s", code, raw)
 	}
-	if after := s9State(t, path); !reflect.DeepEqual(before, after) {
+	if after := f28Rows(t, path, rows); !reflect.DeepEqual(before, after) {
 		t.Fatalf("changed:\n%v\n%v", before, after)
+	}
+	if n := f28Rows(t, path, "SELECT 1 FROM questions WHERE status = 'pending' AND entry_id <> '"+prefix+"-D2'"); len(n) != 1 {
+		t.Fatalf("%d questions about the new entry", len(n))
 	}
 }
 

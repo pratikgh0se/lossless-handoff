@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -114,30 +115,57 @@ var dActs = map[string]func(t *testing.T, path string){
 	"review_level": func(t *testing.T, path string) { dAsk(t, path, "Q1", "1", "review_level", "answered") },
 }
 
-// dUnchanged changes D1 to each line after each act and wants no change.
-func dUnchanged(t *testing.T, lines ...string) {
+func TestR_pa_131_AnEntryWithAnOwnerActIsNotArchived(t *testing.T) {
 	for name, act := range dActs {
-		for _, line := range lines {
+		for _, line := range []string{dSup, dRes} {
 			t.Run(name+line, func(t *testing.T) {
 				e, path, _ := dSetup(t, dRule)
 				act(t, path)
 				before := s9State(t, path)
 				got := dChange(t, e, path, line)
-				if got.Changed != 1 {
-					t.Fatalf("changed %v", got.Changed)
+				after := s9State(t, path)
+				// The command act has archived the entry: there is nothing to ask.
+				if name == "command" {
+					if got.Changed != 1 || !reflect.DeepEqual(before, after) || len(daPending(t, path)) != 0 {
+						t.Fatalf("changed %v:\n%v\n%v", got.Changed, before, after)
+					}
+					return
 				}
-				if after := s9State(t, path); !reflect.DeepEqual(before, after) {
-					t.Fatalf("changed:\n%v\n%v", before, after)
+				// meta, entries, import_map, sources, links
+				for _, i := range []int{0, 1, 2, 4, 5} {
+					if !reflect.DeepEqual(before[i], after[i]) {
+						t.Fatalf("table %d changed:\n%v\n%v", i, before[i], after[i])
+					}
+				}
+				if p := daPending(t, path); got.Changed != 0 || !slices.Equal(p, []string{`1 ["review"]`}) ||
+					after[3][0]["line_sha"] != lineSHA(line) || len(after[6]) != 1 || after[6][0]["raw"] != line {
+					t.Fatalf("changed %v, pending %v, seen %v, raw %v", got.Changed, p, after[3], after[6])
 				}
 			})
 		}
 	}
 }
 
-func TestR_pa_129_AnEntryWithAnOwnerActIsNotArchived(t *testing.T) { dUnchanged(t, dSup, dRes) }
-
-func TestR_pa_130_AnEntryWithAnOwnerActIsNotReplaced(t *testing.T) {
-	dUnchanged(t, "- D1 [2026-11-01] [rule] use port 2 | why: w")
+func TestR_pa_31_AChangedLineOfAnActedEntryAsksAboutTheNewText(t *testing.T) {
+	for name, act := range dActs {
+		t.Run(name, func(t *testing.T) {
+			e, path, prefix := dSetup(t, dRule)
+			act(t, path)
+			old := "SELECT * FROM entries WHERE id = '" + prefix + "-D1'"
+			before := f28Rows(t, path, old)
+			got := dChange(t, e, path, "- D1 [2026-11-01] [rule] use port 2 | why: w")
+			id := daNew(t, path)
+			q := f28Rows(t, path, "SELECT text, strict, chain FROM questions WHERE status = 'pending' AND entry_id = '"+id+"'")
+			if id == prefix+"-D1" || len(q) != 1 || q[0]["strict"] != int64(1) || q[0]["chain"] != nil ||
+				!strings.Contains(q[0]["text"].(string), `"use port 2"`) {
+				t.Fatalf("new %s, question %v", id, q)
+			}
+			if !reflect.DeepEqual(before, f28Rows(t, path, old)) || got.Changed != 0 ||
+				!reflect.DeepEqual(got.NewRules, []string{id}) {
+				t.Fatalf("old %v, output %+v", f28Rows(t, path, old), got)
+			}
+		})
+	}
 }
 
 func TestR_pa_130_AChangedLineMakesANewEntryInPlaceOfTheOld(t *testing.T) {

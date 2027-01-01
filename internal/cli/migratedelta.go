@@ -289,8 +289,8 @@ func (a *app) projectOf(prefix string) (store.Project, error) {
 }
 
 // deltaChanged applies one changed line (12.5) in one write transaction. made is
-// the new entry, if it made one. left is true when it does nothing: the owner
-// acted on the entry.
+// the new entry, if it made one. left is true when it does nothing, so that a
+// later run sees the line again.
 func (a *app) deltaChanged(db *sql.DB, proj store.Project, c changedLine) (made entryRow, left bool, err error) {
 	row, ok := a.entryOf(proj, c.Key, c.line)
 	if !ok {
@@ -315,38 +315,54 @@ func (a *app) deltaChanged(db *sql.DB, proj store.Project, c changedLine) (made 
 	if err != nil {
 		return made, false, err
 	}
-	form, at := formOf(row.statusSource), a.clock().Format(logx.TimeFormat)
-	sameText := old.reads(row)
-	raw := true // the raw line of a new entry is kept only when it was cut
-	switch {
-	case sameText && form == formOf(old.source):
-	case old.acted:
-		return made, true, nil
-	case form != "act" && form != formOf(old.source):
-		err = archiveEntry(tx, old, row.statusSource, at)
-	case !sameText:
-		made, err = replaceEntry(tx, c, row, old, at)
-		raw = row.cut
-	default: // only the form differs, and the line is active again
-		return made, true, nil
+	made, left, logs, err := a.applyChanged(tx, proj, c, row, old)
+	if err != nil || left {
+		return entryRow{}, left, err
 	}
-	var logs []func()
-	if err == nil {
-		logs, err = a.releaseHeld(tx, proj, old.id, at)
-	}
-	if err == nil {
-		err = seeLine(tx, c, row.raw, raw)
-	}
-	if err == nil {
-		err = tx.Commit()
-	}
-	if err != nil {
-		return made, false, err
+	if err := tx.Commit(); err != nil {
+		return entryRow{}, false, err
 	}
 	for _, log := range logs {
 		log()
 	}
 	return made, false, nil
+}
+
+// applyChanged writes in tx what the changed line causes on old, the entry that
+// stands for it. After left the caller keeps none of the writes. logs writes the
+// events after the commit.
+func (a *app) applyChanged(tx *sql.Tx, proj store.Project, c changedLine, row entryRow,
+	old mappedEntry) (made entryRow, left bool, logs []func(), err error) {
+	form, at := formOf(row.statusSource), a.clock().Format(logx.TimeFormat)
+	sameText := old.reads(row)
+	raw := true // the raw line of a new entry is kept only when it was cut
+	switch {
+	case sameText && form == formOf(old.source):
+	case old.id == "": // no entry stands for the line
+		return made, true, nil, nil
+	case form != "act" && (old.acted || form != formOf(old.source)):
+		if !old.acted {
+			err = archiveEntry(tx, old, row.statusSource, at)
+		}
+		if err == nil {
+			logs, left, err = a.askEnded(tx, proj, old)
+		}
+	case !sameText:
+		if made, err = replaceEntry(tx, c, row, old, at); err == nil {
+			logs, err = a.askNew(tx, made.id)
+		}
+		raw = row.cut
+	default: // only the form differs, and the line is active again
+		return made, true, nil, nil
+	}
+	if err != nil || left {
+		return made, left, nil, err
+	}
+	released, err := a.releaseHeld(tx, proj, old.id, at)
+	if err == nil {
+		err = seeLine(tx, c, row.raw, raw)
+	}
+	return made, false, append(logs, released...), err
 }
 
 // releaseHeld is 4.10 Moot and 3.1 for each entry whose conflict with old was
@@ -422,14 +438,19 @@ func (e mappedEntry) reads(r entryRow) bool {
 	return e.kind == r.kind && e.text == r.text && e.why == r.why
 }
 
-// mappedOf follows replaces and moved_to from id. The links of the import are
-// not followed: a sup line links 2 lines, and each keeps its own entry. An
+// waitingLink is the source of the replaces link from the new entry of a changed
+// line to one that the owner acted on. The review answer of the new entry
+// archives one of the two.
+const waitingLink = "migration:delta"
+
+// mappedOf follows replaces and moved_to from id. The links of the import and of
+// the delta are not followed: a sup line links 2 lines, and each keeps its own entry. An
 // entry that left the file of proj counts as acted on.
 func (a *app) mappedOf(proj store.Project, id string) (e mappedEntry, err error) {
 	for seen := map[string]bool{}; !seen[id]; {
 		seen[id] = true
 		next, err := a.queryAll(`SELECT e.id, e.created_at FROM links l JOIN entries e ON e.id = l.from_id
-			WHERE l.type = 'replaces' AND l.source <> 'migration' AND l.to_id = ?1
+			WHERE l.type = 'replaces' AND l.source NOT GLOB 'migration*' AND l.to_id = ?1
 			UNION ALL SELECT moved_to, '' FROM entries WHERE id = ?1 AND moved_to IS NOT NULL`, id)
 		if err != nil {
 			return e, err
@@ -467,17 +488,23 @@ func archiveEntry(tx *sql.Tx, e mappedEntry, source, at string) error {
 		store.ContentHash(e.kind, e.text, e.why, e.priority, "archived", 0, e.rev), e.id); err != nil {
 		return err
 	}
+	return mootAbout(tx, e.id, source, at)
+}
+
+// mootAbout makes the pending questions and open conflicts of an entry moot.
+func mootAbout(tx *sql.Tx, id, source, at string) error {
 	if _, err := tx.Exec(`UPDATE questions SET status = 'moot', answered_at = ?, answer_source = ?
-		WHERE entry_id = ? AND status = 'pending'`, at, source, e.id); err != nil {
+		WHERE entry_id = ? AND status = 'pending'`, at, source, id); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`UPDATE conflicts SET status = 'moot', closed_at = ?1, close_source = ?2
-		WHERE status = 'open' AND (new_id = ?3 OR old_id = ?3)`, at, source, e.id)
+		WHERE status = 'open' AND (new_id = ?3 OR old_id = ?3)`, at, source, id)
 	return err
 }
 
 // replaceEntry makes the new entry of a changed line with a new number, names it
-// in import_map and archives old with a replaces link.
+// in import_map and links it to old with replaces. It archives old, unless the
+// owner acted on it: then the review answer of the new entry does (12.5).
 func replaceEntry(tx *sql.Tx, c changedLine, r entryRow, old mappedEntry, at string) (entryRow, error) {
 	id, num, err := store.NextEntryID(tx)
 	if err != nil {
@@ -506,12 +533,19 @@ func replaceEntry(tx *sql.Tx, c changedLine, r entryRow, old mappedEntry, at str
 		id, c.Key, c.OldID); err != nil {
 		return r, err
 	}
+	source := "migration"
+	if old.acted {
+		source = waitingLink
+	}
+	// What waited for the answer about old waits for the one about the new entry.
 	if _, err := tx.Exec(`INSERT INTO links (from_id, to_id, type, created_at, source)
-		VALUES (?, ?, 'replaces', ?, 'migration')`, id, old.id, at); err != nil {
+		SELECT ?1, ?2, 'replaces', ?3, ?4 UNION ALL
+		SELECT ?1, to_id, type, ?3, source FROM links WHERE from_id = ?2 AND source = ?5`,
+		id, old.id, at, source, waitingLink); err != nil {
 		return r, err
 	}
 	// An archived entry keeps the source of its own end.
-	if old.status != "active" && old.status != "proposed" {
+	if old.acted || old.status != "active" && old.status != "proposed" {
 		return r, nil
 	}
 	return r, archiveEntry(tx, old, "import:superseded", at)
