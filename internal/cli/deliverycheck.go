@@ -25,8 +25,13 @@ const (
 	deliveryLimit = 60 * time.Second // from the receipt to its record
 )
 
-// deliverySleep waits for the record of a new receipt. A test replaces it.
-var deliverySleep = time.Sleep
+// deliverySleep waits for the record of a new receipt. With a fixed clock
+// (PA_NOW) no time passes, so it does not wait. A test replaces it.
+var deliverySleep = func(a *app, d time.Duration) {
+	if a.clock().After(a.now) {
+		time.Sleep(d)
+	}
+}
 
 // delivered is one attachment record of hook context (J.1).
 type delivered struct {
@@ -55,7 +60,7 @@ func (a *app) deliveryCheck() error {
 	receipts = slices.DeleteFunc(receipts, func(r map[string]any) bool { return logged[r["id"]] })
 	waiting, left, err := a.checkReceipts(receipts, false)
 	if len(waiting) > 0 {
-		deliverySleep(left)
+		deliverySleep(a, left)
 		_, _, late := a.checkReceipts(waiting, true)
 		err = errors.Join(err, late)
 	}

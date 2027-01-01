@@ -110,8 +110,9 @@ func TestR_pa_151_EachReceiptGetsOneLine(t *testing.T) {
 	}
 	write()
 	var slept []time.Duration
-	t.Cleanup(func() { deliverySleep = time.Sleep })
-	deliverySleep = func(d time.Duration) {
+	sleep := deliverySleep
+	t.Cleanup(func() { deliverySleep = sleep })
+	deliverySleep = func(_ *app, d time.Duration) {
 		slept = append(slept, d)
 		records += deliveredLine("SessionStart", "2026-12-02T10:00:15.000Z", "slow")
 		write()
