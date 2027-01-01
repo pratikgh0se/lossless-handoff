@@ -29,7 +29,7 @@ func statusLines(t *testing.T) []string {
 }
 
 // state is "status priority status_source" of the entry id in the file at path.
-func (w *seamWorld) state(path, id string) string {
+func (w *seamWorld) statusOf(path, id string) string {
 	w.t.Helper()
 	return w.count(path, "SELECT status || ' ' || priority || ' ' || COALESCE(status_source, '-') AS v "+
 		"FROM entries WHERE id = '"+id+"'")
@@ -54,7 +54,7 @@ func TestR_pa_94_AStatusChangeHasItsSourceAndOneLine(t *testing.T) {
 			if got := w.answer("Q1", c.choice, c.words); got["status"] != "applied" {
 				t.Fatal(got)
 			}
-			if got := w.state(w.common, "ALL-D3"); got != c.to+" important prompt:typed" {
+			if got := w.statusOf(w.common, "ALL-D3"); got != c.to+" important prompt:typed" {
 				t.Fatal(got)
 			}
 			want := []string{"ALL-D3 status proposed " + c.to + " owner prompt:typed"}
@@ -72,7 +72,7 @@ func TestR_pa_94_APriorityChangeHasItsSourceAndOneLine(t *testing.T) {
 	if got := w.answer("Q1", "Save as important", "save as important"); got["status"] != "applied" {
 		t.Fatal(got)
 	}
-	if got := w.state(w.common, "ALL-D3"); got != "proposed important prompt:typed" {
+	if got := w.statusOf(w.common, "ALL-D3"); got != "proposed important prompt:typed" {
 		t.Fatal(got)
 	}
 	want := []string{"ALL-D3 priority normal important owner prompt:typed"}
@@ -93,7 +93,7 @@ func TestR_pa_94_BothChangesHaveOneLineEach(t *testing.T) {
 	if got := w.answer("Q2", choice, choice); got["status"] != "applied" {
 		t.Fatal(got)
 	}
-	if got := w.state(w.common, "ALL-D4"); got != "active important popup:toolu_1:0" {
+	if got := w.statusOf(w.common, "ALL-D4"); got != "active important popup:toolu_1:0" {
 		t.Fatal(got)
 	}
 	want := []string{"ALL-D4 status proposed active owner popup:toolu_1:0",
@@ -142,7 +142,7 @@ func TestR_pa_94_TheReplacedEntryHasItsSourceAndOneLine(t *testing.T) {
 			if got := w.answer("Q3", "Use new", "Use new"); got["status"] != "applied" {
 				t.Fatal(got)
 			}
-			if got := w.state(path, c.old); got != c.to+" important prompt:new" {
+			if got := w.statusOf(path, c.old); got != c.to+" important prompt:new" {
 				t.Fatal(got)
 			}
 			want := []string{"AB-D31 status proposed active owner prompt:new",
@@ -164,7 +164,7 @@ func TestR_pa_94_AKillBeforeTheCommitShowsNoChange(t *testing.T) {
 	w.kill(w.common, "INSERT ON applied") // after the change, the last write of the transaction
 	var out, errs strings.Builder
 	code := Run([]string{"answer", "Q1", "--choice", "Save", "--quote", "yes save it"}, &out, &errs)
-	if got := w.state(w.common, "ALL-D3"); code == 0 || got != "proposed important -" {
+	if got := w.statusOf(w.common, "ALL-D3"); code == 0 || got != "proposed important -" {
 		t.Fatal(code, got, errs.String())
 	}
 	if got := statusLines(t); len(got) != 0 {
@@ -180,10 +180,10 @@ func TestR_pa_94_AKillBetweenTheFilesShowsTheChangeWithItsSource(t *testing.T) {
 	if code == 0 {
 		t.Fatal(out.String(), errs.String())
 	}
-	if got := w.state(w.ab, "AB-D31"); got != "active important prompt:new" {
+	if got := w.statusOf(w.ab, "AB-D31"); got != "active important prompt:new" {
 		t.Fatal(got)
 	}
-	if got := w.state(w.common, "ALL-D4"); got != "proposed important -" {
+	if got := w.statusOf(w.common, "ALL-D4"); got != "proposed important -" {
 		t.Fatal(got)
 	}
 	want := []string{"AB-D31 status proposed active owner prompt:new"}
