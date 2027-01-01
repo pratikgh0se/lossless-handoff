@@ -38,6 +38,12 @@ class Cuts(F7):
         return self.bulk([self.make_entry(proj, n, text(n) if callable(text) else text, **kw)
                           for n in range(first, first + count)])
 
+    def demote_asked(self, proj):
+        """The question of the full block got its answer before, so no new one comes (R-pa-87)."""
+        self.insert(proj.path, "questions", dict(
+            id="01D", tag="dddddddd", reasons='["demote"]', strict=0, text="x [q:dddddddd]", status="answered",
+            options='["Show me the list","Not now"]', asked_at=stamp(T0), answered_at=stamp(T0), answer="Not now"))
+
     def cut_logs(self, receipt):
         return [(x["ev"], x.get("project")) for x in self.logs()
                 if x.get("ev") in ("linked_critical_cut", "block_over") and x.get("receipt") == receipt["id"]]
@@ -48,6 +54,7 @@ class Cuts(F7):
         kw = dict(priority="critical", why=WHY)
         mine = self.rules(lh, 101, 20, text, **kw)
         other = self.rules(bb, 101, 10, text, **kw)
+        self.demote_asked(lh)
         sess = self.session(lh.root)
         block = self.linked_start(sess, [(bb, at(60))], at(600))
         lines = [l4(e) for e in mine + other]
@@ -65,6 +72,7 @@ class Cuts(F7):
         mine = self.rules(lh, 101, 20, text, **kw)
         first = self.rules(aa, 101, 8, text, **kw)
         self.rules(bb, 101, 10, text, **kw)
+        self.demote_asked(lh)
         sess = self.session(lh.root)
         block = self.linked_start(sess, [(aa, at(360)), (bb, at(420))], at(600))
         lines = [l4(e) for e in mine]

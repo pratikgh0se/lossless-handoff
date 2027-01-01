@@ -28,17 +28,36 @@ func ClaudeHome() (string, error) {
 }
 
 // InClaudeProjects reports a path inside $PA_CLAUDE_HOME/projects/ (J.1). Links
-// are resolved when the file exists.
+// are resolved, also in front of a part that does not exist yet. A link with no
+// target in any part gives false: it can get a target outside later.
 func InClaudeProjects(path string) bool {
 	home, err := ClaudeHome()
 	if err != nil || !filepath.IsAbs(path) {
 		return false
 	}
-	// No Clean first: ".." after a link must resolve as the file open does.
-	if _, err := os.Lstat(path); err != nil { // not written yet: resolve its folder
-		path = filepath.Join(realPath(filepath.Dir(path)), filepath.Base(path))
+	real, ok := resolved(path)
+	projects, known := resolved(filepath.Join(home, "projects"))
+	return ok && known && strings.HasPrefix(real, projects+string(filepath.Separator))
+}
+
+// resolved gives the real path of the part of path that exists, with the missing
+// part after it. It gives false for a link with no target and for a missing part
+// that holds "..". No Clean first: ".." after a link must resolve as the file
+// open does.
+func resolved(path string) (string, bool) {
+	rest := ""
+	for path != "" {
+		if _, err := os.Lstat(path); err == nil {
+			real, err := filepath.EvalSymlinks(path)
+			return filepath.Join(real, rest), err == nil
+		}
+		i := strings.LastIndexByte(path, filepath.Separator)
+		if i < 0 || path[i+1:] == ".." { // i < 0: a relative HOME
+			return "", false
+		}
+		path, rest = path[:i], path[i:]+rest
 	}
-	return strings.HasPrefix(realPath(path), realPath(filepath.Join(home, "projects"))+string(filepath.Separator))
+	return filepath.Join(string(filepath.Separator), rest), true
 }
 
 // Ensure creates what is missing of the PA_HOME folders and sets them to 0700.

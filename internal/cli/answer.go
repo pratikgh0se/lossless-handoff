@@ -22,9 +22,12 @@ import (
 	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
 )
 
-// strictOptions make an entry critical or put it into the common file (4.11).
+// strictOptions make an entry critical or put it into the common file, take a
+// critical one out of its level, or are the options of a review question (4.11).
+// replacesMarked and replacesCritical add "Use new".
 var strictOptions = []string{"Save as critical", "Save for all projects", "All projects, critical",
-	"All projects, important", "Only this project, critical", "Critical", "All projects", "Proceed"}
+	"All projects, important", "Only this project, critical", "Critical", "Important", "Normal", "End",
+	"All projects", "Proceed", changeIt}
 
 var (
 	conflictRef = regexp.MustCompile(`^(?:([A-Z][A-Z0-9]*)-)?(C[0-9]+)$`)
@@ -43,6 +46,7 @@ type asked struct {
 	body, why                      string
 	num, projectID                 int64
 	hold, rev                      int
+	from                           *asked // the old entry, while a move has not committed the new one
 }
 
 // byIDOrTag matches the questions that a question id or a tag names.
@@ -65,20 +69,22 @@ func (a *app) firstQuestion(paths []string, where string, value any) (*asked, er
 			return readPlain(path, rows[0]["id"])
 		}
 		if len(rows) > 0 {
-			return readQuestion(path, rows[0]["id"])
+			return a.movedQuestion(path, rows[0]["id"])
 		}
 	}
 	return nil, nil
 }
 
 // closed reports a question that takes no answer: it is not open, or its entry
-// is neither proposed nor active.
+// is neither proposed nor active. A question of `pa restore` also takes one for
+// an archived entry.
 func (a *app) closed(q *asked) (bool, error) {
 	if q.plain() {
 		return q.status != "pending", nil
 	}
 	open, err := a.isOpen(q.status, q.oldID)
-	return !open || q.state != "proposed" && q.state != "active", err
+	live := q.state == "proposed" || q.state == "active" || q.state == "archived" && q.restores()
+	return !open || !live, err
 }
 
 // findQuestion reads the question that ref names: a question id, a tag, an entry
@@ -117,6 +123,17 @@ func (a *app) findQuestion(ref, chain string) (*asked, error) {
 	return q, err
 }
 
+// movedQuestion reads a question; the old entry of its conflict is the one that
+// moved_to names (4.10).
+func (a *app) movedQuestion(path string, id any) (*asked, error) {
+	q, err := readQuestion(path, id)
+	if err != nil || q.oldID == nil {
+		return q, err
+	}
+	q.oldID, err = store.FollowMoved(fmt.Sprint(q.oldID), a.queryAll)
+	return q, err
+}
+
 func readQuestion(path string, id any) (*asked, error) {
 	db, err := store.OpenRead(path)
 	if err != nil {
@@ -147,9 +164,12 @@ func (a *app) deadChain(chain any) (bool, error) {
 	return len(rows) == 0, err
 }
 
-// holds reports a text that carries the tag and the full entry text.
+// holds reports a text that carries the tag and the full entry text, as it is
+// stored or as build shows it.
 func (q *asked) holds(s string) bool {
-	return strings.Contains(s, "[q:"+q.tag+"]") && strings.Contains(owner.Norm(s), owner.Norm(q.body))
+	shown := owner.Norm(s)
+	return strings.Contains(s, "[q:"+q.tag+"]") &&
+		(strings.Contains(shown, owner.Norm(q.body)) || strings.Contains(shown, owner.Norm(unlabel(q.body))))
 }
 
 // popupShows reports a pop-up question that is a shown record of q (4.11). A
@@ -251,6 +271,9 @@ var levelEffects = map[string]levelHandler{}
 
 // effectOf gives the effect of an option.
 func (a *app) effectOf(q *asked, option string) (effect, bool, error) {
+	if firstReason(q) == "review" {
+		return reviewEffect(q, option)
+	}
 	e, built, err := a.builtEffect(q, option)
 	if h := levelEffects[option]; h != nil && !built && err == nil {
 		return h(a, q, option)
@@ -264,7 +287,7 @@ func (a *app) builtEffect(q *asked, option string) (e effect, built bool, err er
 	common := q.path == store.Path(a.home, "common")
 	e = effect{status: q.state, priority: q.priority}
 	switch option {
-	case "Save as critical", "All projects, critical", "Only this project, critical":
+	case "Save as critical", "All projects, critical", "Only this project, critical", changeIt:
 		return e, false, nil
 	case "Only this project":
 		e.status = "active"
@@ -324,9 +347,17 @@ func keepNew(q *asked, e effect, option string, common bool) effect {
 // reask builds the question for the reasons that stay after a conflict answer,
 // from the stored entry. It reads other files, so it runs before the lock.
 func (a *app) reask(q *asked, reasons []string, chain string) (*question, error) {
+	if reasons[0] == leaveReason {
+		return a.leaveQuestion(q, reasons)
+	}
 	p, err := a.storedParts(q, slices.Contains(reasons, "flag"))
 	if err != nil {
 		return nil, err
+	}
+	if slices.Contains(reasons, "conflict") {
+		if p.conflict, err = a.conflictOf(q); err != nil {
+			return nil, err
+		}
 	}
 	taken, err := a.askedBefore("")
 	if err != nil {
@@ -334,14 +365,28 @@ func (a *app) reask(q *asked, reasons []string, chain string) (*question, error)
 	}
 	out := &question{ID: store.ULIDAfter(a.now, taken.newest), Tag: newTag(taken.tags), Reasons: reasons}
 	out.Text, out.Options, out.Strict = p.build(reasons, out.Tag)
+	if out.Strict && (q.state == "active" || q.restores()) { // 4.10: the options of an active entry
+		out.Options = []string{out.Options[0], "Keep as it is"}
+	}
 	return out, nil
+}
+
+// conflictOf is openConflict of the entry of q.
+func (a *app) conflictOf(q *asked) (*conflict, error) {
+	db, err := store.OpenRead(q.path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return a.openConflict(db, q.entryID)
 }
 
 // storedParts reads what a question shows of a stored entry. With flagged it
 // runs the checks of 4.5 and 4.7 again and gives their flags.
 func (a *app) storedParts(q *asked, flagged bool) (p questionParts, err error) {
 	quote, verified := "", false
-	rows, err := query(q.path, "SELECT quote, verified FROM sources WHERE entry_id = ? ORDER BY verified DESC, id DESC LIMIT 1", q.entryID)
+	src := cmp.Or(q.from, q)
+	rows, err := query(src.path, "SELECT quote, verified FROM sources WHERE entry_id = ? ORDER BY verified DESC, id DESC LIMIT 1", src.entryID)
 	if err != nil {
 		return p, err
 	}
@@ -357,6 +402,9 @@ func (a *app) storedParts(q *asked, flagged bool) (p questionParts, err error) {
 	info, err := a.projectInfo(q.projectID)
 	if err != nil {
 		return p, err
+	}
+	if q.restores() || q.state == "active" {
+		also = nil // an answer on such an entry merges no project duplicate
 	}
 	p = questionParts{id: q.entryID, name: info.name, md: info.mdName(), text: q.body, why: q.why, verified: verified, also: also}
 	if quote != "" {
@@ -388,6 +436,7 @@ func (a *app) storedParts(q *asked, flagged bool) (p questionParts, err error) {
 func (a *app) othersOf(q *asked, tokens []string) (cands []candidate, vec []float32, also []string, err error) {
 	commonPath := store.Path(a.home, "common")
 	common := q.path == commonPath
+	var dups []candidate // the entries of also
 	for _, path := range a.files {
 		if !common && path != q.path && path != commonPath {
 			continue
@@ -398,19 +447,19 @@ func (a *app) othersOf(q *asked, tokens []string) (cands []candidate, vec []floa
 		}
 		for _, c := range list {
 			switch {
-			case c.id == q.entryID:
+			case c.id == q.entryID || q.from != nil && c.id == q.from.entryID:
 				vec = c.vec
 			case c.id == q.oldID: // the conflict is answered
 			case common && path != q.path && c.status == "active" && c.kind == q.kind &&
 				textrules.Duplicate(q.body, tokens, c.text, c.tokens):
-				also = append(also, c.id)
+				also, dups = append(also, c.id), append(dups, c)
 			default:
 				cands = append(cands, c)
 			}
 		}
 	}
 	slices.Sort(also)
-	return cands, vec, also, nil
+	return cands, vec, replaceable(also, dups, q.priority), nil
 }
 
 // answer binds the owner's words to one option (4.11) and applies it (4.12).
@@ -438,7 +487,7 @@ func (a *app) answer(args []string) error {
 	if sid == "" {
 		return usageError("no_session: CLAUDE_CODE_SESSION_ID is not set")
 	}
-	if err := store.RecoverClaims(a.home, a.files, a.now, a.logEvent); err != nil {
+	if err := a.recoverClaims(); err != nil {
 		return err
 	}
 	if err := store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent); err != nil {
@@ -468,7 +517,6 @@ func (a *app) answer(args []string) error {
 		return refuse("session_not_live")
 	}
 
-	// 1: question_closed.
 	q, err := a.findQuestion(rest[0], chain)
 	if err != nil {
 		return err
@@ -479,22 +527,12 @@ func (a *app) answer(args []string) error {
 			log["choice"] = o
 		}
 	}
-	closed, err := a.closed(q)
-	if err != nil {
+	var no refusal
+	// 1 and 2: question_closed, wrong_chain.
+	if err := a.takesAnswer(q, chain); errors.As(err, &no) {
+		return refuse(string(no))
+	} else if err != nil {
 		return err
-	}
-	if closed {
-		return refuse("question_closed")
-	}
-	// 2: wrong_chain.
-	if q.chain != nil && q.chain != chain {
-		dead, err := a.deadChain(q.chain)
-		if err != nil {
-			return err
-		}
-		if !dead {
-			return refuse("wrong_chain")
-		}
 	}
 	// 3: quote_not_found.
 	match, found, err := a.scanner().Lookup(chain, *quote)
@@ -505,99 +543,15 @@ func (a *app) answer(args []string) error {
 		return refuse("quote_not_found")
 	}
 	log["answer_source"] = match.SourceID
-	if match.Paste && match.Kind == "typed" { // pasted text answers no question
+	if match.Paste { // pasted text answers no question
 		return refuse("quote_in_paste")
 	}
-	common := store.Path(a.home, "common")
-	in := owner.Input{SourceID: match.SourceID}
-	err = func() error {
-		db, err := store.OpenRead(common)
-		if err != nil {
-			return err
-		}
-		defer db.Close()
-		return db.QueryRow("SELECT kind, words, labels, text_sha, ts FROM owner_inputs WHERE source_id = ?",
-			in.SourceID).Scan(&in.Kind, &in.Words, &in.Labels, &in.TextSHA, &in.TS)
-	}()
+	in, err := a.ownerInput(match.SourceID)
 	if err != nil {
 		return err
 	}
-	// 4: quote_used.
-	used, err := query(common, "SELECT 1 FROM consumed WHERE source_id = ? AND command = 'answer' AND target = '*'", in.SourceID)
-	if err != nil {
-		return err
-	}
-	if len(used) > 0 {
-		return refuse("quote_used")
-	}
-	// 5: question_not_shown.
-	strict := slices.ContainsFunc(strictOptions, func(o string) bool { return strings.EqualFold(o, *choice) })
-	seen, bound, err := a.shown(q, chain, in, strict)
-	if err != nil {
-		return err
-	}
-	if !seen {
-		return refuse("question_not_shown")
-	}
-	// 6 and 7: answer_not_bound, ambiguous_owner_words.
-	var labels []string
-	if in.Labels != "" {
-		if err := json.Unmarshal([]byte(in.Labels), &labels); err != nil {
-			return err
-		}
-	}
-	var option string
-	var numbered bool
-	switch len(labels) {
-	case 0:
-		if q.plain() {
-			option = choosePlain(in.Words, q)
-		} else {
-			option, numbered = textrules.Choose(in.Words, q.options, q.num)
-		}
-	case 1:
-		option = labels[0]
-	}
-	if !bound && !q.names(in.Words) && !numbered {
-		return refuse("answer_not_bound")
-	}
-	if option == "" {
-		return refuse("ambiguous_owner_words")
-	}
-	// 8: answer_mismatch.
-	if !choiceMatches(option, *choice, q.options) {
-		return refuse("answer_mismatch")
-	}
-
-	var eff effect
-	var no refusal
-	built := true
-	if q.plain() {
-		eff, err = a.plainEffect(q, option)
-	} else {
-		eff, built, err = a.effectOf(q, option)
-	}
-	switch {
-	case errors.As(err, &no):
-		return refuse(string(no))
-	case err != nil:
-		return err
-	case !built:
-		return refuse("level_move_not_built")
-	}
-	if len(eff.rest) > 0 {
-		if eff.next, err = a.reask(q, eff.rest, chain); err != nil {
-			return err
-		}
-	}
-	if !q.plain() {
-		if err := a.entryWrites(q, &eff, option); err != nil {
-			return err
-		}
-	}
-	w := write{claim: store.NewULID(a.now), chain: chain, quote: *quote, now: a.now.Format(logx.TimeFormat), in: in}
+	option, eff, w, err := a.answerWith(q, chain, *choice, *quote, in)
 	var full *levelFull
-	err = a.apply(q, eff, option, w)
 	switch {
 	case errors.As(err, &full):
 		ask, err := a.askLevelFull(full, q.entryID)
@@ -612,11 +566,165 @@ func (a *app) answer(args []string) error {
 		return err
 	}
 	log["choice"] = option
-	return a.applied(q, eff, w, log)
+	out, err := a.applied(q, eff, w, log)
+	if err != nil {
+		return err
+	}
+	return a.printJSON(out)
 }
 
-// applied logs an applied answer and prints its result.
-func (a *app) applied(q *asked, eff effect, w write, log map[string]any) error {
+// takesAnswer is steps 1 and 2 of 4.11: the question is open and this chain may
+// answer it.
+func (a *app) takesAnswer(q *asked, chain string) error {
+	closed, err := a.closed(q)
+	if err != nil {
+		return err
+	}
+	if closed {
+		return refusal("question_closed")
+	}
+	if q.chain != nil && q.chain != chain {
+		dead, err := a.goneChain(q.chain)
+		if err != nil {
+			return err
+		}
+		if !dead {
+			return refusal("wrong_chain")
+		}
+	}
+	return nil
+}
+
+// ownerInput reads the stored owner input of a source id.
+func (a *app) ownerInput(sourceID string) (in owner.Input, err error) {
+	db, err := store.OpenRead(store.Path(a.home, "common"))
+	if err != nil {
+		return in, err
+	}
+	defer db.Close()
+	in.SourceID = sourceID
+	err = db.QueryRow("SELECT kind, words, labels, text_sha, ts FROM owner_inputs WHERE source_id = ?",
+		sourceID).Scan(&in.Kind, &in.Words, &in.Labels, &in.TextSHA, &in.TS)
+	return in, err
+}
+
+// strictChoice reports a choice that only a pop-up answer applies (4.11).
+func (a *app) strictChoice(q *asked, choice string) (bool, error) {
+	if slices.ContainsFunc(strictOptions, func(o string) bool { return strings.EqualFold(o, choice) }) {
+		return true, nil
+	}
+	if !strings.EqualFold(choice, "Use new") {
+		return false, nil
+	}
+	if marked, err := a.replacesMarked(q); err != nil || marked {
+		return marked, err
+	}
+	return a.replacesCritical(q)
+}
+
+// strictStays tests step 5 of 4.11 again under the answer lock.
+func (a *app) strictStays(q *asked, option string, w write) error {
+	strict, err := a.strictChoice(q, option)
+	if err != nil || !strict {
+		return err
+	}
+	seen, _, err := a.shown(q, w.chain, w.in, true)
+	if err == nil && !seen {
+		err = refusal("question_not_shown")
+	}
+	return err
+}
+
+// boundOption is steps 4 to 8 of 4.11: the option that the owner input in gives,
+// which must be choice.
+func (a *app) boundOption(q *asked, chain, choice string, in owner.Input) (string, error) {
+	// 4: quote_used.
+	used, err := query(store.Path(a.home, "common"),
+		"SELECT 1 FROM consumed WHERE source_id = ? AND command = 'answer' AND target = '*'", in.SourceID)
+	if err != nil {
+		return "", err
+	}
+	if len(used) > 0 {
+		return "", refusal("quote_used")
+	}
+	// 5: question_not_shown.
+	strict, err := a.strictChoice(q, choice)
+	if err != nil {
+		return "", err
+	}
+	seen, bound, err := a.shown(q, chain, in, strict)
+	if err != nil {
+		return "", err
+	}
+	if !seen {
+		return "", refusal("question_not_shown")
+	}
+	// 6 and 7: answer_not_bound, ambiguous_owner_words.
+	var labels []string
+	if in.Labels != "" {
+		if err := json.Unmarshal([]byte(in.Labels), &labels); err != nil {
+			return "", err
+		}
+	}
+	var option string
+	var numbered bool
+	switch len(labels) {
+	case 0:
+		if q.plain() || firstReason(q) == leaveReason { // labels only (4.11)
+			option = choosePlain(in.Words, q)
+		} else {
+			option, numbered = textrules.Choose(in.Words, q.options, q.num)
+		}
+	case 1:
+		option = labels[0]
+	}
+	if !bound && !q.names(in.Words) && !numbered {
+		return "", refusal("answer_not_bound")
+	}
+	if option == "" {
+		return "", refusal("ambiguous_owner_words")
+	}
+	// 8: answer_mismatch.
+	if !choiceMatches(option, choice, q.options) {
+		return "", refusal("answer_mismatch")
+	}
+	return option, nil
+}
+
+// answerWith binds the owner input in to choice and applies that option (4.11,
+// 4.12). A refusal or a *levelFull changed nothing.
+func (a *app) answerWith(q *asked, chain, choice, quote string, in owner.Input) (option string, eff effect, w write, err error) {
+	if option, err = a.boundOption(q, chain, choice, in); err != nil {
+		return option, eff, w, err
+	}
+	built := true
+	if q.plain() {
+		eff, err = a.plainEffect(q, option)
+	} else {
+		eff, built, err = a.effectOf(q, option)
+	}
+	switch {
+	case err != nil:
+		return option, eff, w, err
+	case !built:
+		return option, eff, w, refusal("level_move_not_built")
+	}
+	if len(eff.rest) > 0 {
+		if eff.next, err = a.reask(q, eff.rest, chain); err != nil {
+			return option, eff, w, err
+		}
+	}
+	if !q.plain() {
+		if err := a.entryWrites(q, &eff, option); err != nil {
+			return option, eff, w, err
+		}
+	}
+	w = write{claim: store.NewULID(a.now), chain: chain, quote: quote, now: a.now.Format(logx.TimeFormat), in: in}
+	return option, eff, w, a.apply(q, eff, option, w)
+}
+
+// applied logs an applied answer and gives its result.
+func (a *app) applied(q *asked, eff effect, w write, log map[string]any) (map[string]any, error) {
 	prefix, _, _ := strings.Cut(q.entryID, "-")
 	log["project"] = prefix
 	a.logEvent("answer", log)
@@ -639,8 +747,18 @@ func (a *app) applied(q *asked, eff effect, w write, log map[string]any) error {
 		out["entry_id"] = nil
 		delete(out, "transition")
 	}
+	if !q.plain() {
+		moved, err := query(q.path, `SELECT moved_to FROM entries WHERE id = ? AND status = 'archived'
+			AND status_source = ? AND moved_to IS NOT NULL`, q.entryID, w.in.SourceID)
+		if err != nil {
+			return nil, err
+		}
+		if len(moved) > 0 {
+			out["new_id"] = moved[0]["moved_to"]
+		}
+	}
 	maps.Copy(out, eff.out)
-	return a.printJSON(out)
+	return out, nil
 }
 
 // refusal is the reason word of a refused answer. A handler or a target edit
@@ -654,6 +772,7 @@ type write struct {
 	claim, chain, quote, now string    // now: the time of the claim
 	at                       time.Time // read after the lock of the file (F10-5)
 	in                       owner.Input
+	lines                    *[]map[string]any // `status` log lines of one file, written after its commit
 }
 
 // editFunc writes in the transaction of one file.
@@ -668,6 +787,10 @@ type target struct {
 // entryWrites sets the writes of an answer about an entry that no handler set.
 func (a *app) entryWrites(q *asked, eff *effect, option string) error {
 	if eff.write != nil {
+		return nil
+	}
+	if q.restores() && option != "Keep as it is" { // the checks of the command, now
+		eff.write = a.restoreEdit(q.entryID, q.path)
 		return nil
 	}
 	// The file of the old entry of a "Use new", when it is another one.
@@ -685,10 +808,17 @@ func (a *app) entryWrites(q *asked, eff *effect, option string) error {
 	eff.write = writeEntry(q, *eff, option, oldPath == q.path)
 	if oldPath != "" && oldPath != q.path {
 		eff.after = append(eff.after, target{oldPath, func(tx *sql.Tx, w write) error {
-			return store.Retire(tx, fmt.Sprint(q.oldID), w.at, w.chain, w.in.SourceID)
+			return w.retire(tx, fmt.Sprint(q.oldID))
 		}})
 	}
 	return nil
+}
+
+// retire takes the replaced entry id out of use and keeps its log line.
+func (w write) retire(tx *sql.Tx, id string) error {
+	lines, err := retireEdge(tx, id, w.at, w.chain, w.in.SourceID)
+	*w.lines = append(*w.lines, lines...)
+	return err
 }
 
 // writeEntry writes the effect on the asked entry, its conflict and the old
@@ -700,12 +830,12 @@ func writeEntry(q *asked, eff effect, option string, retireHere bool) editFunc {
 			if eff.next != nil {
 				hold = 1
 			}
-			if _, err := tx.Exec(`UPDATE entries SET status = ?, priority = ?, hold = ?, changed_at = ?,
-				changed_chain = ?, status_source = ?, content_hash = ? WHERE id = ?`,
-				eff.status, eff.priority, hold, w.at.Format(logx.TimeFormat), w.chain, w.in.SourceID,
-				store.ContentHash(q.kind, q.body, q.why, eff.priority, eff.status, hold, q.rev), q.entryID); err != nil {
+			lines, err := writeEdge(tx, ownerEdge{id: q.entryID, status: eff.status, priority: eff.priority,
+				chain: w.chain, source: w.in.SourceID, hold: hold, at: w.at})
+			if err != nil {
 				return err
 			}
+			*w.lines = append(*w.lines, lines...)
 		}
 		// An accepted flagged entry has the owner's answer as a source (4.4).
 		if eff.status == "active" && option != "Keep as it is" && slices.Contains(q.reasons, "flag") {
@@ -720,7 +850,7 @@ func writeEntry(q *asked, eff effect, option string, retireHere bool) editFunc {
 			return err
 		}
 		if eff.conflict == "use_new" && retireHere {
-			if err := store.Retire(tx, fmt.Sprint(q.oldID), w.at, w.chain, w.in.SourceID); err != nil {
+			if err := w.retire(tx, fmt.Sprint(q.oldID)); err != nil {
 				return err
 			}
 		}
@@ -834,18 +964,13 @@ func (a *app) applyFiles(q *asked, eff effect, option string, w write) (done int
 	if len(rows) == 0 {
 		return 0, refusal("question_closed")
 	}
-	// Still pending with a move of its entry: a move stopped between its writes.
-	// The first answer wins and recovery finishes it.
-	files, err := store.Files(a.home, a.logEvent) // a stopped move can have made a file
-	if err != nil {
+	if err := a.entriesStay(q, eff.conflict); err != nil {
 		return 0, err
 	}
-	stopped, err := store.StoppedMove(files, q.entryID)
-	if err != nil {
-		return 0, err
-	}
-	if stopped {
-		return 0, refusal("question_closed")
+	if eff.conflict == "use_new" { // the old entry can have become critical since step 5
+		if err := a.strictStays(q, option, w); err != nil {
+			return 0, err
+		}
 	}
 	for _, t := range slices.Concat(eff.before, []target{answered}, eff.after) {
 		if err := a.inFile(t, w); err != nil {
@@ -854,6 +979,43 @@ func (a *app) applyFiles(q *asked, eff effect, option string, w write) (done int
 		done++
 	}
 	return done, nil
+}
+
+// entriesStay refuses an answer about an entry that moves. Still pending with a
+// move of its entry: a move stopped between its writes. The first answer wins and
+// recovery finishes it.
+func (a *app) entriesStay(q *asked, conflict string) error {
+	files, err := store.Files(a.home, a.logEvent) // a stopped move can have made a file
+	if err != nil {
+		return err
+	}
+	touched := []any{q.entryID}
+	if conflict == "use_new" { // the old entry too: its copy must not stay live
+		touched = append(touched, q.oldID)
+	}
+	for _, id := range touched {
+		stopped, err := store.StoppedWrite(a.home, files, fmt.Sprint(id))
+		if err != nil {
+			return err
+		}
+		if stopped {
+			return refusal("question_closed")
+		}
+	}
+	if conflict != "use_new" {
+		return nil
+	}
+	// A move that ended since q was read left no claim: follow again, and after the
+	// claims, because recovery can finish a move at any time.
+	a.files = files
+	id, err := store.FollowMoved(fmt.Sprint(q.oldID), a.queryAll)
+	if err != nil {
+		return err
+	}
+	if id != fmt.Sprint(q.oldID) {
+		return refusal("question_closed")
+	}
+	return nil
 }
 
 // inFile runs one target transaction with its cap check and its applied row.
@@ -869,6 +1031,7 @@ func (a *app) inFile(t target, w write) error {
 	}
 	defer tx.Rollback()
 	w.at = a.clock() // read after the lock (F10-5)
+	w.lines = new([]map[string]any)
 	err = guardLevels(tx, t.path == store.Path(a.home, "common"), func() error { return t.edit(tx, w) })
 	var full *levelFull
 	if errors.As(err, &full) {
@@ -880,5 +1043,11 @@ func (a *app) inFile(t target, w write) error {
 	if _, err := tx.Exec("INSERT INTO applied (claim, ts) VALUES (?, ?)", w.claim, w.now); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, line := range *w.lines {
+		a.logEvent("status", line)
+	}
+	return nil
 }

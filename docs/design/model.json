@@ -522,18 +522,24 @@
    "refs": [
     "R-pa-22",
     "R-pa-102",
-    "R-pa-103"
+    "R-pa-103",
+    "R-pa-195",
+    "R-pa-196"
    ],
    "files": [
-    "internal/cli/link.go"
+    "internal/cli/link.go",
+    "internal/textrules/command.go",
+    "internal/cli/edges.go",
+    "internal/cli/answerplain.go",
+    "internal/cli/linkanswer.go"
    ],
    "needs": [
     "s8-door",
     "s8-edges",
     "s8-linked-full"
    ],
-   "why": "Last part. R-pa-22 is proved here: the `linked_full` question is in the tree from part 1, and this part adds the 2 commands.",
-   "est": 320
+   "why": "Last part. R-pa-22 is proved here: the `linked_full` question is in the tree from part 1, and this part adds the 2 commands. Two lines more (ADR-0025): the longest project name wins in an order, and words that name another project answer no `link` or `linked_full` question.",
+   "est": 380
   },
   {
    "id": "s8-statusline",
@@ -663,9 +669,10 @@
    ],
    "needs": [
     "s8-set-priority",
-    "s7-merge"
+    "s7-merge",
+    "s8-link"
    ],
-   "why": "Joined again: the whole work is estimated at 430 lines. The move to another project follows.",
+   "why": "Joined again: the whole work is estimated at 430 lines. The move to another project follows. It needs `s8-link` (ADR-0025): the rule that the longest project name wins is built there, and `pa set --project` must not be on main without it.",
    "est": 430
   },
   {
@@ -762,9 +769,14 @@
    "title": "pa migrate run --delta: changed lines of entries that the owner acted on, and the review answer",
    "refs": [
     "R-pa-31",
-    "R-pa-131"
+    "R-pa-131",
+    "R-pa-197",
+    "R-pa-198"
    ],
    "files": [
+    "internal/store/recover.go",
+    "internal/cli/critical.go",
+    "internal/cli/reviewquestion.go",
     "internal/cli/migratedelta.go",
     "internal/cli/deltaanswer.go"
    ],
@@ -772,8 +784,8 @@
     "s9-delta-changed",
     "s8-review-question"
    ],
-   "why": "Last part. R-pa-31 is proved here: the new and the changed lines are in the tree from parts 1 and 2, and this part adds the `review` question and its answer.",
-   "est": 220
+   "why": "Last part. R-pa-31 is proved here: the new and the changed lines are in the tree from parts 1 and 2, and this part adds the `review` question and its answer. Two lines more (ADR-0025): an entry that waited on a conflict with a replaced entry is compared with the new text and asks again on a hit, and a review question names the entry that its answer archives.",
+   "est": 300
   },
   {
    "id": "s9-import-ledgers",

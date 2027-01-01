@@ -24,6 +24,10 @@ import (
 // spoolMax is the largest spool file that is read (N5 rule 1).
 const spoolMax = 1 << 20
 
+// SpoolIDMax is the longest id of a spooled key moment or guard block; the hook
+// makes no such record with a longer one.
+const SpoolIDMax = 200
+
 // refused is a bad spool file; its text is the why of the spool_bad line (N6).
 type refused string
 
@@ -113,11 +117,44 @@ func check(tx *sql.Tx, r Record) error {
 	case "receipt":
 		return checkReceipt(tx, p, r.Payload)
 	case "key_moment":
-		return checkBytes(p, map[string]int{"detail": 300})
+		// No session is asked for: a subagent event of a chat with no row spools one.
+		return checkBytes(p, map[string]int{"detail": 300, "sid": SpoolIDMax, "tool_use_id": SpoolIDMax})
 	case "guard_block":
-		return checkBytes(p, map[string]int{"guard": 24, "reason": 120, "shape": 120, "alternative": 120})
+		if err := checkBytes(p, map[string]int{"guard": 24, "reason": 120, "shape": 120, "alternative": 120,
+			"tool": 64, "sid": SpoolIDMax, "agent_id": SpoolIDMax, "tool_use_id": SpoolIDMax}); err != nil {
+			return err
+		}
+		return bindBlock(tx, p)
 	}
 	return nil
+}
+
+// bindBlock gives a spooled block the primary project of its chat (8.1). The one of
+// the payload can be forged, or older than a merge or a clear. The project of a
+// provisional chat is itself only a guess from the spool, so its block keeps the
+// one that the hook read (contract C1-F).
+func bindBlock(tx *sql.Tx, p map[string]any) error {
+	var chain string
+	err := tx.QueryRow("SELECT chain FROM sessions WHERE sid = ?", p["sid"]).Scan(&chain)
+	if errors.Is(err, sql.ErrNoRows) {
+		return badRecord // a hook spools a block only for a session that it read
+	}
+	if err != nil {
+		return err
+	}
+	if chain, err = MergedChain(tx, chain); err != nil {
+		return err
+	}
+	var project int64
+	err = tx.QueryRow(`SELECT p.project_id FROM chat_projects p JOIN chains c ON c.chain = p.chain
+		WHERE p.chain = ? AND p.role = 'primary' AND c.provisional = 0`, chain).Scan(&project)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err == nil {
+		p["project_id"] = project
+	}
+	return err
 }
 
 // checkSession holds a spooled session record against the sessions and chains
@@ -236,17 +273,40 @@ func checkKnownInput(tx *sql.Tx, p map[string]any, chain string) error {
 	// Words spooled before a merge go to the merged chain (N5 rule 5a).
 	sid, _ := p["sid"].(string)
 	old, _ := p["chain"].(string)
-	target, err := mergedChain(tx, old)
+	target, err := MergedChain(tx, old)
 	if err != nil {
 		return err
 	}
-	present, err := mergedChain(tx, chain)
+	present, err := MergedChain(tx, chain)
 	if err != nil {
 		return err
 	}
 	p["chain"] = target
 	if target == present {
 		return nil
+	}
+	if old == sid && clearNumber(chain, sid) > 1 {
+		// A clear kept the sid, so words spooled after it are of the new chat.
+		var after bool
+		if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM chains WHERE chain = ? AND created_at <= ?)", chain, p["ts"]).Scan(&after); err != nil {
+			return err
+		}
+		if after {
+			p["chain"] = present
+			return nil
+		}
+	}
+	if old == sid {
+		// A hook that could not read its session names the sid as the chain. If no
+		// chain has that name, the words belong to the chain of the session.
+		var own bool
+		if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM chains WHERE chain = ?)", old).Scan(&own); err != nil {
+			return err
+		}
+		if !own {
+			p["chain"] = present
+			return nil
+		}
 	}
 	// Words spooled before a clear stay with the old chat.
 	if k := clearNumber(old, sid); k == 0 || k >= clearNumber(chain, sid) {
@@ -262,8 +322,8 @@ func checkKnownInput(tx *sql.Tx, p map[string]any, chain string) error {
 	return nil
 }
 
-// mergedChain follows merged_into from chain, at most 10 hops (N5 rule 5a).
-func mergedChain(tx *sql.Tx, chain string) (string, error) {
+// MergedChain follows merged_into from chain, at most 10 hops (N5 rule 5a).
+func MergedChain(tx *sql.Tx, chain string) (string, error) {
 	for hop := 0; ; hop++ {
 		var into sql.NullString
 		err := tx.QueryRow("SELECT merged_into FROM chains WHERE chain = ?", chain).Scan(&into)

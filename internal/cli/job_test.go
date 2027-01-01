@@ -48,9 +48,9 @@ func TestR_pa_33_CaptureMakesNoCallAndDropsEachWaitingJob(t *testing.T) {
 			if n := e.calls(); n != 0 {
 				t.Fatalf("calls: %d", n)
 			}
-			e.want(e.rows("SELECT id, status, ended_at FROM jobs ORDER BY id"),
-				map[string]any{"id": "later", "status": "dropped", "ended_at": s5Now},
-				map[string]any{"id": "now", "status": "dropped", "ended_at": s5Now})
+			e.want(e.rows("SELECT id, status, substr(ended_at, 1, 19) AS ended_at FROM jobs ORDER BY id"),
+				map[string]any{"id": "later", "status": "dropped", "ended_at": s5Now[:19]},
+				map[string]any{"id": "now", "status": "dropped", "ended_at": s5Now[:19]})
 		})
 	}
 }

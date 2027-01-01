@@ -3,6 +3,7 @@ package cli
 import (
 	"flag"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -28,6 +29,9 @@ func (a *app) list(args []string) error {
 	if len(rest) > 0 || *limit < 1 {
 		return usageError("usage: pa list --project P [filters] [--limit N] [--json]")
 	}
+	if *questions {
+		return a.listQuestions(*project, *limit, *asJSON)
+	}
 	_, key, err := a.context(*project)
 	if err != nil {
 		return err
@@ -47,9 +51,6 @@ func (a *app) list(args []string) error {
 		params = append(params, l)
 	}
 	query += " ORDER BY num LIMIT ?"
-	if *questions {
-		query, params = "SELECT id, tag, text FROM questions WHERE status = 'pending' ORDER BY id LIMIT ?", nil
-	}
 	params = append(params, *limit)
 
 	// A project file is made at its first write; until then it lists nothing.
@@ -66,7 +67,47 @@ func (a *app) list(args []string) error {
 		}
 	}
 
-	return a.printList(rows, *questions, *asJSON)
+	return a.printList(rows, false, *asJSON)
+}
+
+// listQuestions prints the pending questions. A chat gets the set of its start
+// block, and --project narrows it to the file of that project. A caller that is
+// no chat gets the questions of one project file.
+func (a *app) listQuestions(flagged string, limit int, asJSON bool) error {
+	a.readWait = store.Wait // a command waits longer than a hook
+	sid := os.Getenv("CLAUDE_CODE_SESSION_ID")
+	key := ""
+	if sid == "" || flagged != "" {
+		var err error
+		if _, key, err = a.context(flagged); err != nil {
+			return err
+		}
+	}
+	chain, projects := "", []scoped{{key: key}}
+	if sid != "" {
+		rows, err := a.readQuery(store.Path(a.home, "common"), "SELECT chain FROM sessions WHERE sid = ?", sid)
+		if err != nil {
+			return err
+		}
+		if len(rows) > 0 {
+			chain = fmt.Sprint(rows[0]["chain"])
+		}
+		if projects, err = a.scopeOf(chain); err != nil {
+			return err
+		}
+		if flagged != "" {
+			projects = slices.DeleteFunc(projects, func(p scoped) bool { return p.key != key })
+		}
+	}
+	visible, err := a.visibleQuestions(chain, sid != "", projects)
+	if err != nil {
+		return err
+	}
+	rows := []map[string]any{}
+	for _, q := range visible[:min(limit, len(visible))] {
+		rows = append(rows, map[string]any{"id": q["id"], "tag": q["tag"], "text": q["text"]})
+	}
+	return a.printList(rows, true, asJSON)
 }
 
 // printList prints entries or questions. Stored text is cleaned before it is

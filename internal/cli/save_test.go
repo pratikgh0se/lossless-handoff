@@ -126,3 +126,30 @@ func TestR_pa_63_CriticalSaveOfUnsafeTextIsRefused(t *testing.T) {
 		t.Errorf("entries %v %v, want the seeded one", rows, err)
 	}
 }
+
+// movedSave is seamWorld where ALL-D3 moved to AB-D7.
+func movedSave(t *testing.T) *seamWorld {
+	w := newSeamWorld(t)
+	w.targetEntry(w.ab, 7, "active", "use tabs")
+	w.movedOld(w.common, "ALL-D3", "AB-D7")
+	return w
+}
+
+func TestR_pa_9_DependsOnAMovedEntryNamesTheCopy(t *testing.T) {
+	w := movedSave(t)
+	out, code := run("save", "--kind", "task", "--text", "write the parser tests", "--why", "they are missing",
+		"--depends-on", "ALL-D3")
+	if got := w.count(w.ab, "SELECT COALESCE(group_concat(to_id), '') AS v FROM links WHERE type = 'depends_on'"); got != "AB-D7" {
+		t.Fatal(code, out, got)
+	}
+}
+
+func TestR_pa_9_ReplacesOfAMovedEntryNamesTheCopy(t *testing.T) {
+	w := movedSave(t)
+	w.input("prompt:r", "typed", "use spaces in place of tabs", "", 0)
+	out, code := run("save", "--kind", "rule", "--text", "use spaces in place of tabs", "--why", "the owner said so",
+		"--quote", "use spaces in place of tabs", "--replaces", "ALL-D3")
+	if got := w.count(w.ab, "SELECT COALESCE(group_concat(old_id), '') AS v FROM conflicts"); got != "AB-D7" {
+		t.Fatal(code, out, got)
+	}
+}

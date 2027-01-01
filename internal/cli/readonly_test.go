@@ -102,7 +102,7 @@ func TestR_pa_18_StatuslineWritesNothing(t *testing.T) {
 			before := snapshot(t, home)
 			var errs strings.Builder
 			code := Run([]string{"statusline"}, io.Discard, &errs)
-			if code != exitUsage || !strings.HasPrefix(errs.String(), "pa: usage: pa ") {
+			if code != exitOK || errs.String() != "" {
 				t.Errorf("exit %d %q", code, errs.String())
 			}
 			if after := snapshot(t, home); !maps.Equal(before, after) {

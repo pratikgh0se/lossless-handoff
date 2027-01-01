@@ -80,12 +80,25 @@ func (p questionParts) quotePart() string {
 	return `UNCONFIRMED quote, maybe not yours: "` + p.quote + `"`
 }
 
+// ownerLabel is the label of a verified quote, as another text can copy it.
+var ownerLabel = regexp.MustCompile(`(?i)your[\s\p{Z}\p{Cf}]+words([\s\p{Z}\p{Cf}]*[:：="'“”‘’])`)
+
+// unlabel takes that label out of a text, so that a question with a quote that
+// is not verified never shows it (4.10).
+func unlabel(s string) string { return ownerLabel.ReplaceAllString(s, "[x]$1") }
+
 // build gives the text, options and strict mark of the question for the open
 // reasons of a proposed entry. The first reason picks the template.
 func (p questionParts) build(reasons []string, tag string) (text string, options []string, strict bool) {
 	strict = reasons[0] == "critical" || reasons[0] == "all"
 	old := *cmp.Or(p.conflict, &conflict{})
 	flags := strings.Join(p.flags, ", ")
+	safe := mdSafe(p.text, p.why) // of the stored text, as the md file gets it
+	if !p.verified {
+		for _, s := range []*string{&flags, &p.name, &p.text, &p.why, &p.quote, &old.OldText, &old.OldWhy} {
+			*s = unlabel(*s)
+		}
+	}
 	render := func() string {
 		quote := p.quotePart()
 		var body string
@@ -97,7 +110,7 @@ func (p questionParts) build(reasons []string, tag string) (text string, options
 			}
 			body = fmt.Sprintf(`%s conflicts with %s. Old: "%s" (why: %s). New: "%s" (why: %s; %s). Which stays?`,
 				p.id, old.With, old.OldText, old.OldWhy, p.text, p.why, quote)
-		case reasons[0] == "critical" && !mdSafe(p.text, p.why): // strict: never cut
+		case reasons[0] == "critical" && !safe: // strict: never cut
 			body, options = p.noCritical(slices.Contains(reasons, "all"), quote)
 		case reasons[0] == "critical" && slices.Contains(reasons, "all"):
 			options = []string{"All projects, critical", "All projects, important", "Only this project, critical", "Do not save"}
@@ -234,12 +247,16 @@ type askQuestion struct {
 
 // isOpen reports a question that is still pending. oldID is the old entry of
 // its conflict, which can be in another file and closes the question before its
-// own file says so (4.10 Moot).
+// own file says so (4.10 Moot). A moved old entry counts as its copy.
 func (a *app) isOpen(status, oldID any) (bool, error) {
 	if status != "pending" || oldID == nil {
 		return status == "pending", nil
 	}
-	old, err := a.queryAll("SELECT status FROM entries WHERE id = ?", oldID)
+	id, err := store.FollowMoved(fmt.Sprint(oldID), a.queryAll)
+	if err != nil {
+		return false, err
+	}
+	old, err := a.queryAll("SELECT status FROM entries WHERE id = ?", id)
 	if err != nil {
 		return false, err
 	}

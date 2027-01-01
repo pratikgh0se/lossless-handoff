@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -41,45 +40,20 @@ func (a *app) fileRows(p scoped, q string, args ...any) ([]map[string]any, error
 // waiting gives section 3 and its item: the oldest pending question that the
 // chain sees (4.10), and how many it sees. The section is "" with no such question.
 func (a *app) waiting(chain string, projects []scoped) (section string, item startEntry, count int, err error) {
-	var visible []map[string]any
-	for _, p := range projects {
-		rows, err := a.fileRows(p, `SELECT q.id, q.chain, q.tag, q.text, q.options, q.strict, q.asked_at, c.old_id
-			FROM questions q LEFT JOIN conflicts c ON c.id = q.conflict_id WHERE q.status = 'pending'`)
-		if err != nil {
-			return "", item, 0, err
-		}
-		for _, r := range rows {
-			if r["chain"] != nil && r["chain"] != chain {
-				dead, err := a.deadChain(r["chain"])
-				if err != nil {
-					return "", item, 0, err
-				}
-				if !dead {
-					continue
-				}
-			}
-			open, err := a.isOpen("pending", r["old_id"])
-			if err != nil {
-				return "", item, 0, err
-			}
-			if open {
-				r["project"] = p.id
-				visible = append(visible, r)
-			}
-		}
+	visible, err := a.visibleQuestions(chain, true, projects)
+	if err != nil {
+		return "", item, 0, err
 	}
 	if len(visible) == 0 {
 		return "", item, 0, nil
 	}
-	q := slices.MinFunc(visible, func(x, y map[string]any) int {
-		return cmp.Or(strings.Compare(fmt.Sprint(x["asked_at"]), fmt.Sprint(y["asked_at"])),
-			strings.Compare(fmt.Sprint(x["id"]), fmt.Sprint(y["id"])))
-	})
+	q := visible[0]
 	id, text := fmt.Sprint(q["id"]), fmt.Sprint(q["text"])
-	answer := "pa answer " + id + ` --choice "<option>" --quote "<owner's answer>"`
+	shownID := owner.Deliver(id)
+	answer := "pa answer " + shownID + ` --choice "<option>" --quote "<owner's answer>"`
 	section = fmt.Sprintf("Waiting for the owner (%d). ", len(visible))
 	if q["strict"] == int64(1) {
-		section += "Run pa ask " + id + ", pass its output unchanged to AskUserQuestion, then run: " + answer
+		section += "Run pa ask " + shownID + ", pass its output unchanged to AskUserQuestion, then run: " + answer
 	} else {
 		var options []string
 		if err := json.Unmarshal([]byte(fmt.Sprint(q["options"])), &options); err != nil {
@@ -142,16 +116,16 @@ func (a *app) noteLine(r map[string]any) (string, time.Duration) {
 	field := func(column string) string { return owner.Deliver(text(column)) }
 	changed, _ := time.Parse(time.RFC3339, text("changed_at")) // a bad time counts as old
 	age := a.now.Sub(changed)
-	author := text("author_chain")
+	id, author := field("id"), field("author_chain")
 	line := fmt.Sprintf("- %s [handoff by Claude, not owner-confirmed] from chat %s (%s): %s. Next: %s.",
-		text("id"), author[:min(8, len(author))], ageText(age), cut(field("title"), 60), cut(field("next_step"), 140))
+		id, author[:min(8, len(author))], ageText(age), cut(field("title"), 60), cut(field("next_step"), 140))
 	if v := field("verify"); v != "" {
 		line += " Check: " + cut(v, 50) + "."
 	}
 	if v := field("refs"); v != "" {
 		line += " Refs: " + cut(v, 50) + "."
 	}
-	return line + " When done: pa handoff done " + text("id"), age
+	return line + " When done: pa handoff done " + id, age
 }
 
 func noteItem(r map[string]any, project int64) startEntry {

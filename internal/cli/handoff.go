@@ -17,7 +17,7 @@ import (
 	"github.com/pratikgh0se/lossless-handoff/internal/textrules"
 )
 
-const handoffUsage = "usage: pa handoff write|prompt|list"
+const handoffUsage = "usage: pa handoff write|prompt|done|list|--withdraw"
 
 // note holds the cleaned fields of a handoff note (6.2).
 type note struct{ title, done, next, verify, refs string }
@@ -25,8 +25,13 @@ type note struct{ title, done, next, verify, refs string }
 func (n note) fields() []string { return []string{n.title, n.done, n.next, n.verify, n.refs} }
 
 func (a *app) handoff(args []string) error {
-	commands := map[string]func([]string) error{"write": a.handoffWrite, "prompt": a.handoffPrompt, "list": a.handoffList}
-	if len(args) == 0 || commands[args[0]] == nil {
+	commands := map[string]func([]string) error{"write": a.handoffWrite, "prompt": a.handoffPrompt, "list": a.handoffList,
+		"done": a.handoffDoneOrder, "--withdraw": a.handoffWithdraw}
+	if len(args) == 0 { // `/pa handoff` with no word (11.4)
+		_, err := fmt.Fprintln(a.stdout, handoffReminder)
+		return err
+	}
+	if commands[args[0]] == nil {
 		return usageError(handoffUsage)
 	}
 	return commands[args[0]](args[1:])
@@ -80,12 +85,36 @@ func (n note) refusal() string {
 	if slices.ContainsFunc(texts, owner.HasReserved) {
 		return "reserved_text"
 	}
-	for _, f := range texts {
+	for _, f := range append(texts, n.prompt("", "")) { // a secret can be split over two fields (6.2)
 		if kind := owner.SecretKind(f); kind != "" {
 			return "secret:" + kind
 		}
 	}
 	return ""
+}
+
+// noteSession gives the sid and chain of a command that changes a note; it
+// needs a live session (G.1).
+func (a *app) noteSession() (sid, chain string, err error) {
+	sid = os.Getenv("CLAUDE_CODE_SESSION_ID")
+	if sid == "" {
+		return "", "", usageError("no_session: CLAUDE_CODE_SESSION_ID is not set")
+	}
+	// Claim recovery and the spool go before the command's own work (2.1).
+	if err := a.recoverClaims(); err != nil {
+		return "", "", err
+	}
+	if err := store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent); err != nil {
+		return "", "", err
+	}
+	chain, lastHook, err := a.liveSession(sid)
+	if err != nil {
+		return "", "", err
+	}
+	if t, err := time.Parse(time.RFC3339Nano, lastHook); err != nil || a.now.Sub(t) > liveFor {
+		return "", "", a.refuse("session_not_live", nil)
+	}
+	return sid, chain, nil
 }
 
 // handoffWrite makes or updates the open note of the chain for one project.
@@ -94,23 +123,9 @@ func (a *app) handoffWrite(args []string) error {
 	if err != nil {
 		return err
 	}
-	sid := os.Getenv("CLAUDE_CODE_SESSION_ID")
-	if sid == "" {
-		return usageError("no_session: CLAUDE_CODE_SESSION_ID is not set")
-	}
-	// Claim recovery and the spool go before the command's own work (2.1).
-	if err := store.RecoverClaims(a.home, a.files, a.now, a.logEvent); err != nil {
-		return err
-	}
-	if err := store.ReplaySpool(a.home, spoolLimit, store.Wait, a.logEvent); err != nil {
-		return err
-	}
-	chain, lastHook, err := a.liveSession(sid)
+	sid, chain, err := a.noteSession()
 	if err != nil {
 		return err
-	}
-	if t, err := time.Parse(time.RFC3339Nano, lastHook); err != nil || a.now.Sub(t) > liveFor {
-		return a.refuse("session_not_live", nil)
 	}
 	target, err := a.target(saveArgs{scope: "project", project: project}, chain)
 	if err != nil {
@@ -123,9 +138,12 @@ func (a *app) handoffWrite(args []string) error {
 	if err != nil {
 		return err
 	}
-	id, rev, err := a.storeNote(target, chain, sid, n)
+	id, rev, ended, err := a.storeNote(target, chain, sid, n)
 	if err != nil {
 		return err
+	}
+	if ended != "" {
+		a.logEvent("handoff_done", map[string]any{"sid": sid, "chain": chain, "project": target.Prefix, "id": ended})
 	}
 	status := "created"
 	if rev > 1 {
@@ -136,23 +154,22 @@ func (a *app) handoffWrite(args []string) error {
 }
 
 // storeNote writes the entry and the note row in one transaction. A new note
-// has rev 1; the open note of the chain is updated in place.
-func (a *app) storeNote(target store.Project, chain, sid string, n note) (id string, rev int64, err error) {
+// has rev 1; the open note of the chain is updated in place. ended is the id of
+// an open note that this write closed, or "".
+func (a *app) storeNote(target store.Project, chain, sid string, n note) (id string, rev int64, ended string, err error) {
 	db, err := store.OpenProject(a.home, target)
 	if err != nil {
-		return "", 0, err
+		return "", 0, "", err
 	}
 	defer db.Close()
 	tx, err := db.Begin()
 	if err != nil {
-		return "", 0, err
+		return "", 0, "", err
 	}
 	defer tx.Rollback()
 	now := a.clock().Format(logx.TimeFormat) // read after the lock (F10-5)
-	err = tx.QueryRow(`SELECT e.id, e.rev + 1 FROM handoff_notes h JOIN entries e ON e.id = h.entry_id
-		WHERE h.state = 'open' AND h.author_chain = ?`, chain).Scan(&id, &rev)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", 0, err
+	if id, rev, ended, err = openNote(tx, chain, now); err != nil {
+		return "", 0, "", err
 	}
 	text := cut(n.entryText(), 300)
 	tokens, neg := strings.Join(textrules.Tokens(text), " "), textrules.Negative(text)
@@ -162,34 +179,67 @@ func (a *app) storeNote(target store.Project, chain, sid string, n note) (id str
 	if rev == 0 {
 		var num int64
 		if id, num, err = store.NextEntryID(tx); err != nil {
-			return "", 0, err
+			return "", 0, "", err
 		}
 		rev = 1
 		if _, err := tx.Exec(`INSERT INTO entries (id, project_id, num, kind, text, tokens, neg, priority, status,
 			trust, origin, created_at, created_sid, created_chain, changed_at, changed_chain, content_hash)
 			VALUES (?, ?, ?, 'handoff', ?, ?, ?, 'important', 'active', 'claude', 'handoff', ?, ?, ?, ?, ?, ?)`,
 			id, target.ID, num, text, tokens, neg, now, sid, chain, now, chain, hash()); err != nil {
-			return "", 0, err
+			return "", 0, "", err
 		}
-		_, err = tx.Exec(`INSERT INTO handoff_notes (entry_id, title, done_so_far, next_step, verify, refs, state,
-			author_chain) VALUES (?, ?, ?, ?, ?, ?, 'open', ?)`, id, n.title, n.done, n.next, n.verify, n.refs, chain)
+		if _, err := tx.Exec(`INSERT INTO handoff_notes (entry_id, title, done_so_far, next_step, verify, refs, state,
+			author_chain) VALUES (?, ?, ?, ?, ?, ?, 'open', ?)`, id, n.title, n.done, n.next, n.verify, n.refs, chain); err != nil {
+			return "", 0, "", err
+		}
+		err = indexEntry(tx, id)
 	} else {
 		if _, err := tx.Exec(`UPDATE entries SET text = ?, tokens = ?, neg = ?, status = 'active', rev = ?,
 			changed_at = ?, changed_chain = ?, content_hash = ? WHERE id = ?`,
 			text, tokens, neg, rev, now, chain, hash(), id); err != nil {
-			return "", 0, err
+			return "", 0, "", err
 		}
-		_, err = tx.Exec("UPDATE handoff_notes SET title = ?, done_so_far = ?, next_step = ?, verify = ?, refs = ? WHERE entry_id = ?",
-			n.title, n.done, n.next, n.verify, n.refs, id)
+		err = updateNote(tx, id, n)
 	}
 	if err != nil {
-		return "", 0, err
+		return "", 0, "", err
 	}
-	return id, rev, tx.Commit()
+	return id, rev, ended, tx.Commit()
+}
+
+// openNote gives the id and next rev of the open note of the chain, or "" and 0.
+// A note whose entry the owner ended is set to done here and given as ended;
+// its entry stays as it is (6.2).
+func openNote(tx *sql.Tx, chain, now string) (id string, rev int64, ended string, err error) {
+	var status string
+	err = tx.QueryRow(`SELECT e.id, e.rev + 1, e.status FROM handoff_notes h JOIN entries e ON e.id = h.entry_id
+		WHERE h.state = 'open' AND h.author_chain = ?`, chain).Scan(&id, &rev, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, "", nil
+	}
+	if err != nil || status == "active" {
+		return id, rev, "", err
+	}
+	_, err = tx.Exec("UPDATE handoff_notes SET state = 'done', closed_at = ? WHERE entry_id = ?", now, id)
+	return "", 0, id, err
+}
+
+// updateNote writes the new fields of a note and drops what was made from its
+// old text: the vector and the rows of the word index (4.4).
+func updateNote(tx *sql.Tx, id string, n note) error {
+	if _, err := tx.Exec("UPDATE handoff_notes SET title = ?, done_so_far = ?, next_step = ?, verify = ?, refs = ? WHERE entry_id = ?",
+		n.title, n.done, n.next, n.verify, n.refs, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM entry_vecs WHERE entry_id = ?", id); err != nil {
+		return err
+	}
+	return rebuildFTS(tx)
 }
 
 // prompt is the paste-ready text of 6.3, with no line break at its end.
 func (n note) prompt(id, project string) string {
+	id = owner.Deliver(id)
 	lines := []string{fmt.Sprintf("Continue the work from Plot Armor handoff %s (project %s).", id, cut(owner.Mask(owner.Deliver(project)), nameCut))}
 	for _, f := range []struct{ label, value string }{{"Goal", n.title}, {"Done so far", n.done},
 		{"Next step", n.next}, {"Check with", n.verify}, {"Refs", n.refs}} {

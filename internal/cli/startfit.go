@@ -71,7 +71,7 @@ func (l lines) under(heading string) []section {
 
 func criticalLine(e startEntry) string {
 	// No marks here: a section 4 line is never longer than its md line (5.2).
-	line := fmt.Sprintf("- %s [%s] %s", e.id, e.kind, owner.Deliver(e.text))
+	line := fmt.Sprintf("- %s [%s] %s", owner.Deliver(e.id), e.kind, owner.Deliver(e.text))
 	if why := owner.Deliver(e.why); why != "" {
 		line += " | why: " + why
 	}
@@ -79,11 +79,11 @@ func criticalLine(e startEntry) string {
 }
 
 func commonLine(e startEntry) string {
-	return fmt.Sprintf("- %s [%s] %s", e.id, e.kind, owner.Deliver(e.text)) + marks(e)
+	return fmt.Sprintf("- %s [%s] %s", owner.Deliver(e.id), e.kind, owner.Deliver(e.text)) + marks(e)
 }
 
 func indexLine(e startEntry) string {
-	line := fmt.Sprintf("- %s [%s] %s", e.id, e.kind, cut(owner.Deliver(e.text), indexCut))
+	line := fmt.Sprintf("- %s [%s] %s", owner.Deliver(e.id), e.kind, cut(owner.Deliver(e.text), indexCut))
 	if e.status == "proposed" {
 		line += " (proposed)"
 	}
@@ -109,8 +109,9 @@ func (b *startBlock) criticalSection(projects []projectEntries) []section {
 		if len(p.entries) == 0 || len(strings.Join(all().text, "\n")) <= critMax {
 			return
 		}
+		prefix := owner.Deliver(p.prefix)
 		parts[i] = lines{text: []string{fmt.Sprintf("- %s: %d critical entries not shown (pa list --project %s --priority critical)",
-			p.prefix, len(p.entries), p.prefix)}}
+			prefix, len(p.entries), prefix)}}
 		b.log(event, map[string]any{"project": p.prefix})
 	}
 	common := -1
@@ -131,7 +132,7 @@ func linkedLine(linked []projectEntries) string {
 	var list []string
 	for _, p := range linked {
 		if len(p.entries) > 0 {
-			list = append(list, fmt.Sprintf("%s %d", p.prefix, len(p.entries)))
+			list = append(list, fmt.Sprintf("%s %d", owner.Deliver(p.prefix), len(p.entries)))
 		}
 	}
 	if len(list) == 0 {
@@ -192,8 +193,9 @@ func (p startParts) sectionsAt(critical []section, step, m, cut5 int) []section 
 	} else {
 		for i, l := range p.linked {
 			if i < cut5 && len(l.entries) > 0 {
+				prefix := owner.Deliver(l.prefix)
 				index.text = append(index.text, fmt.Sprintf("- %s: %d entries not shown (pa list --project %s)",
-					l.prefix, len(l.entries), l.prefix))
+					prefix, len(l.entries), prefix))
 			} else {
 				index.add("line", indexLine, l.entries...)
 			}
@@ -212,8 +214,9 @@ func (b *startBlock) size(sections []section) int {
 }
 
 // fit runs the adaptive steps of 5.2 until the block is inside blockMax, and
-// sets the sections, items and step of the block.
-func (b *startBlock) fit(p startParts) {
+// sets the sections, items and step of the block. It gives the number of
+// important lines that step 3 leaves out.
+func (b *startBlock) fit(p startParts) (hidden int) {
 	critical := b.criticalSection(p.critical)
 	var sections []section
 	cut5 := 0
@@ -221,13 +224,18 @@ func (b *startBlock) fit(p startParts) {
 	// render puts back the lines of group 1 that fit, in score order.
 	render := func() {
 		sections = p.sectionsAt(critical, b.step, 0, cut5)
-		for m := 1; b.step >= 3 && m <= len(p.important); m++ {
-			next := p.sectionsAt(critical, b.step, m, cut5)
+		if b.step < 3 {
+			return
+		}
+		m := 0
+		for ; m < len(p.important); m++ {
+			next := p.sectionsAt(critical, b.step, m+1, cut5)
 			if b.size(next) > blockMax {
 				break
 			}
 			sections = next
 		}
+		hidden = len(p.important) - m
 	}
 	b.step = 1
 	render()
@@ -256,4 +264,5 @@ func (b *startBlock) fit(p startParts) {
 		b.sections = append(b.sections, s.text)
 		b.items = append(b.items, s.items...)
 	}
+	return hidden
 }

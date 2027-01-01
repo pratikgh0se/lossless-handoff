@@ -3,7 +3,7 @@ import os
 import unittest
 
 from s2_helper import (ALL_HEAD, APPENDIX_E, CRIT_HEAD, DAY, INDEX_HEAD, NOTES_HEAD, START_MAX, T0, Case, at,
-                       common_line, crit_line, header, index_line, join, section, size)
+                       common_line, crit_line, header, index_line, join, section, size, stamp)
 
 
 def pad(prefix, length):
@@ -35,12 +35,23 @@ class Limits(Case):
                                   project=self.p.id, scope=scope)
 
 
-    def no_questions(self):
-        """T9: a cut creates no question, in any store file."""
+    def no_questions(self, reasons='["demote"]', linked=()):
+        """T9: a cut creates no question, in any store file, but the one of the full block in the file of the project (R-pa-87)
+        and in the common file one for each linked project that was cut (R-pa-100)."""
+        common = sorted('["linked_full","project:%d"]' % p.id for p in linked)
         folder = os.path.join(self.home, "stores")
         for name in os.listdir(folder):
             if name.endswith(".db"):
-                self.assertEqual(self.sql(os.path.join(folder, name), "SELECT * FROM questions"), [])
+                path = os.path.join(folder, name)
+                found = [r["reasons"] for r in self.sql(path, "SELECT reasons FROM questions")]
+                self.assertEqual(sorted(found), [reasons] if os.path.samefile(path, self.p.path)
+                                 else common if name == "common.db" else [], name)
+
+    def demote_asked(self, proj):
+        """The question of the full block got its answer before, so no new one comes (R-pa-87)."""
+        self.insert(proj.path, "questions", dict(
+            id="01D", tag="dddddddd", reasons='["demote"]', strict=0, text="x [q:dddddddd]", status="answered",
+            options='["Show me the list","Not now"]', asked_at=stamp(T0), answered_at=stamp(T0), answer="Not now"))
 
 
 class Steps(Limits):
@@ -160,7 +171,7 @@ class Steps(Limits):
         cuts = self.logs("linked_index_cut")
         self.assertEqual(sorted(l.get("project") for l in cuts), sorted(p.prefix for p in linked))
         self.assertEqual({l.get("receipt") for l in cuts}, {r["id"]})
-        self.no_questions()
+        self.no_questions('["demote","critical_count"]', linked)
 
 
 class CriticalCut(Limits):
@@ -185,6 +196,7 @@ class CriticalCut(Limits):
         mine = hundred(self.p, 20)
         near = hundred(aa, 8)
         far = hundred(bb, 10)
+        self.demote_asked(self.p)
         self.sess = self.session(self.p.root)
         self.open_chain(self.sess)
         self.chat_project(self.sess.sid, aa, created=at(360))
@@ -200,7 +212,7 @@ class CriticalCut(Limits):
         self.assertEqual([l.get("project") for l in self.logs("linked_critical_cut") if l.get("receipt") == r["id"]],
                          ["BB"])
         self.assertEqual([l for l in self.logs("block_over") if l.get("receipt") == r["id"]], [])
-        self.no_questions()
+        self.no_questions(linked=[bb])
 
     def test_d5_e_common_lines_are_cut_when_no_linked_project_is_left(self):
         self.start_project()
@@ -215,7 +227,7 @@ class CriticalCut(Limits):
                                    section(CRIT_HEAD, lines)), [self.item(e) for e in mine], 1)
         self.assertEqual([l.get("receipt") for l in self.logs("block_over")], [r["id"]])
         self.assertEqual(self.logs("linked_critical_cut"), [])
-        self.no_questions()
+        self.no_questions('["demote","critical_count"]')
 
 
 if __name__ == "__main__":

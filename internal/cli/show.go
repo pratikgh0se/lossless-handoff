@@ -18,8 +18,6 @@ var (
 	shortID = regexp.MustCompile(`^D?[0-9]+$`)
 )
 
-const maxHops = 10 // 2.2
-
 // show prints the object of ruling R7.
 func (a *app) show(args []string) error {
 	flags := flag.NewFlagSet("show", flag.ContinueOnError)
@@ -74,6 +72,9 @@ func (a *app) show(args []string) error {
 	if *asJSON {
 		return a.printJSON(entry)
 	}
+	if entry, err = a.movedEntry(entry, id); err != nil {
+		return err
+	}
 	a.printEntry(entry)
 	return nil
 }
@@ -104,6 +105,38 @@ func (a *app) fillEntry(entry map[string]any, path, id string) (err error) {
 	entry["resolved_to"], err = a.resolve(id)
 	deliverRow(entry)
 	return err
+}
+
+// movedEntry gives the entry that show prints as text. For a moved entry it
+// prints "<old id> -> <new id>" and gives the newest active successor. With none,
+// the new id is the copy that moved_to names and the old entry stays (2.2).
+func (a *app) movedEntry(entry map[string]any, id string) (map[string]any, error) {
+	if entry["status"] != "archived" || entry["moved_to"] == nil {
+		return entry, nil
+	}
+	if entry["resolved_to"] == nil {
+		copyID, err := store.FollowMoved(id, a.queryAll)
+		if err != nil {
+			return nil, err
+		}
+		if copyID != id { // a loop names no other entry; resolve logged it
+			fmt.Fprintf(a.stdout, "%s -> %s\n", id, copyID)
+		}
+		return entry, nil
+	}
+	next := fmt.Sprint(entry["resolved_to"])
+	fmt.Fprintf(a.stdout, "%s -> %s\n", id, next)
+	prefix, _, _ := strings.Cut(next, "-")
+	key, err := a.projectKey(prefix)
+	if err != nil {
+		return nil, err
+	}
+	successor, err := a.entry(key, "id", next)
+	if err != nil {
+		return nil, err
+	}
+	successor["file"] = prefix
+	return successor, a.fillEntry(successor, store.Path(a.home, key), next)
 }
 
 // printEntry prints one line for each field, in the order of the names.
@@ -179,7 +212,7 @@ func (a *app) queryAll(q string, args ...any) ([]map[string]any, error) {
 func (a *app) resolve(id string) (any, error) {
 	var active any
 	seen := map[any]bool{id: true}
-	for cur, hop := any(id), 0; hop < maxHops; hop++ {
+	for cur, hop := any(id), 0; hop < store.MaxHops; hop++ {
 		next, err := a.queryAll(`SELECT e.id, e.status, e.created_at FROM links l JOIN entries e ON e.id = l.from_id
 			WHERE l.type = 'replaces' AND l.to_id = ?1`, cur)
 		if err != nil {

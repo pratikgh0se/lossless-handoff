@@ -40,7 +40,7 @@ func (a *app) prompt(in hookInput, result string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !started {
+	if !started || a.startLost(in.SessionID) {
 		in.Source = "deferred"
 		return a.printStart("UserPromptSubmit", in, chain)
 	}
@@ -177,7 +177,7 @@ func (a *app) promptHead(b *startBlock, prompt, chain string, projects []scoped,
 	var head []section
 	asks := textrules.HasWord(prompt, "do handoff") || textrules.HasWord(prompt, "plot armor handoff") ||
 		strings.HasPrefix(prompt, "/pa handoff")
-	if asks && !strings.Contains(prompt, owner.HandoffLine) { // a pasted handoff prompt asks for nothing
+	if asks && !owner.HoldsHandoffLine(prompt) { // a pasted handoff prompt asks for nothing
 		head = append(head, section{text: handoffReminder})
 	}
 	question, asked, _, err := a.waiting(chain, projects)
@@ -261,8 +261,12 @@ type changeLine struct {
 
 // normalLine is the one line of normal entries with these ids.
 func normalLine(ids []string) changeLine {
+	shown := make([]string, len(ids))
+	for i, id := range ids {
+		shown[i] = owner.Deliver(id)
+	}
 	return changeLine{ids: ids, line: fmt.Sprintf("- %d normal entries added by other chats: %s (pa show <id>)",
-		len(ids), strings.Join(ids, ", "))}
+		len(ids), strings.Join(shown, ", "))}
 }
 
 func oldestFirst(x, y changeLine) int {
@@ -376,20 +380,20 @@ func (a *app) entryChanges(g *changeGroups, p scoped, chain, since string) error
 
 // noticeLine is the line of an archived or rejected entry.
 func (a *app) noticeLine(e startEntry) (string, error) {
-	line := fmt.Sprintf("- %s %s", e.id, e.status)
+	line := fmt.Sprintf("- %s %s", owner.Deliver(e.id), e.status)
 	successor, err := a.resolve(e.id)
 	if err != nil {
 		return "", err
 	}
 	if successor != nil {
-		line += fmt.Sprintf(" (replaced by %s)", successor)
+		line += fmt.Sprintf(" (replaced by %s)", owner.Deliver(fmt.Sprint(successor)))
 	}
 	return line, nil
 }
 
 // fullLine is the line of a critical or important entry.
 func fullLine(e startEntry) string {
-	line := fmt.Sprintf("- %s [%s, %s] %s", e.id, e.kind, e.priority, owner.Deliver(e.text))
+	line := fmt.Sprintf("- %s [%s, %s] %s", owner.Deliver(e.id), e.kind, e.priority, owner.Deliver(e.text))
 	if why := owner.Deliver(e.why); e.status != "proposed" && why != "" { // a proposed line has no why
 		line += " | why: " + why
 	}
