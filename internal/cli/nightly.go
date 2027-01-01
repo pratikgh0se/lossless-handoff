@@ -98,10 +98,10 @@ func (a *app) nightSteps(backup bool, backedUp *bool) []nightStep {
 // is neither followed nor deleted. The brief marks of tmp/brief stay (9.8).
 func (a *app) sweepSpoolTemps() error {
 	tmp := filepath.Join(a.home, "tmp")
-	entries, err := os.ReadDir(tmp)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+	if info, err := os.Lstat(tmp); errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+		return nil // a linked folder can hold files of others
 	}
+	entries, err := os.ReadDir(tmp)
 	failed := []error{err}
 	for _, e := range entries {
 		if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), "spool-") {

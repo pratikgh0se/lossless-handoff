@@ -75,3 +75,16 @@ func TestR_pa_140_NightlyDeletesOldSpoolTempsAndKeepsBriefMarks(t *testing.T) {
 		}
 	}
 }
+
+func TestR_pa_140_NightlyDeletesNothingInALinkedFolder(t *testing.T) {
+	a := f22Home(t)
+	tmp, other := filepath.Join(a.home, "tmp"), t.TempDir()
+	path, old := filepath.Join(other, "spool-notes"), a.now.Add(-25*time.Hour)
+	if err := errors.Join(os.WriteFile(path, nil, 0o600), os.Chtimes(path, old, old), os.Rename(tmp, tmp+"-old"),
+		os.Symlink(other, tmp), a.sweepSpoolTemps()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatal(err)
+	}
+}
