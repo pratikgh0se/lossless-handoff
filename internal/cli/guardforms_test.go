@@ -21,6 +21,7 @@ func TestR_pa_88_OpenForms(t *testing.T) {
 		},
 		"transcript_write": {
 			"echo x >&" + log, "echo x &>" + log, "echo x &>>" + log, `echo x >& "$PA_CLAUDE_HOME"/projects/p/s.jsonl`,
+			`echo "make 2>&1" >> "$PA_CLAUDE_HOME"/projects/p/s.jsonl`, `echo "make 2>&1" >& "$PA_CLAUDE_HOME"/projects/p/s.jsonl`, `sh -c "make 2>&1" | tee -a "$PA_CLAUDE_HOME"/projects/p/s.jsonl`,
 			"dd if=/tmp/x of=" + log, `dd of="$PA_CLAUDE_HOME"/projects/p/s.jsonl`,
 			"cp /tmp/x " + log, `cp /tmp/x "$PA_CLAUDE_HOME/projects/p/"`, "cp /tmp/x $PA_CLAUDE_HOME/projects",
 			"cp -t " + dir + " /tmp/x", "cp --target-directory=" + dir + " /tmp/x", "install -m 600 /tmp/x " + log,
@@ -32,6 +33,7 @@ func TestR_pa_88_OpenForms(t *testing.T) {
 		},
 		"command_file": {
 			"echo x >&" + command, `echo x &>"$PA_CLAUDE_HOME"/commands/pa.md`, "echo x &>> " + command,
+			`grep "2>&1" a.sh > "$PA_CLAUDE_HOME"/commands/pa.md`,
 		},
 	} {
 		for _, c := range commands {

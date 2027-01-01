@@ -22,7 +22,7 @@ const (
 	noBare     = "\\s;&|(`\"'<>" // the signs that no bare word holds
 	wordValue  = "[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|[^" + noBare + "])+"
 	// The words in front of a file that a command writes.
-	writeSign = `(?:>(?:>|\||&)?\s*|\btee\s+(?:-\S+\s+)*)`
+	writeSign = `(?:>(?:>|\|)?\s*|\btee\s+(?:-\S+\s+)*)`
 	// The options of a shell in front of its text. One of them holds c.
 	shellOption = "(?:[ \t]+(?:[-+][A-Za-z]*[oO][ \t]+[a-z_]+|--(?:rcfile|init-file)" + wordValue + "|[-+][A-Za-z-]+))*"
 	shellGiven  = shellOption + "[ \t]+-[A-Za-z]*c[A-Za-z]*(?:[ \t]+pipefail)?" + shellOption
@@ -61,12 +61,15 @@ var (
 	paMigrateRun = regexp.MustCompile("(?:^|[;&|(`\n\r])[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*\"|'[^'\n]*'|\\$\\([^()\n]*\\)|`[^`\n]*`|[^\\s;&|(`\"'])*[ \t]+)*" +
 		"(?:[^\\s;&|(`\"'<>]*/)?pa[ \t]+migrate(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|[^\\s;&|()`\"'])+)*?[ \t]+run(?:[\\s;&|()`<>]|$)")
 	// The words in front of a command, each from its start: -u NAME, NAME=value or another word.
-	frontWords    = regexp.MustCompile("(?:-u[ \t]+[A-Za-z_][A-Za-z0-9_]*|" + assignWord + "|[^ \t]+)")
-	pathToken     = regexp.MustCompile(`[^\s'";|&<>()]+`)
-	writeTarget   = regexp.MustCompile(writeSign + `["']?([^\s'";|&<>()]+)`)
-	quotedTarget  = regexp.MustCompile(writeSign + `((?:'[^'\n]*'|"[^"\n]*"|[^\s'";|&<>()])+)`) // the whole word
-	decodeToShell = regexp.MustCompile(`(base64\s+(-d|-D|--decode)|xxd\s+-r)\b[^|;&]*\|\s*(env\s+(\S+\s+)*)?(\S*/)?(sh|bash|zsh)\b`)
-	loaderWord    = regexp.MustCompile(`\b(runpy|importlib)\b`)
+	frontWords   = regexp.MustCompile("(?:-u[ \t]+[A-Za-z_][A-Za-z0-9_]*|" + assignWord + "|[^ \t]+)")
+	pathToken    = regexp.MustCompile(`[^\s'";|&<>()]+`)
+	writeTarget  = regexp.MustCompile(writeSign + `["']?([^\s'";|&<>()]+)`)
+	quotedTarget = regexp.MustCompile(writeSign + `((?:'[^'\n]*'|"[^"\n]*"|[^\s'";|&<>()])+)`) // the whole word
+	// The file after >&, and no file for 2>&1. It is no part of writeSign: there the 2>&1 of a quoted
+	// text would take the quote with it and hide the sign after it.
+	ampersandTarget = regexp.MustCompile(`>&(?:\d+|\s*((?:'[^'\n]*'|"[^"\n]*"|[^\s'";|&<>()])+))`)
+	decodeToShell   = regexp.MustCompile(`(base64\s+(-d|-D|--decode)|xxd\s+-r)\b[^|;&]*\|\s*(env\s+(\S+\s+)*)?(\S*/)?(sh|bash|zsh)\b`)
+	loaderWord      = regexp.MustCompile(`\b(runpy|importlib)\b`)
 
 	// The option that names the target folder of cp, mv and install.
 	targetOption = regexp.MustCompile(`^(?:--target-directory=?|-[A-Za-su-z]*t)(.*)$`)
@@ -158,6 +161,7 @@ func (a *app) guardRule(tool string, input map[string]any) (string, error) {
 		return rule, nil
 	}
 	targets := append(writeTarget.FindAllStringSubmatch(command, -1), quotedTarget.FindAllStringSubmatch(command, -1)...)
+	targets = append(targets, ampersandTarget.FindAllStringSubmatch(command, -1)...)
 	for _, m := range targets {
 		target := strings.NewReplacer(`"`, "", "'", "").Replace(m[1])
 		if g.transcript(target) {
