@@ -33,8 +33,9 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// writeAtomic writes a file through a temp file in its folder and a rename.
-func writeAtomic(path string, data []byte, perm os.FileMode) error {
+// writeAtomic writes a file through a temp file in its folder and a rename. A
+// check runs just before the rename, and its error keeps the file as it is.
+func writeAtomic(path string, data []byte, perm os.FileMode, checks ...func() error) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".pa-*")
 	if err != nil {
 		return err
@@ -43,6 +44,11 @@ func writeAtomic(path string, data []byte, perm os.FileMode) error {
 	_, err = f.Write(data)
 	if err = errors.Join(err, f.Chmod(perm), f.Close()); err != nil {
 		return err
+	}
+	for _, check := range checks {
+		if err := check(); err != nil {
+			return err
+		}
 	}
 	return os.Rename(f.Name(), path)
 }
@@ -319,7 +325,7 @@ func (a *app) backupIfExisted(p *settingsPlan) (any, error) {
 }
 
 // writeSettings writes the new settings.json; a link stays and its target is written.
-func writeSettings(settings, after string) error {
+func writeSettings(settings, after string, checks ...func() error) error {
 	perm := os.FileMode(0o600)
 	if info, err := os.Stat(settings); err == nil {
 		perm = info.Mode().Perm()
@@ -331,7 +337,7 @@ func writeSettings(settings, after string) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return err
 	}
-	return writeAtomic(target, []byte(after), perm)
+	return writeAtomic(target, []byte(after), perm, checks...)
 }
 
 // writeCommandFile writes commands/pa.md (P22).

@@ -1,7 +1,8 @@
 package cli
 
 // `pa install --switch --confirm <qid>` (LLD 15.2 step 5 a to e): the checks,
-// the delta, the backups, the record and the mode live.
+// the delta, the backups, the record and the mode live. The rest is in
+// switchfinish.go.
 
 import (
 	"encoding/json"
@@ -55,8 +56,7 @@ func (a *app) confirmSwitch(qid string) error {
 	if err := a.switchChecks(run, news); err != nil {
 		return err
 	}
-	backups, err := a.goLive()
-	if err != nil {
+	if _, err := a.goLive(); err != nil {
 		return err
 	}
 	if ok, err := a.consumeOperation(run.qid, run.op, run.asOf); err != nil {
@@ -65,7 +65,7 @@ func (a *app) confirmSwitch(qid string) error {
 		return errors.New("the answer of the switch is used")
 	}
 	a.logOperation(run.qid, run.op, "run")
-	return a.finishSwitch(backups)
+	return a.finishSwitch()
 }
 
 // switchChecks is one round of 15.2 step 5 (a). It changes nothing.
@@ -233,6 +233,9 @@ func (a *app) writeSwitching(b switchBackup, settings []byte) error {
 	if err := json.Unmarshal(data, &old); err != nil {
 		return fmt.Errorf("install.json: %w", err)
 	}
+	if old["pa"] == nil { // the status line command needs it, also in a later run
+		return errors.New("install.json: no pa")
+	}
 	record := map[string]any{}
 	for k, v := range old {
 		record[k] = v
@@ -243,10 +246,4 @@ func (a *app) writeSwitching(b switchBackup, settings []byte) error {
 		return err
 	}
 	return a.writeFile(path, append(data, '\n'))
-}
-
-// finishSwitch ends the run after the mode is live. Steps (f) to (h) of 15.2
-// step 5 (settings.json, md sync, the state `live`) go here.
-func (a *app) finishSwitch(b switchBackup) error {
-	return a.printJSON(map[string]any{"status": "switching", "backups": b})
 }

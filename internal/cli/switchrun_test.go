@@ -16,7 +16,7 @@ import (
 const xwAnswered = "2026-12-02T10:00:00.000Z"
 
 // xwRecord is swRecord with keys of a capture install that must stay.
-const xwRecord = `{"version":1,"mode":"capture","installed_at":"2026-12-01T12:00:00.000Z","backup":"/b/s.json",` +
+const xwRecord = `{"version":1,"mode":"capture","installed_at":"2026-12-01T12:00:00.000Z","backup":"/b/s.json","pa":"/opt/pa/pa",` +
 	`"added":[{"event":"Stop"}]}`
 
 type xwEnv struct {
@@ -98,7 +98,7 @@ func xwRefused(t *testing.T, x xwEnv, qid, reason string) string {
 
 func xwRuns(t *testing.T, qid string) {
 	t.Helper()
-	if code, out := xwConfirm(qid); code != 0 || !strings.Contains(out, `"status":"switching"`) {
+	if code, out := xwConfirm(qid); code != 0 || !strings.Contains(out, `"status":"applied"`) {
 		t.Fatalf("exit %d %s", code, out)
 	}
 }
@@ -171,7 +171,7 @@ func TestR_pa_162_AnAnswerThatDoesNotFitIsRefused(t *testing.T) {
 	t.Run("the number of entries changed", func(t *testing.T) {
 		x := xwSetup(t)
 		qid := xwAsk(t, x)
-		s9Write(t, filepath.Join(x.claude, "settings.json"), "{}")
+		s9Write(t, filepath.Join(x.claude, "settings.json"), swHooked(t, "{}"))
 		xwRefused(t, x, qid, "op_not_confirmed")
 	})
 }
@@ -226,7 +226,7 @@ func TestR_pa_162_AndR_pa_163_TheSecondRound(t *testing.T) {
 		"new ledger": {ledger: []string{s9Line(1, "one"), s9Line(2, "two")}, want: "new_ledger", text: "two",
 			during: func(t *testing.T, x xwEnv) { s9Ledger(t, "z-new", x.root, s9Line(1, "more")) }},
 		"settings changed": {ledger: []string{s9Line(1, "one"), s9Line(2, "two")}, want: "op_not_confirmed", text: "two",
-			during: func(t *testing.T, x xwEnv) { s9Write(t, filepath.Join(x.claude, "settings.json"), "{}") }},
+			during: func(t *testing.T, x xwEnv) { s9Write(t, filepath.Join(x.claude, "settings.json"), swHooked(t, "{}")) }},
 		"doctor": {ledger: []string{s9Line(1, "one"), s9Line(2, "two")}, want: "doctor_failed", text: "two",
 			during: func(t *testing.T, x xwEnv) { xwStub(t, x.stub, "1.0.0") }},
 	} {
@@ -283,7 +283,7 @@ func TestR_pa_163_AnErrorInTheBackupsChangesNothing(t *testing.T) {
 func TestR_pa_164_BackupsRecordModeAndAnswer(t *testing.T) {
 	x := xwSetup(t)
 	statusLine := `{"type":"command",   "command": "their <line> & more"}`
-	settings := strings.Replace(swSettings, `"model": "m",`, `"model": "m", "statusLine": `+statusLine+`,`, 1)
+	settings := strings.Replace(swHooked(t, swSettings), `"model": "m",`, `"model": "m", "statusLine": `+statusLine+`,`, 1)
 	s9Write(t, filepath.Join(x.claude, "settings.json"), settings)
 	s9Write(t, filepath.Join(x.home, "config.json"), `{"mode":"capture","weekly_limit_tokens":7,"own_key":"kept"}`)
 	qid := xwAsk(t, x)
@@ -297,7 +297,7 @@ func TestR_pa_164_BackupsRecordModeAndAnswer(t *testing.T) {
 		Status  string
 		Backups switchBackup
 	}
-	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || got.Status != "switching" {
+	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || got.Status != "applied" {
 		t.Fatalf("exit %d %s", code, out)
 	}
 	b := got.Backups
@@ -322,8 +322,8 @@ func TestR_pa_164_BackupsRecordModeAndAnswer(t *testing.T) {
 		cfg["mode"] != "live" || cfg["own_key"] != "kept" || cfg["weekly_limit_tokens"] != float64(7) {
 		t.Fatal(cfg, err)
 	}
-	if xwUsed(t, x) != 1 || xwFiles(x)[0] != settings {
-		t.Fatal("answer not used, or settings.json changed")
+	if xwUsed(t, x) != 1 {
+		t.Fatal("answer not used")
 	}
 	if code, out := xwConfirm(qid); code != exitRefused || !strings.Contains(out, `"already_live"`) {
 		t.Fatalf("second run: exit %d %s", code, out)
@@ -345,7 +345,7 @@ func xwCheckRecord(t *testing.T, x xwEnv, b switchBackup, statusLine string) {
 		}
 	}
 	backups := map[string]any{"settings": b.Settings, "config": b.Config, "stores": b.Stores}
-	if rec["state"] != "switching" || rec["switched_at"] != xwAnswered || rec["status_line_before"] != statusLine ||
+	if rec["state"] != "live" || rec["switched_at"] != xwAnswered || rec["status_line_before"] != statusLine ||
 		!reflect.DeepEqual(rec["switch_backups"], backups) {
 		t.Fatalf("record %v", rec)
 	}
@@ -365,18 +365,15 @@ func xwCheckRecord(t *testing.T, x xwEnv, b switchBackup, statusLine string) {
 	}
 }
 
-func TestR_pa_164_NoSettingsFileAndNoStatusLine(t *testing.T) {
+func TestR_pa_164_NoStatusLine(t *testing.T) {
 	x := xwSetup(t)
-	if err := os.Remove(filepath.Join(x.claude, "settings.json")); err != nil {
-		t.Fatal(err)
-	}
 	xwRuns(t, xwAsk(t, x))
 	var rec map[string]any
 	if err := json.Unmarshal([]byte(xwFiles(x)[2]), &rec); err != nil {
 		t.Fatal(err)
 	}
 	line, has := rec["status_line_before"]
-	if !has || line != nil || rec["switch_backups"].(map[string]any)["settings"] != nil {
+	if !has || line != nil {
 		t.Fatalf("record %v", rec)
 	}
 }
@@ -444,7 +441,7 @@ func TestR_pa_164_OneAnswerGivesOneRunAlsoAtTheSameMoment(t *testing.T) {
 	}
 	got := []string{<-out, <-out}
 	slices.Sort(got)
-	if !strings.Contains(got[0], `"switching"`) || !strings.Contains(got[1], `"already_live"`) || xwUsed(t, x) != 1 {
+	if !strings.Contains(got[0], `"applied"`) || !strings.Contains(got[1], `"already_live"`) || xwUsed(t, x) != 1 {
 		t.Fatal(got)
 	}
 	sets, err := filepath.Glob(filepath.Join(x.home, "backups", "config-*.json"))

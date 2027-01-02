@@ -56,19 +56,32 @@ func SetLive(home string) error { return setMode(home, "live") }
 func setMode(home, mode string) error {
 	value := maps.Clone(defaults)
 	value["mode"] = mode
-	var out any = value
 	var all map[string]json.RawMessage
 	path := filepath.Join(home, "config.json")
 	if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &all) == nil && all != nil {
 		all["mode"] = json.RawMessage(strconv.Quote(mode))
-		out = all
+		return Replace(home, all)
 	}
-	tmp, err := writeTemp(home, out)
+	return Replace(home, value)
+}
+
+// Defaults is the object that Ensure writes.
+func Defaults() (all map[string]json.RawMessage, err error) {
+	data, err := json.Marshal(defaults)
+	if err != nil {
+		return nil, err
+	}
+	return all, json.Unmarshal(data, &all)
+}
+
+// Replace writes value as config.json, through a temp file and a rename.
+func Replace(home string, value any) error {
+	tmp, err := writeTemp(home, value)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp) // gone after the rename
-	return os.Rename(tmp, path)
+	return os.Rename(tmp, filepath.Join(home, "config.json"))
 }
 
 // writeTemp writes value to a new file (mode 0600) in PA_HOME/tmp and returns its path.
