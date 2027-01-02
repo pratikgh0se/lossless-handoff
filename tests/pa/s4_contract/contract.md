@@ -69,10 +69,10 @@ Not in S4, and never tested: `pa migrate review`, `fable-pass` and `rollback`, `
   | Column | Value |
   |---|---|
   | `id`, `num`, `project_id` | `<PREFIX>-D<n>`, n, the `projects.id` |
-  | `kind` | `act`, `nowhy`: the tag, or `decision` with no tag. `sup`, `res`: `decision` |
-  | `text` | `act`, `nowhy`: the text after the tag. `sup`: the text between `: ` and ` | because: `. `res`: the text between `: ` and ` | was: ` |
-  | `why` | `act`: the text after ` | why: `. `nowhy`, `sup`, `res`: `''` |
-  | `status`, `status_source` | `act`, `nowhy`: `active`, NULL. `sup`: `archived`, `import:superseded`. `res`: `archived`, `import:resolved:<reason>`, where reason = the text after ` | was: `, cleaned, at most 200 bytes (the size rule of section 0) |
+  | `kind` | `act`, `nowhy`: the tag, or `decision` with no tag. `sup`, `res`: the tag of the old text, or `decision` with no tag (R-pa-191) |
+  | `text` | `act`, `nowhy`: the text after the tag. `sup`: the text between `: ` and ` | because: `. `res`: the text after ` | was: `. For both: with no tag, up to the first ` | why: ` (R-pa-191) |
+  | `why` | `act`: the text after ` | why: `. `nowhy`: `''`. `sup`, `res`: the part after the first ` | why: ` of the old text, else `''` (R-pa-191) |
+  | `status`, `status_source` | `act`, `nowhy`: `active`, NULL. `sup`: `archived`, `import:superseded`. `res`: `archived`, `import:resolved:<reason>`, where reason = the text between `: ` and ` | was: ` (R-pa-191), cleaned, at most 200 bytes (the size rule of section 0) |
   | `priority` | kind `rule` or `decision`: `important`. Kind `task`: `normal` |
   | `trust`, `origin`, `imported_unverified`, `hold`, `rev`, `labels` | `imported`, `migration`, 1, 0, 1, `''` |
   | `created_at` | the first date of the line + `T00:00:00.000Z` |
@@ -928,7 +928,7 @@ Fixed in 1.0: 9,899 / 2,000 bytes per block; `PROJECT_MD_MAX` 5,200, `USER_MD_MA
 - D1 [2026-11-01] [rule] No Claude traces in git | why: owner rule | user: "never put Claude traces in git"
 - D2 [2026-11-02] SUPERSEDED by D3 [2026-11-05]: use port 8080 | because: 8080 is taken
 - D3 [2026-11-05] [decision] use port 9090 | why: 8080 is taken
-- D4 [2026-11-06] RESOLVED [2026-11-07]: fix the build | was: fixed in PR 12
+- D4 [2026-11-06] RESOLVED [2026-11-07]: fixed in PR 12 | was: fix the build
 - D5 [2026-11-08] [task] write the README
 ```
 

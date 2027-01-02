@@ -49,7 +49,7 @@ SAMPLE = [
     '- D1 [2026-11-01] [rule] No Claude traces in git | why: owner rule | user: "never put Claude traces in git"',
     "- D2 [2026-11-02] SUPERSEDED by D3 [2026-11-05]: use port 8080 | because: 8080 is taken",
     "- D3 [2026-11-05] [decision] use port 9090 | why: 8080 is taken",
-    "- D4 [2026-11-06] RESOLVED [2026-11-07]: fix the build | was: fixed in PR 12",
+    "- D4 [2026-11-06] RESOLVED [2026-11-07]: fixed in PR 12 | was: fix the build",
     "- D5 [2026-11-08] [task] write the README",
 ]
 

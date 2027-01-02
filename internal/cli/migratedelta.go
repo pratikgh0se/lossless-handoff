@@ -40,10 +40,11 @@ type deltaOutput struct {
 	Gone        []deltaLine    `json:"gone"`
 }
 
-// migrateDelta is `pa migrate run --delta` (12.5): the lines of each imported
-// ledger that have no import become new entries. The latch migrate_done does not
-// stop it. A ledger with no import is left alone.
-func (a *app) migrateDelta() error {
+// migrateDelta is `pa migrate run --delta [--plan <sha>]` (12.5): the lines of
+// each imported ledger that have no import become new entries. The latch
+// migrate_done does not stop it. A ledger with no import is imported only when
+// the plan sha is given.
+func (a *app) migrateDelta(sha string) error {
 	runs, records, err := a.finishedRuns()
 	if err != nil {
 		return err
@@ -59,37 +60,79 @@ func (a *app) migrateDelta() error {
 	if err != nil {
 		return err
 	}
+	order, missing, unimported, err := a.deltaOrder(sha, from, prefixes)
+	if err != nil {
+		return err
+	}
+	var backups map[string]any
+	if len(unimported) > 0 {
+		if backups, err = a.runBackups(filepath.Dir(from)); err != nil {
+			return err
+		}
+	}
 	out := deltaOutput{Status: "applied", Ledgers: []ledgerResult{}, NewRules: []string{},
 		NumberTaken: []deltaLine{}, Gone: []deltaLine{}}
-	// A ledger whose file is gone is read as one with no line.
-	var present plan
-	var missing []ledgerImport
+	var first []ledgerResult // the ledgers that got their first import
+	for _, in := range append(order, missing...) {
+		isNew := prefixes[in.planned.Key] == ""
+		res, err := a.deltaLedger(in, isNew, &out)
+		if err != nil {
+			return err
+		}
+		out.Ledgers = append(out.Ledgers, res)
+		if isNew && res.Status == "imported" {
+			first = append(first, res)
+		}
+	}
+	if len(first) > 0 {
+		if err := a.recordRun(sha, from, backups, first); err != nil {
+			return err
+		}
+	}
+	a.logLedgers(out.Ledgers)
+	return a.printJSON(out)
+}
+
+// deltaOrder reads the ledgers of a delta before the first write: order holds
+// the imported ones and then, with a plan sha, the new ones of that plan.
+func (a *app) deltaOrder(sha, from string, prefixes map[string]string) (order, missing []ledgerImport,
+	unimported []*ledger, err error) {
+	if sha != "" {
+		if unimported, err = a.newInPlan(sha, from, prefixes); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	present, missing, err := importedFiles(from, prefixes)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	present.Ledgers = append(present.Ledgers, unimported...)
+	if order, err = a.steadyOrder(present, from); err != nil {
+		return nil, nil, nil, err
+	}
+	// The imported ledgers first, so that their new lines keep their numbers.
+	slices.SortStableFunc(order, func(x, y ledgerImport) int {
+		return btoi(prefixes[x.planned.Key] == "") - btoi(prefixes[y.planned.Key] == "")
+	})
+	return order, missing, unimported, nil
+}
+
+// importedFiles splits the imported ledgers into those with a file and those
+// whose file is gone. A gone one is read as one with no line.
+func importedFiles(from string, prefixes map[string]string) (present plan, missing []ledgerImport, err error) {
 	for _, key := range slices.Sorted(maps.Keys(prefixes)) {
 		l := &ledger{Key: key, Prefix: prefixes[key], Included: true}
 		if info, err := os.Stat(filepath.Join(from, key, "decisions.md")); errors.Is(err, fs.ErrNotExist) {
 			missing = append(missing, ledgerImport{planned: l, fresh: &ledger{}})
 		} else if err != nil {
-			return err
+			return present, nil, err
 		} else if !info.Mode().IsRegular() { // a read of a pipe blocks
-			return fmt.Errorf("the ledger %s is no regular file", filepath.Join(from, key, "decisions.md"))
+			return present, nil, fmt.Errorf("the ledger %s is no regular file", filepath.Join(from, key, "decisions.md"))
 		} else {
 			present.Ledgers = append(present.Ledgers, l)
 		}
 	}
-	// Every ledger is read before the first write.
-	order, err := a.steadyOrder(present, from)
-	if err != nil {
-		return err
-	}
-	for _, in := range append(order, missing...) {
-		res, err := a.deltaLedger(in, &out)
-		if err != nil {
-			return err
-		}
-		out.Ledgers = append(out.Ledgers, res)
-	}
-	a.logLedgers(out.Ledgers)
-	return a.printJSON(out)
+	return present, missing, nil
 }
 
 // importedLedgers maps the key of each imported ledger to the prefix of its
@@ -139,14 +182,20 @@ func (a *app) steadyOrder(p plan, from string) ([]ledgerImport, error) {
 
 // deltaLedger writes the lines of one ledger that have no import, and adds what
 // it finds to out. The counts of the result are those of the new lines, but for
-// lines, parsed, unparsed and duplicates, which are those of the file.
-func (a *app) deltaLedger(in ledgerImport, out *deltaOutput) (ledgerResult, error) {
+// lines, parsed, unparsed and duplicates, which are those of the file. A ledger
+// with isNew gets its first import, by the rules of 12.5.
+func (a *app) deltaLedger(in ledgerImport, isNew bool, out *deltaOutput) (ledgerResult, error) {
 	key, fresh := in.planned.Key, in.fresh
 	res := ledgerResult{Key: key, Prefix: in.planned.Prefix, Status: "imported", SHA: fresh.SHA, Lines: fresh.lines}
-	proj, err := a.projectOf(in.planned.Prefix)
+	if isNew && fresh.root == "" {
+		res.Status = "no_root"
+		return res, nil
+	}
+	proj, err := a.deltaProject(in, isNew)
 	if err != nil {
 		return res, err
 	}
+	res.Prefix = proj.Prefix
 	db, err := a.openImport(proj)
 	if err != nil {
 		return res, err
@@ -161,7 +210,7 @@ func (a *app) deltaLedger(in ledgerImport, out *deltaOutput) (ledgerResult, erro
 	only.accepted, only.parsed = added, fresh.parsed-(len(fresh.accepted)-len(added))
 	rows := a.rowsOf(proj, key, &only, &res)
 	res.Parsed, res.Imported = fresh.parsed, len(rows)
-	if len(rows)+len(changed) == 0 {
+	if len(rows)+len(changed) == 0 && !isNew {
 		return res, nil
 	}
 	// Before the first entry, as in the first import.
@@ -171,22 +220,50 @@ func (a *app) deltaLedger(in ledgerImport, out *deltaOutput) (ledgerResult, erro
 	if err := numberRawLines(db, key, rows); err != nil {
 		return res, err
 	}
-	if err := writeBatches(db, key, rows, false); err != nil {
+	second, err := secondLedger(db, key, isNew)
+	if err != nil {
+		return res, err
+	}
+	if err := writeBatches(db, key, rows, second); err != nil {
 		return res, err
 	}
 	if res.NoLink, err = writeLinks(db, key, rows); err != nil {
 		return res, err
 	}
+	listNewRows(out, proj.Prefix, key, rows)
+	// After the new lines, so that a new number takes none of theirs.
+	return res, a.deltaAllChanged(db, proj, changed, out)
+}
+
+// deltaProject is the project of a ledger. That of a new one is registered,
+// unless a hook did so already.
+func (a *app) deltaProject(in ledgerImport, isNew bool) (store.Project, error) {
+	if isNew {
+		return a.registerProject(in.root, in.planned.Prefix)
+	}
+	return a.projectOf(in.planned.Prefix)
+}
+
+// secondLedger reports a new ledger whose project file holds the import of
+// another one: it gets new numbers (12.5).
+func secondLedger(db *sql.DB, key string, isNew bool) (second bool, err error) {
+	if !isNew {
+		return false, nil
+	}
+	err = db.QueryRow("SELECT EXISTS (SELECT 1 FROM import_map WHERE ledger_key <> ?)", key).Scan(&second)
+	return second, err
+}
+
+// listNewRows adds to out the new rules and the lines that got another number.
+func listNewRows(out *deltaOutput, prefix, key string, rows []entryRow) {
 	for _, r := range rows {
 		if r.kind == "rule" {
 			out.NewRules = append(out.NewRules, r.id)
 		}
-		if r.id != fmt.Sprintf("%s-D%d", proj.Prefix, r.num) {
+		if r.id != fmt.Sprintf("%s-D%d", prefix, r.num) {
 			out.NumberTaken = append(out.NumberTaken, deltaLine{key, fmt.Sprintf("D%d", r.num), r.id})
 		}
 	}
-	// After the new lines, so that a new number takes none of theirs.
-	return res, a.deltaAllChanged(db, proj, changed, out)
 }
 
 // deltaAllChanged applies the changed lines of one ledger and adds to out those
