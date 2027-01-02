@@ -435,7 +435,7 @@ func TestR_pa_169_InstallAndSwitchRunAgain(t *testing.T) {
 }
 
 func TestR_pa_169_AChangeDuringTheRunIsNotLost(t *testing.T) {
-	x := ulSetup(t).xwEnv
+	x := ubSwitched(t, ubSettings)
 	theirs := ""
 	sfStop(t, func(after string) error {
 		if after == "uninstall temp" && theirs == "" {
