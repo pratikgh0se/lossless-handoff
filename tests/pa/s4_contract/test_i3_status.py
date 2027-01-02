@@ -13,8 +13,8 @@ D_LINES = ["- D1 [2026-11-01] [decision] only a decision | why: d1",
 
 P4_CASES = [["migrate", "review", "--proposals"], ["migrate", "fable-pass"],
             ["migrate", "fable-pass", "--confirm", "01JX"], ["migrate", "rollback"],
-            ["migrate", "rollback", "--confirm", "01JX", "--purge"], ["install", "--switch"],
-            ["install", "--switch", "--confirm", "01JX"], ["install", "--capture", "--switch"],
+            ["migrate", "rollback", "--confirm", "01JX", "--purge"],
+            ["install", "--switch", "--confirm", "01JX"],
             ["uninstall", "--purge"], ["uninstall", "--remove-md"], ["uninstall", "--from-backup", "--purge"]]
 
 
@@ -78,6 +78,10 @@ def test_i3_c3d_not_built():
                 r = env.run(args)
                 ck(r.rc == 1)
                 ck(r.obj() == {"status": "refused", "reason": "not_built"})
+            r = env.run(["install", "--switch"])
+            ck(r.rc == 1 and r.obj() == {"status": "refused", "reason": "wrong_stage"})
+            r = env.run(["install", "--capture", "--switch"])
+            ck(r.rc == 2 and r.out.strip() == "")
             ck(env.row_dump() == rows)
             ck(read_bytes(env.settings) == settings)
             ck(tree_dump(env.backups) == b and tree_dump(os.path.join(env.pa_home, "migrate")) == m)

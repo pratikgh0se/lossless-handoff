@@ -191,7 +191,7 @@ Before the update of the two test files, one full run of every released suite on
 
 The released tests `test_i3_c3b_status_after` and `test_i3_c3c_active_project` (S4 clauses C3-B, C3-C) expect `rules_total` 3 and the prefix of the project with rules in `active_projects_unreviewed`. After step 1 they pass only with F28-H3 (a held rule counts), so they hold the builder to it.
 
-The released test `test_i3_c3d_not_built` requires `not_built` for `pa migrate rollback` and `pa install --switch`. So this work builds none of them.
+The released test `test_i3_c3d_not_built` requires `not_built` for `pa migrate rollback`. So this work does not build it.
 
 The prototype had the three steps together. The steps were not measured one by one.
 
@@ -200,7 +200,7 @@ One full run of the released tests took 614 s on that loaded machine (102 s on a
 ## 5. Not tested (no hidden test), with the open questions
 
 - **"Rollback with its 15.3 confirmation clears the latch"** (design): not a goal of this work any more (ruling of the coordinator). `pa migrate rollback` is `not_built` in this binary (P4), and the released test `test_i3_c3d_not_built` requires that refusal. F28-M6 gives the rule for the stage that builds rollback, and P3-H checks what this work claims: the latch is gone with the store files from before the import.
-- **"The 12.4 review answer activates a held row"** and **"the switch delta import follows the same rule"** (design): rules for later stages only, not goals of this work (ruling of the coordinator). `pa install --switch` is `not_built` (P4). F28-H5 gives the rule; no test. `unreviewed_rules` is a refusal of the switch; P1-C checks the numbers of `pa migrate status` that it will use.
+- **"The 12.4 review answer activates a held row"** and **"the switch delta import follows the same rule"** (design): rules for later stages only, not goals of this work (ruling of the coordinator). F28-H5 gives the rule; no test. `unreviewed_rules` is a refusal of the switch; P1-C checks the numbers of `pa migrate status` that it will use.
 - **F28-U1 with another spelling of the same folder**: a `PA_CLAUDE_HOME` that names the folder of the install through a link or with other letter case. The compare is on the string, so such a run refuses; the owner runs uninstall with the environment of the install. No test.
 - **F28-U4**: a forged `settings_sha256_after`, `command_sha256`, `pa`, `added` or `created` with honest paths. Not checked by this work; no test.
 - **F28-U6**: a link in a folder name above C is not checked (D33): on macOS every temp folder lies under the link `/var`, and the owner's home can lie under a link. No test. Also no test: one of the four paths that becomes a link between the check and the write. That `pa install --capture` still writes through a linked `settings.json` is the released rule (C5-G (3)) and is not changed here; the owner then needs a regular file there before `pa uninstall`.
@@ -231,7 +231,7 @@ The text below is copied. Part 1 changes it only where section "If Part 1 and Pa
 - P1 (refusal). A refused command prints exactly one JSON object on stdout with `"status":"refused"` and `"reason":"<word>"` and exits 1. Other keys are present only where a ruling names them. A usage error (unknown flag, missing or contradicting flags) exits 2 with empty stdout. The exit codes of G.1 stay.
 - P2 (`<ts>` in a file name) = now as `YYYYMMDDTHHMMSSZ` (with `PA_NOW=2026-12-02T10:00:00Z`: `20261202T100000Z`). If a backup name of P6 or P20 exists already, the first free of `-2`, `-3`, … is added before the extension of a file or at the end of a folder name. No backup file is ever overwritten.
 - P3 (`backups/`). `PA_HOME/backups/` and every folder in it have mode 0700; every file in it has mode 0600.
-- P4 (later stages). Each of these refuses with reason `not_built` (P1) and changes no file other than `logs/events.jsonl`. The rule holds for every argument set that has one of these commands or flags, also together with a built flag (`pa install --capture --switch` and `pa uninstall --from-backup --purge` refuse `not_built`; they are not usage errors): `pa migrate review --proposals`, `pa migrate fable-pass`, `pa migrate rollback`, `pa install --switch`, `pa uninstall --purge`, `pa uninstall --remove-md`. The `not_built` check comes before every other check of the command. The S4 commands create no `operation` question.
+- P4 (later stages). Each of these refuses with reason `not_built` (P1) and changes no file other than `logs/events.jsonl`. The rule holds for every argument set that has one of these commands or flags, also together with a built flag (`pa uninstall --from-backup --purge` refuses `not_built`; it is not a usage error): `pa migrate review --proposals`, `pa migrate fable-pass`, `pa migrate rollback`, `pa install --switch --confirm <qid>`, `pa uninstall --purge`, `pa uninstall --remove-md`. The `not_built` check comes before every other check of the command. `pa install --switch` is built (S9): with no finished migrate run or with no `install.json` it refuses `wrong_stage`, and `pa install --capture --switch` is a usage error (exit 2). The S4 commands create no `operation` question.
 - P5 (logs). New log events (Appendix D form): `migrate` (P13), `doctor` (`ok`, `failed` = array of check names), `install` (`mode`, `dry_run`, `status`, `added` = count), `uninstall` (`from_backup`, `status`, `removed` = count). No log line holds entry text, a quote or the content of `settings.json`.
 
 ### 2.3 New in S4: migrate
@@ -296,7 +296,7 @@ The text below is copied. Part 1 changes it only where section "If Part 1 and Pa
 
 ### 2.5 New in S4: install and uninstall
 
-- P19 (`pa install`). Forms: `pa install --capture [--dry-run]`; `pa install --switch …` (P4). No mode flag: exit 2. `--capture` together with `--switch`: `not_built` (P4), exit 1. Checks of `--capture`, in this order; the first that fails refuses (P1) and nothing is written outside `logs/`:
+- P19 (`pa install`). Forms: `pa install --capture [--dry-run]`; `pa install --switch …` (P4). No mode flag: exit 2. `--capture` together with `--switch`: a usage error (P4), exit 2. Checks of `--capture`, in this order; the first that fails refuses (P1) and nothing is written outside `logs/`:
   1. `wrong_stage`: no finished migrate run (P14).
   2. `bad_path`: P, the absolute path of the running binary, has a char outside `[A-Za-z0-9_.+/-]`, or its base name is not `pa`.
   3. `command_exists`: `PA_CLAUDE_HOME/commands/pa.md` exists and its bytes are not the P22 text.
