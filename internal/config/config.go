@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 )
 
 var defaults = map[string]any{
@@ -43,18 +45,25 @@ func Ensure(home string) error {
 	return nil
 }
 
-// SetCapture writes mode "capture" to config.json (15.2). The other keys of a
-// file that holds a JSON object stay. A file that cannot be read as one is
-// written again with the defaults.
-func SetCapture(home string) error {
-	var value any = defaults // its mode is capture
+// SetCapture writes mode "capture" to config.json (15.2).
+func SetCapture(home string) error { return setMode(home, "capture") }
+
+// SetLive writes mode "live" to config.json (15.2 step 5).
+func SetLive(home string) error { return setMode(home, "live") }
+
+// setMode writes the mode. The other keys of a file that holds a JSON object
+// stay. A file that cannot be read as one is written again with the defaults.
+func setMode(home, mode string) error {
+	value := maps.Clone(defaults)
+	value["mode"] = mode
+	var out any = value
 	var all map[string]json.RawMessage
 	path := filepath.Join(home, "config.json")
 	if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &all) == nil && all != nil {
-		all["mode"] = json.RawMessage(`"capture"`)
-		value = all
+		all["mode"] = json.RawMessage(strconv.Quote(mode))
+		out = all
 	}
-	tmp, err := writeTemp(home, value)
+	tmp, err := writeTemp(home, out)
 	if err != nil {
 		return err
 	}

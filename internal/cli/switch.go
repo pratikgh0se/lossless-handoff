@@ -1,8 +1,8 @@
 package cli
 
-// `pa install --switch` (LLD 15.2 step 5): the operation question and the dry
-// run. Neither one changes a setting or the mode. The run with --confirm is not
-// built yet.
+// `pa install --switch` (LLD 15.2 step 5): the operation question, the dry run
+// and the checks that they share with the run of switchrun.go. Neither the
+// question nor the dry run changes a setting or the mode.
 
 import (
 	"encoding/json"
@@ -50,7 +50,7 @@ func (a *app) switchCmd(args []string) error {
 	flags := flag.NewFlagSet("install", flag.ContinueOnError)
 	sw := flags.Bool("switch", false, "")
 	dry := flags.Bool("dry-run", false, "")
-	flags.String("confirm", "", "")
+	qid := flags.String("confirm", "", "")
 	rest, err := parse(flags, args)
 	confirm := false
 	flags.Visit(func(f *flag.Flag) { confirm = confirm || f.Name == "confirm" })
@@ -58,16 +58,12 @@ func (a *app) switchCmd(args []string) error {
 		return usageError("usage: pa install --switch [--dry-run | --confirm <qid>]")
 	}
 	if confirm {
-		if os.Getenv("CLAUDECODE") == "1" || os.Getenv("CLAUDE_CODE_SESSION_ID") != "" {
-			a.logEvent("guard_deny", map[string]any{"rule": "migrate_in_chat"})
-			return a.refuse("in_chat", nil)
-		}
-		return a.refuse("not_built", nil)
-	}
-	if err := a.checkSwitchStage(); err != nil {
-		return err
+		return a.confirmSwitch(*qid)
 	}
 	if *dry {
+		if err := a.checkSwitchStage(); err != nil {
+			return err
+		}
 		return a.switchDryRun()
 	}
 	return a.askSwitch()
@@ -88,18 +84,30 @@ func (a *app) checkSwitchStage() error {
 	return nil
 }
 
-// checkSwitchReady refuses with the first part of the 12.4 switch condition that
-// is false, after an open rollback.
-func (a *app) checkSwitchReady() error {
+// checkSwitchReady holds the checks that the question and both rounds of a
+// confirmed run share, in the order of 15.2 step 5 (a): the stage, an open
+// rollback, a chat (only for a confirmed run) and the 12.4 switch condition.
+// news holds the projects for which the delta of the run brought something new.
+func (a *app) checkSwitchReady(confirmed bool, news []string) error {
+	if err := a.checkSwitchStage(); err != nil {
+		return err
+	}
 	if _, err := os.Lstat(a.rollbackRecordPath()); err == nil {
 		return a.refuse("rollback_open", nil)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	if confirmed && (os.Getenv("CLAUDECODE") == "1" || os.Getenv("CLAUDE_CODE_SESSION_ID") != "") {
+		a.logEvent("guard_deny", map[string]any{"rule": "migrate_in_chat"})
+		return a.refuse("in_chat", nil)
+	}
 	_, _, unreviewed, err := a.reviewCounts()
 	if err != nil {
 		return err
 	}
+	unreviewed = append(unreviewed, news...)
+	slices.Sort(unreviewed)
+	unreviewed = slices.Compact(unreviewed)
 	if len(unreviewed) > 0 {
 		return a.refuse("unreviewed_rules", map[string]any{"projects": unreviewed})
 	}
@@ -113,25 +121,34 @@ func (a *app) checkSwitchReady() error {
 // askSwitch asks the operation question of the switch (15.3). It names the
 // number of 0.25 hook entries and of md files.
 func (a *app) askSwitch() error {
-	if err := a.checkSwitchReady(); err != nil {
+	if err := a.checkSwitchReady(false, nil); err != nil {
 		return err
 	}
-	_, data, err := readSettings()
+	op, entries, files, err := a.switchOp()
 	if err != nil {
 		return err
+	}
+	return a.askOperation(op, fmt.Sprintf("switch to live: Plot Armor starts to give the rules, and 0.25 stops. "+
+		"The number of 0.25 hook entries that go out of settings.json: %d. The number of md files that get the "+
+		"critical rules: %d.", entries, files))
+}
+
+// switchOp is the op text of the switch with its two numbers, made from the
+// present files.
+func (a *app) switchOp() (op string, entries, files int, err error) {
+	_, data, err := readSettings()
+	if err != nil {
+		return "", 0, 0, err
 	}
 	p, err := switchSettings(data, "")
 	if err != nil {
-		return err
+		return "", 0, 0, err
 	}
-	files, err := a.mdFiles()
+	md, err := a.mdFiles()
 	if err != nil {
-		return err
+		return "", 0, 0, err
 	}
-	return a.askOperation(fmt.Sprintf("switch entries:%d files:%d", p.removed, len(files)),
-		fmt.Sprintf("switch to live: Plot Armor starts to give the rules, and 0.25 stops. The number of 0.25 hook "+
-			"entries that go out of settings.json: %d. The number of md files that get the critical rules: %d.",
-			p.removed, len(files)))
+	return fmt.Sprintf("switch entries:%d files:%d", len(p.removed), len(md)), len(p.removed), len(md), nil
 }
 
 // switchDryRun prints what the switch would do and writes nothing.
@@ -182,8 +199,8 @@ func readSettings() (path string, data []byte, err error) {
 // switchText is settings.json before and after the switch, both in canonical form.
 type switchText struct {
 	before, after string
-	removed       int    // the 0.25 hook entries that go out
-	statusLine    string // statusSet or statusForeign
+	removed       []oldEntry // the 0.25 hook entries that go out
+	statusLine    string     // statusSet or statusForeign
 }
 
 // switchSettings makes the text of settings.json after the switch: the 0.25
@@ -206,26 +223,36 @@ func switchSettings(data []byte, pa string) (p switchText, err error) {
 	return p, nil
 }
 
+// oldEntry is one hook entry of 0.25 with what is needed to put it back.
+type oldEntry struct {
+	Event   string          `json:"event"`
+	Matcher any             `json:"matcher"` // null for a group with no matcher
+	Handler json.RawMessage `json:"handler"`
+}
+
 // dropOldHooks takes the 0.25 handlers out of the hooks of root and returns
-// their number. A group that gets empty by this goes out.
-func dropOldHooks(root *omap) (removed int, err error) {
+// them. A group that gets empty by this goes out.
+func dropOldHooks(root *omap) (removed []oldEntry, err error) {
 	v, ok := root.get("hooks")
 	if !ok {
-		return 0, nil
+		return nil, nil
 	}
 	hooks, ok := v.(*omap)
 	if !ok {
-		return 0, errors.New("settings.json: hooks is not an object")
+		return nil, errors.New("settings.json: hooks is not an object")
 	}
 	for _, event := range hooks.keys {
 		groups, ok := hooks.vals[event].([]any)
 		if !ok {
-			return 0, fmt.Errorf("settings.json: hooks.%s is not a list", event)
+			return nil, fmt.Errorf("settings.json: hooks.%s is not a list", event)
 		}
 		kept := []any{}
 		for _, group := range groups {
-			n, empty := dropFromGroup(group)
-			removed += n
+			dropped, empty := dropFromGroup(group)
+			for _, h := range dropped {
+				removed = append(removed, oldEntry{Event: event, Matcher: group.(*omap).vals["matcher"],
+					Handler: json.RawMessage(canonical(h))})
+			}
 			if !empty {
 				kept = append(kept, group)
 			}
@@ -235,31 +262,34 @@ func dropOldHooks(root *omap) (removed int, err error) {
 	return removed, nil
 }
 
-// dropFromGroup takes the 0.25 handlers out of one group. empty reports a group
-// that lost its last handler by this.
-func dropFromGroup(group any) (removed int, empty bool) {
+// dropFromGroup takes the 0.25 handlers out of one group and returns them. empty
+// reports a group that lost its last handler by this.
+func dropFromGroup(group any) (dropped []any, empty bool) {
 	g, ok := group.(*omap)
 	if !ok {
-		return 0, false
+		return nil, false
 	}
 	v, _ := g.get("hooks")
 	handlers, ok := v.([]any)
 	if !ok {
-		return 0, false
+		return nil, false
 	}
-	kept := slices.DeleteFunc(slices.Clone(handlers), func(h any) bool {
-		m, ok := h.(*omap)
-		if !ok {
-			return false
+	kept := []any{}
+	for _, h := range handlers {
+		command := ""
+		if m, ok := h.(*omap); ok {
+			command, _ = m.vals["command"].(string)
 		}
-		command, _ := m.vals["command"].(string)
-		return isOldHook(command)
-	})
-	removed = len(handlers) - len(kept)
-	if removed > 0 {
+		if isOldHook(command) {
+			dropped = append(dropped, h)
+		} else {
+			kept = append(kept, h)
+		}
+	}
+	if len(dropped) > 0 {
 		g.set("hooks", kept)
 	}
-	return removed, removed > 0 && len(kept) == 0
+	return dropped, len(dropped) > 0 && len(kept) == 0
 }
 
 // setStatusLine sets the status line command if root has no statusLine. One of
