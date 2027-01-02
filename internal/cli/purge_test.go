@@ -93,3 +93,21 @@ func TestR_pa_170_PurgeFollowsNoLink(t *testing.T) {
 		})
 	}
 }
+
+// A folder of the same second holds the sets of another purge. Without a place
+// for the night sets, no store file may go.
+func TestR_pa_170_PurgeDeletesNothingWhenTheSetsCannotMove(t *testing.T) {
+	a := pgApp(t)
+	old := filepath.Join(a.home, "backups", "purged-20261202T100000Z")
+	if err := os.Mkdir(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s9Write(t, filepath.Join(old, "other.db"), "other")
+	before := pgFiles(t, a)
+	if err := a.purgeStores(); err == nil {
+		t.Fatal("no error")
+	}
+	if got := pgFiles(t, a); !reflect.DeepEqual(got, before) {
+		t.Fatalf("%v, before %v", got, before)
+	}
+}
