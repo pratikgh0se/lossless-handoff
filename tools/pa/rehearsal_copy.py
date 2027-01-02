@@ -12,9 +12,19 @@ import sys
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# Each column of a store file that holds a path.
-PATH_COLUMNS = (('projects', 'root'), ('sessions', 'cwd'), ('sessions', 'transcript'), ('scan_cursors', 'path'),
-                ('md_files', 'path'))
+# Each column of a store file that holds a path: the table, its read and its write.
+PATH_COLUMNS = (
+    ('projects', 'SELECT rowid, root FROM projects',
+     'UPDATE projects SET root = ? WHERE rowid = ?'),
+    ('sessions', 'SELECT rowid, cwd FROM sessions',
+     'UPDATE sessions SET cwd = ? WHERE rowid = ?'),
+    ('sessions', 'SELECT rowid, transcript FROM sessions',
+     'UPDATE sessions SET transcript = ? WHERE rowid = ?'),
+    ('scan_cursors', 'SELECT rowid, path FROM scan_cursors',
+     'UPDATE scan_cursors SET path = ? WHERE rowid = ?'),
+    ('md_files', 'SELECT rowid, path FROM md_files',
+     'UPDATE md_files SET path = ? WHERE rowid = ?'),
+)
 MD_NAMES = ('CLAUDE.md', 'CLAUDE.local.md')
 HEADER = '# Project decisions: '
 NO_PATH_KEYS = ('status_compose', 'gate2_checker')  # commands of config.json that pa can run
@@ -366,12 +376,12 @@ def visit(copy, change):
 def visit_database(path, change):
     with contextlib.closing(sqlite3.connect(path)) as db, db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        for table, column in PATH_COLUMNS:
+        for table, get, put in PATH_COLUMNS:
             if table not in tables:
                 continue
-            for row, value in db.execute(f'SELECT rowid, {column} FROM {table}').fetchall():
+            for row, value in db.execute(get).fetchall():
                 if isinstance(value, str) and value.startswith('/') and (new := change(value)) != value:
-                    db.execute(f'UPDATE {table} SET {column} = ? WHERE rowid = ?', (new, row))
+                    db.execute(put, (new, row))
 
 
 def walk(value, change, key=None):
