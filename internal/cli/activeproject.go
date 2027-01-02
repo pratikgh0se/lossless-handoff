@@ -112,8 +112,9 @@ func (s *activity) chats(dir string, since time.Time) {
 	}
 }
 
-// chat reads the file at path up to the first typed record of the owner that
-// makes a known project active.
+// chat reads the file at path and marks the project of each typed record of the
+// owner, because one chat can work in more than one project. It stops when all
+// projects are active.
 func (s *activity) chat(path string) {
 	f, err := openTranscript(path)
 	if err != nil {
@@ -131,18 +132,21 @@ func (s *activity) chat(path string) {
 		if err != nil {
 			return // a line with no end is still being written
 		}
-		if !long && s.typedIn(line) {
-			return
+		if !long {
+			s.markTyped(line)
+			if len(s.active) == len(s.roots) {
+				return
+			}
 		}
 		long = false
 	}
 }
 
-// typedIn reports a line that is a typed record of the owner from an
-// interactive entry point in a known project, and marks that project active.
-func (s *activity) typedIn(line []byte) bool {
+// markTyped marks a known project active when line is a typed record of the
+// owner in it from an interactive entry point.
+func (s *activity) markTyped(line []byte) {
 	if !bytes.Contains(line, []byte(`"human"`)) { // parse only these
-		return false
+		return
 	}
 	var r struct {
 		Type, Cwd, Entrypoint string
@@ -151,11 +155,11 @@ func (s *activity) typedIn(line []byte) bool {
 	}
 	if json.Unmarshal(line, &r) != nil || r.Type != "user" || r.IsSidechain || r.Origin.Kind != "human" ||
 		!slices.Contains(s.entrypoints, r.Entrypoint) || !filepath.IsAbs(r.Cwd) {
-		return false
+		return
 	}
 	// A tool result, a meta record or a wrapper text gives no user message.
 	if !slices.ContainsFunc(owner.Messages(line), func(m owner.Message) bool { return m.Role == "user" }) {
-		return false
+		return
 	}
 	root, seen := s.cwds[r.Cwd]
 	if !seen {
@@ -164,9 +168,7 @@ func (s *activity) typedIn(line []byte) bool {
 		}
 		s.cwds[r.Cwd] = root
 	}
-	if _, known := s.roots[root]; !known {
-		return false
+	if _, known := s.roots[root]; known {
+		s.active[root] = true
 	}
-	s.active[root] = true
-	return true
 }

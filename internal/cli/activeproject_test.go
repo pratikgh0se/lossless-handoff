@@ -91,6 +91,16 @@ func TestR_pa_153_AChatFromBeforeTheInstallMakesItsProjectActive(t *testing.T) {
 	apWant(t, e, e.root)
 }
 
+func TestR_pa_153_AChatInTwoProjectsMakesBothActive(t *testing.T) {
+	e := f28Setup(t)
+	other := nRoot(t, e, "other")
+	s9Ledger(t, "o-key", other, s9Line(1, "one"))
+	apChat(t, apFile(e, "a.jsonl"), apRecord(t, e.root, nil)+apRecord(t, e.root, nil)+apRecord(t, other, nil), time.Hour)
+	want := []string{e.root, other}
+	slices.Sort(want)
+	apWant(t, e, want...)
+}
+
 func TestR_pa_153_AChatThatDoesNotCount(t *testing.T) {
 	result := []any{map[string]any{"type": "tool_result", "content": "ok"}}
 	for name, change := range map[string]map[string]any{
