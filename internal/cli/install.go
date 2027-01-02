@@ -365,8 +365,8 @@ func (a *app) installRecord(f installFiles, launchdState any) ([]byte, error) {
 
 // install is `pa install --capture [--dry-run]` (P19 to P24).
 func (a *app) install(args []string) error {
-	if ok, err := a.notBuilt(args, "--switch"); ok {
-		return err
+	if isSwitch(args) {
+		return a.switchCmd(args)
 	}
 	dry, err := parseInstallArgs(args)
 	if err != nil {

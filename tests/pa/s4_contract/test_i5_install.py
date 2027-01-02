@@ -39,7 +39,7 @@ def test_i5_c5a_refusals():
         usage = env.run(["install"])
         ck(usage.rc == 2 and usage.out.strip() == "")
         sw = env.run(["install", "--capture", "--switch"])
-        ck(sw.rc == 1 and sw.obj() == {"status": "refused", "reason": "not_built"})
+        ck(sw.rc == 2 and sw.out.strip() == "")
         # (1) wrong_stage: no plan, then a plan alone
         before = state_snap(env)
         for flags in ([], ["--dry-run"]):

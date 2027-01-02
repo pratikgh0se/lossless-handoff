@@ -9,7 +9,7 @@ import unittest
 
 from pa_harness import NOW, PaCase
 
-LATER = (("migrate", "fable-pass"), ("migrate", "rollback"), ("install", "--switch"),
+LATER = (("migrate", "fable-pass"), ("migrate", "rollback"),
          ("uninstall", "--purge"), ("uninstall", "--remove-md"))
 
 SAMPLE = """# Project decisions: /Users/o/r
@@ -97,6 +97,7 @@ class S4Step3Example(S4Case):
         for args in LATER:
             code, got = self.pa_json(*args)
             self.assertEqual((code, got), (1, {"status": "refused", "reason": "not_built"}), " ".join(args))
+        self.assertEqual(self.pa_json("install", "--switch"), (1, {"status": "refused", "reason": "wrong_stage"}))
         self.assertEqual(read(self.settings), b'{"model": "opus"}\n')
         self.assertEqual(self.rows(self.common_db(), "SELECT count(*) AS n FROM questions"), [{"n": 0}])
         self.assertFalse(os.path.exists(os.path.join(self.home, "backups")))
