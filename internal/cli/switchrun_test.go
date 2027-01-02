@@ -57,6 +57,8 @@ func xwAsk(t *testing.T, x xwEnv) string {
 	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || got.Ask.ID == "" {
 		t.Fatalf("ask: exit %d %s", code, out)
 	}
+	rbExec(t, store.Path(x.home, "common"), `INSERT OR IGNORE INTO owner_inputs (source_id, sid, chain, kind, words, text_sha, ts)
+		VALUES ('src-1', 's', 's', 'popup', 'Proceed', 'x', ?)`, xwAnswered)
 	rbExec(t, store.Path(x.home, "common"), `UPDATE questions SET status = 'answered', answer = 'Proceed',
 		answer_source = 'src-1', answered_at = ? WHERE id = ?`, xwAnswered, got.Ask.ID)
 	return got.Ask.ID
@@ -154,8 +156,10 @@ func TestR_pa_162_AnAnswerThatDoesNotFitIsRefused(t *testing.T) {
 	for name, change := range map[string]string{
 		"other choice": "UPDATE questions SET answer = 'Do not proceed' WHERE id = ?",
 		"not answered": "UPDATE questions SET status = 'pending' WHERE id = ?",
-		"30 minutes":   "UPDATE questions SET answered_at = '2026-12-02T09:30:00.000Z' WHERE id = ?",
-		"other op":     "UPDATE questions SET op = 'switch entries:1 files:0' WHERE id = ?",
+		"old pick": "UPDATE owner_inputs SET ts = '2026-12-02T09:30:00.000Z' " +
+			"WHERE source_id = (SELECT answer_source FROM questions WHERE id = ?)",
+		"30 minutes": "UPDATE questions SET answered_at = '2026-12-02T09:30:00.000Z' WHERE id = ?",
+		"other op":   "UPDATE questions SET op = 'switch entries:1 files:0' WHERE id = ?",
 	} {
 		t.Run(name, func(t *testing.T) {
 			x := xwSetup(t)
