@@ -92,7 +92,8 @@ func quote(s string) string {
 	enc.SetEscapeHTML(false)
 	enc.Encode(s)
 	out := strings.TrimSuffix(buf.String(), "\n")
-	return strings.NewReplacer(`\u2028`, "\u2028", `\u2029`, "\u2029").Replace(out)
+	// An escaped backslash is taken first, so that the text \u2028 stays a text.
+	return strings.NewReplacer(`\\`, `\\`, `\u2028`, "\u2028", `\u2029`, "\u2029").Replace(out)
 }
 
 func writeCanonical(sb *strings.Builder, v any, indent string) {

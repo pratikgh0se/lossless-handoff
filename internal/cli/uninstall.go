@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,10 @@ type installRec struct {
 	} `json:"created"`
 	CommandFile   lenient `json:"command_file"`
 	CommandSHA256 string  `json:"command_sha256"`
+	// Of a switch (15.2 step 5 d); uninstallback.go reads them.
+	State      lenient         `json:"state"`
+	Old        json.RawMessage `json:"old_entries"`
+	LineBefore json.RawMessage `json:"status_line_before"`
 }
 
 // lenient is a string field that stays empty when the JSON value is not a string,
@@ -127,6 +132,11 @@ func (a *app) uninstall(args []string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := a.lockSwitch()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	rec, err := a.loadInstall()
 	if err != nil {
 		return err
@@ -138,21 +148,18 @@ func (a *app) uninstall(args []string) error {
 	if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
 		return readErr
 	}
-	var backup []byte
-	if fromBackup {
-		if backup, err = a.checkBackup(&rec, current, readErr); err != nil {
-			return err
-		}
-	}
-	after, removed, missing, err := newSettings(fromBackup, backup, current, &rec)
+	after, removed, missing, added, err := a.newSettings(fromBackup, current, readErr, &rec)
 	if err != nil {
 		return err
 	}
 	diff := unifiedDiff(string(current), after, "settings.json", "settings.json (after)")
-	if readErr == nil && after != string(current) {
-		if err := writeSettings(string(rec.Settings), after); err != nil {
-			return err
-		}
+	// A missing settings.json is made only for the 0.25 entries that go back.
+	write := (readErr == nil || added > 0) && after != string(current)
+	err = writeUninstalled(string(rec.Settings), after, write, func() error { return sameFile(string(rec.Settings), current, readErr) })
+	if errors.Is(err, errMoved) {
+		return a.refuse("settings_changed", nil)
+	} else if err != nil {
+		return err
 	}
 	commandFile, launchd, err := a.finishUninstall(&rec)
 	if err != nil {
@@ -165,18 +172,53 @@ func (a *app) uninstall(args []string) error {
 		"restart_list": a.restartList(uninstallReason)})
 }
 
+// sameFile gives errMoved if another program changed path after the read that
+// gave data and readErr.
+func sameFile(path string, data []byte, readErr error) error {
+	if err := switchStop("uninstall temp"); err != nil {
+		return err
+	}
+	now, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if (err == nil) != (readErr == nil) || !bytes.Equal(now, data) {
+		return errMoved
+	}
+	return nil
+}
+
+// writeUninstalled is the one write of settings.json of an uninstall.
+func writeUninstalled(settings, after string, write bool, check func() error) error {
+	if write {
+		if err := writeSettings(settings, after, check); err != nil {
+			return err
+		}
+	}
+	return switchStop("uninstall settings")
+}
+
 // finishUninstall sets the mode capture, removes the command file, unloads the
 // nightly job when it is on, and removes install.json, in this order.
 func (a *app) finishUninstall(rec *installRec) (string, map[string]any, error) {
 	if err := config.SetCapture(a.home); err != nil {
 		return "", nil, err
 	}
+	if err := switchStop("uninstall mode"); err != nil {
+		return "", nil, err
+	}
 	commandFile, err := removeCommandFile(rec)
 	if err != nil {
 		return "", nil, err
 	}
+	if err := switchStop("uninstall command"); err != nil {
+		return "", nil, err
+	}
 	launchd, err := unloadIfEnabled()
 	if err != nil {
+		return "", nil, err
+	}
+	if err := switchStop("uninstall launchd"); err != nil {
 		return "", nil, err
 	}
 	return commandFile, launchd, os.Remove(filepath.Join(a.home, "install.json"))
@@ -206,7 +248,8 @@ func (a *app) loadInstall() (installRec, error) {
 }
 
 // checkBackup reads the backup for --from-backup. It refuses when the backup
-// is missing or when settings.json changed after the install.
+// is missing, when settings.json changed after the install, or when the backup
+// lacks the 0.25 entries that a switch took out.
 func (a *app) checkBackup(rec *installRec, current []byte, readErr error) ([]byte, error) {
 	var backup []byte
 	var err error
@@ -219,19 +262,25 @@ func (a *app) checkBackup(rec *installRec, current []byte, readErr error) ([]byt
 	} else if err != nil {
 		return nil, err
 	}
-	if readErr != nil || sha256Hex(current) != rec.After {
+	if readErr != nil || sha256Hex(current) != rec.After || losesOld(rec, backup) {
 		return nil, a.refuse("settings_changed", map[string]any{
 			"diff": unifiedDiff(string(backup), string(current), "settings.json", "settings.json (after)")})
 	}
 	return backup, nil
 }
 
-// newSettings returns the new settings text, the entries removed and the entries missing.
-func newSettings(fromBackup bool, backup, current []byte, rec *installRec) (string, []map[string]any, []map[string]any, error) {
+// newSettings returns the new settings text, the entries removed, the entries
+// missing and, with no flag, how many 0.25 entries went back.
+func (a *app) newSettings(fromBackup bool, current []byte, readErr error, rec *installRec) (after string,
+	removed, missing []map[string]any, added int, err error) {
 	if fromBackup {
-		return string(backup), rec.Added, []map[string]any{}, nil
+		backup, err := a.checkBackup(rec, current, readErr)
+		return string(backup), rec.Added, []map[string]any{}, 0, err
 	}
-	return removeHooks(current, rec)
+	if after, removed, missing, err = removeHooks(current, rec); err == nil {
+		after, added, err = a.putBack(after, rec)
+	}
+	return after, removed, missing, added, err
 }
 
 // removeCommandFile removes the pa command file when it is unchanged.
