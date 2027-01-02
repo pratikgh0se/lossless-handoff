@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 )
 
 // deliveryFixture is a chat "c" with the session "s" and its transcript path.
@@ -88,6 +90,55 @@ func TestR_pa_151_ReceiptsOfTheLast24Hours(t *testing.T) {
 	deliveryReceipt(t, home, "new", "2026-12-02T09:00:00.000Z", "c")
 	if got, want := deliveryLines(t, home), "[edge false new false]"; got != want {
 		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
+// A receipt with no record yet is looked at again when its 60 seconds are over.
+func TestR_pa_151_EachReceiptGetsOneLine(t *testing.T) {
+	home, transcript := deliveryFixture(t)
+	deliveryReceipt(t, home, "early", "2026-12-02T09:00:00.000Z", "c")
+	deliveryReceipt(t, home, "full", "2026-12-02T09:59:00.000Z", "c")
+	deliveryReceipt(t, home, "slow", "2026-12-02T09:59:20.000Z", "c")
+	deliveryReceipt(t, home, "quick", "2026-12-02T09:59:50.000Z", "c")
+	deliveryReceipt(t, home, "lost", "2026-12-02T09:59:55.000Z", "c")
+	records := deliveredLine("SessionStart", "2026-12-02T09:59:51.000Z", "quick")
+	write := func() {
+		t.Helper()
+		if err := os.WriteFile(transcript, []byte(records), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	var slept []time.Duration
+	sleep := deliverySleep
+	t.Cleanup(func() { deliverySleep = sleep })
+	deliverySleep = func(_ *app, d time.Duration) {
+		slept = append(slept, d)
+		records += deliveredLine("SessionStart", "2026-12-02T10:00:15.000Z", "slow")
+		write()
+	}
+	want := "early false full false quick true slow true lost false"
+	if got := deliveryLines(t, home); got != "["+want+"]" {
+		t.Errorf("first run: got %s, want [%s]", got, want)
+	}
+	// A second run adds the line of a receipt that came from the spool, and no other.
+	deliveryReceipt(t, home, "spooled", "2026-12-02T08:00:00.000Z", "c")
+	t.Setenv("PA_NOW", "2026-12-02T10:05:00Z")
+	want += " spooled false"
+	if got := deliveryLines(t, home); got != "["+want+"]" {
+		t.Errorf("second run: got %s, want [%s]", got, want)
+	}
+	// After a change of the log file, the lines stand in the older one.
+	log := filepath.Join(home, "logs", "events.jsonl")
+	if err := os.Rename(log, log+".1"); err != nil {
+		t.Fatal(err)
+	}
+	deliveryReceipt(t, home, "newest", "2026-12-02T10:01:00.000Z", "c")
+	if got := deliveryLines(t, home); got != "[newest false]" {
+		t.Errorf("third run: got %s, want [newest false]", got)
+	}
+	if want := []time.Duration{55 * time.Second}; !slices.Equal(slept, want) {
+		t.Errorf("slept %v, want %v", slept, want)
 	}
 }
 
