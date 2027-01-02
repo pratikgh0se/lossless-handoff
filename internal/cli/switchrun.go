@@ -43,7 +43,7 @@ func (a *app) confirmSwitch(qid string) error {
 	if err := a.switchChecks(run, nil); err != nil {
 		return a.backToCapture(err)
 	}
-	news, delta, err := a.switchDelta()
+	news, err := a.switchDelta()
 	if err != nil {
 		return a.backToCapture(err)
 	}
@@ -59,7 +59,7 @@ func (a *app) confirmSwitch(qid string) error {
 		return errors.New("the answer of the switch is used")
 	}
 	a.logOperation(run.qid, run.op, "run")
-	return a.finishSwitch(map[string]any{"delta": delta})
+	return a.finishSwitch(nil)
 }
 
 // backToCapture is a refusal of a run that found the state `switching` of a
@@ -108,21 +108,22 @@ func (a *app) permits(qid, op string, at time.Time) (source string, ok bool, err
 
 // switchDelta runs the delta (12.5) and returns the prefixes of the active
 // projects that got a new rule or a new `review` question by it.
-func (a *app) switchDelta() (news []string, out deltaOutput, err error) {
+func (a *app) switchDelta() (news []string, err error) {
 	active, err := a.activeFiles()
 	if err != nil {
-		return nil, out, err
+		return nil, err
 	}
 	before, err := pendingReviews(active)
 	if err != nil {
-		return nil, out, err
+		return nil, err
 	}
-	if out, err = a.runDelta(""); err != nil {
-		return nil, out, err
+	out, err := a.runDelta("")
+	if err != nil {
+		return nil, err
 	}
 	after, err := pendingReviews(active)
 	if err != nil {
-		return nil, out, err
+		return nil, err
 	}
 	for id, prefix := range after {
 		if before[id] == "" {
@@ -135,7 +136,7 @@ func (a *app) switchDelta() (news []string, out deltaOutput, err error) {
 			news = append(news, prefix)
 		}
 	}
-	return news, out, nil
+	return news, nil
 }
 
 // activeFiles maps the prefix of each active project (12.4) to its store file.
