@@ -16,24 +16,6 @@ import (
 	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 )
 
-// What happened to the status line.
-const (
-	lineLeft     = "left"     // not the pa one, or no switch: not touched
-	lineRestored = "restored" // the value of before the switch is back
-	lineRemoved  = "removed"  // there was none before the switch
-)
-
-// hookEvents are the events that a recorded 0.25 entry can have.
-var hookEvents = []string{"Notification", "PermissionDenied", "PermissionRequest", "PostCompact", "PostToolBatch",
-	"PostToolUse", "PostToolUseFailure", "PreCompact", "PreToolUse", "SessionEnd", "SessionStart", "Setup", "Stop",
-	"StopFailure", "SubagentStart", "SubagentStop", "UserPromptSubmit"}
-
-// wayBack is what the way back did.
-type wayBack struct {
-	restored, kept []oldEntry // the 0.25 entries that went back, and that were there
-	statusLine     string
-}
-
 // switched reports a record of a switch that got to its step (d).
 func (r *installRec) switched() bool { return r.State == "switching" || r.State == "live" }
 
@@ -47,27 +29,27 @@ func (a *app) lockSwitch() (func(), error) {
 }
 
 // putBack adds to text, the settings without the pa hooks, what the switch took
-// out. install.json is a file that another program can change, so a value that
-// the switch cannot have recorded refuses install_record_mismatch.
-func (a *app) putBack(text string, rec *installRec) (string, wayBack, error) {
-	back := wayBack{restored: []oldEntry{}, kept: []oldEntry{}, statusLine: lineLeft}
+// out, and returns how many 0.25 entries went back. install.json is a file that
+// another program can change, so an entry that the switch cannot have recorded
+// refuses install_record_mismatch.
+func (a *app) putBack(text string, rec *installRec) (after string, added int, err error) {
 	if !rec.switched() {
-		return text, back, nil
+		return text, 0, nil
 	}
 	tree, err := parseOrdered([]byte(text))
 	if err != nil {
-		return "", back, err
+		return "", 0, err
 	}
 	root := tree.(*omap) // removeHooks made the text of an object
 	old, ok := recordedEntries(rec.Old)
 	if !ok {
-		return "", back, a.refuse("install_record_mismatch", map[string]any{"fields": []string{"old_entries"}})
+		return "", 0, a.refuse("install_record_mismatch", map[string]any{"fields": []string{"old_entries"}})
 	}
-	back.statusLine = restoreStatusLine(root, rec)
-	if err := back.restore(root, old); err != nil {
-		return "", back, err
+	restoreStatusLine(root, rec)
+	if added, err = restoreEntries(root, old); err != nil {
+		return "", 0, err
 	}
-	return canonical(root), back, nil
+	return canonical(root), added, nil
 }
 
 // recordedEntries reads old_entries. ok is false for an entry that the switch
@@ -82,7 +64,7 @@ func recordedEntries(raw json.RawMessage) (old []oldEntry, ok bool) {
 		}
 		v, err := parseOrdered(e.Handler)
 		handler, isObject := v.(*omap)
-		if err != nil || !isObject || !slices.Contains(hookEvents, e.Event) {
+		if err != nil || !isObject || e.Event == "" {
 			return nil, false
 		}
 		if command, _ := handler.vals["command"].(string); !isOldHook(command) {
@@ -93,32 +75,27 @@ func recordedEntries(raw json.RawMessage) (old []oldEntry, ok bool) {
 }
 
 // restoreStatusLine puts the status line of before the switch in place of the
-// pa one. The switch writes the pa one only when there is none or when it is
-// there already. With another value of before, the owner took a foreign line out
-// between steps (d) and (f), or the record is forged: the pa line goes, and
-// nothing comes back.
-func restoreStatusLine(root *omap, rec *installRec) string {
-	command := rec.Pa + " statusline"
-	if line, isObject := root.vals["statusLine"].(*omap); !isObject || line.vals["command"] != command {
-		return lineLeft
+// pa one (11.3); another present line stays. The pa line goes when there was none
+// before, or when the record holds no JSON value.
+func restoreStatusLine(root *omap, rec *installRec) {
+	line, isObject := root.vals["statusLine"].(*omap)
+	if !isObject || line.vals["command"] != rec.Pa+" statusline" {
+		return
 	}
 	var before string // the bytes of the whole value, null when there was none
-	if json.Unmarshal(rec.LineBefore, &before) == nil {
-		v, err := parseOrdered([]byte(before))
-		if line, isObject := v.(*omap); err == nil && isObject && line.vals["command"] == command {
-			// canonical writes a Number as it is, so the value keeps its own bytes.
-			root.set("statusLine", json.Number(strings.TrimSpace(before)))
-			return lineRestored
-		}
+	if json.Unmarshal(rec.LineBefore, &before) == nil && json.Valid([]byte(before)) {
+		// canonical writes a Number as it is, so the value keeps its own bytes.
+		root.set("statusLine", json.Number(strings.TrimSpace(before)))
+		return
 	}
 	root.delete("statusLine")
-	return lineRemoved
 }
 
-// restore adds each entry of old under its event and matcher, if it is not there.
-func (b *wayBack) restore(root *omap, old []oldEntry) error {
+// restoreEntries adds each entry of old under its event and matcher, if it is not
+// there, and returns how many it added.
+func restoreEntries(root *omap, old []oldEntry) (added int, err error) {
 	if len(old) == 0 {
-		return nil
+		return 0, nil
 	}
 	hooks := newOmap()
 	if v, found := root.get("hooks"); !found {
@@ -126,29 +103,27 @@ func (b *wayBack) restore(root *omap, old []oldEntry) error {
 	} else if h, ok := v.(*omap); ok {
 		hooks = h
 	} else {
-		return errors.New("settings.json: hooks is not an object")
+		return 0, errors.New("settings.json: hooks is not an object")
 	}
 	for _, e := range old {
 		list := []any{}
 		if v, found := hooks.get(e.Event); found {
 			var ok bool
 			if list, ok = v.([]any); !ok {
-				return fmt.Errorf("settings.json: hooks.%s is not a list", e.Event)
+				return 0, fmt.Errorf("settings.json: hooks.%s is not a list", e.Event)
 			}
 		}
 		handler, err := parseOrdered(e.Handler)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		list, added := addHandler(list, e.Matcher, handler.(*omap))
+		list, isNew := addHandler(list, e.Matcher, handler.(*omap))
 		hooks.set(e.Event, list)
-		if added {
-			b.restored = append(b.restored, e)
-		} else {
-			b.kept = append(b.kept, e)
+		if isNew {
+			added++
 		}
 	}
-	return nil
+	return added, nil
 }
 
 // addHandler puts handler into the first group of list with this matcher, else

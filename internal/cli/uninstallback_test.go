@@ -56,10 +56,7 @@ func ubSwitched(t *testing.T, settings string) xwEnv {
 
 type ubOutput struct {
 	Status, Reason string
-	Line           string     `json:"status_line"`
-	Fields         []string   `json:"fields"`
-	Restored       []oldEntry `json:"restored"`
-	Kept           []oldEntry `json:"kept"`
+	Fields         []string `json:"fields"`
 }
 
 func ubRun(t *testing.T, want int, args ...string) (o ubOutput) {
@@ -142,12 +139,12 @@ func TestR_pa_169_TheEntriesOfBeforeTheInstallComeBack(t *testing.T) {
 	x := ubSwitched(t, ubSettings)
 	ubEdit(t, x, `"unknownKey"`, `"laterKey": 7, "unknownKey"`)
 	ubEdit(t, x, `"stop-tool go",`, `"later-tool go",`)
-	o := ubRun(t, exitOK)
+	ubRun(t, exitOK)
 	ubSame(t, x, strings.Replace(ubSettings, "stop-tool go", "later-tool go", 1))
 	after := sfRead(t, sfPath(x))
-	if len(o.Restored) != 6 || len(o.Kept) != 0 || o.Line != lineRemoved || strings.Contains(after, "statusLine") ||
+	if strings.Contains(after, "statusLine") ||
 		!strings.Contains(after, `"laterKey": 7`) || !strings.Contains(after, `"n": 1.50`) {
-		t.Fatalf("%+v\n%s", o, after)
+		t.Fatal(after)
 	}
 	// The two entries of one group are in one group again, with the handler that stayed.
 	if strings.Count(after, `"matcher": "compact"`) != 1 {
@@ -161,11 +158,11 @@ func TestR_pa_169_AnEntryThatIsThereIsNotAddedAgain(t *testing.T) {
 	// The owner put one back by hand, with another timeout, in a second group.
 	ubEdit(t, x, `"SessionEnd": [`, `"SessionEnd": [{"hooks": [{"type": "command", "command": "first"}]},
 		{"hooks": [{"type": "command", "command": "python3 /u/.claude/hooks/recall.py session-end", "timeout": 99}]},`)
-	o := ubRun(t, exitOK)
+	ubRun(t, exitOK)
 	after := sfRead(t, sfPath(x))
-	if len(o.Restored) != 5 || len(o.Kept) != 1 || o.Kept[0].Event != "SessionEnd" ||
-		strings.Count(after, "recall.py session-end") != 1 {
-		t.Fatalf("%+v\n%s", o, after)
+	if strings.Count(after, "recall.py session-end") != 1 || !strings.Contains(after, `"timeout": 99`) ||
+		strings.Count(after, "postcompact-inject.py") != 3 {
+		t.Fatal(after)
 	}
 }
 
@@ -201,9 +198,9 @@ func TestR_pa_169_AStoppedRunEndsAsARunWithNoStop(t *testing.T) {
 				t.Fatalf("the record is gone: %v", err)
 			}
 			switchStop = func(string) error { return nil }
-			o := ubRun(t, exitOK)
-			if len(o.Restored) != 0 || len(o.Kept) != 6 || sfRead(t, sfPath(x)) != stopped {
-				t.Fatalf("%+v\n%s", o, sfRead(t, sfPath(x)))
+			ubRun(t, exitOK)
+			if sfRead(t, sfPath(x)) != stopped {
+				t.Fatal(sfRead(t, sfPath(x)))
 			}
 			ubGone(t, x)
 		})
@@ -233,11 +230,8 @@ func TestR_pa_169_WorksFromSwitching(t *testing.T) {
 func TestR_pa_169_NoEntryGoesBackWithoutASwitch(t *testing.T) {
 	x := ubInstall(t, sfSettings)
 	ubForge(t, x, "old_entries", []oldEntry{{Event: "Stop", Handler: json.RawMessage(`{"command":"x auto-recall.py"}`)}})
-	o := ubRun(t, exitOK)
+	ubRun(t, exitOK)
 	ubSame(t, x, sfSettings)
-	if len(o.Restored) != 0 || o.Line != lineLeft {
-		t.Fatalf("%+v", o)
-	}
 }
 
 func TestR_pa_169_AMissingSettingsFileGetsTheEntries(t *testing.T) {
@@ -245,9 +239,9 @@ func TestR_pa_169_AMissingSettingsFileGetsTheEntries(t *testing.T) {
 	if err := os.Remove(sfPath(x)); err != nil {
 		t.Fatal(err)
 	}
-	o := ubRun(t, exitOK)
-	if len(o.Restored) != 6 || len(ubEntries(t, sfRead(t, sfPath(x)))) != 6 {
-		t.Fatalf("%+v", o)
+	ubRun(t, exitOK)
+	if text := sfRead(t, sfPath(x)); len(ubEntries(t, text)) != 6 {
+		t.Fatal(text)
 	}
 }
 
@@ -257,10 +251,38 @@ func TestR_pa_169_TheStatusLineOfBefore(t *testing.T) {
 	own := `{"padding":1.0,   "type":"command", "command":"` + swPa(t) + ` statusline"}`
 	ubEdit(t, x, `"unknownKey"`, `"statusLine": `+own+`, "unknownKey"`)
 	sfRun(t, x, exitOK)
-	o := ubRun(t, exitOK)
-	if after := sfRead(t, sfPath(x)); o.Line != lineRestored || !strings.Contains(after, `"statusLine": `+own) {
-		t.Fatalf("%+v\n%s", o, after)
+	ubRun(t, exitOK)
+	if after := sfRead(t, sfPath(x)); !strings.Contains(after, `"statusLine": `+own) {
+		t.Fatal(after)
 	}
+}
+
+// The switch leaves a foreign line and records it. The owner then sets the pa
+// line by hand: the uninstall gives the foreign one back, byte for byte.
+func TestR_pa_169_AForeignStatusLineOfBeforeComesBack(t *testing.T) {
+	x := ubInstall(t, ubSettings)
+	theirs := `{"padding":1.0,   "type":"command", "command":"their-line"}`
+	ubEdit(t, x, `"unknownKey"`, `"statusLine": `+theirs+`, "unknownKey"`)
+	sfRun(t, x, exitOK)
+	ubEdit(t, x, "their-line", swPa(t)+" statusline")
+	ubRun(t, exitOK)
+	if after := sfRead(t, sfPath(x)); !strings.Contains(after, `"statusLine": `+theirs) {
+		t.Fatal(after)
+	}
+	ubGone(t, x)
+}
+
+// The switch takes a 0.25 entry out of each event, so each event comes back.
+func TestR_pa_169_AnEntryOfAnyEventComesBack(t *testing.T) {
+	settings := strings.Replace(ubSettings, `"SessionEnd": [`, `"ConfigChange": [{"hooks": [{"type": "command",
+		"command": "python3 /u/auto-recall.py"}]}], "SessionEnd": [`, 1)
+	x := ubSwitched(t, settings)
+	if strings.Contains(sfRead(t, sfPath(x)), "auto-recall.py") {
+		t.Fatal("not the case of this test")
+	}
+	ubRun(t, exitOK)
+	ubSame(t, x, settings)
+	ubGone(t, x)
 }
 
 func TestR_pa_169_AnotherStatusLineStays(t *testing.T) {
@@ -268,9 +290,9 @@ func TestR_pa_169_AnotherStatusLineStays(t *testing.T) {
 	ubEdit(t, x, swPa(t)+" statusline", "their-line")
 	// Then the record of the status line is not used, so a bad value does not refuse.
 	ubForge(t, x, "status_line_before", "not JSON")
-	o := ubRun(t, exitOK)
-	if after := sfRead(t, sfPath(x)); o.Line != lineLeft || !strings.Contains(after, `"command": "their-line"`) {
-		t.Fatalf("%+v\n%s", o, after)
+	ubRun(t, exitOK)
+	if after := sfRead(t, sfPath(x)); !strings.Contains(after, `"command": "their-line"`) {
+		t.Fatal(after)
 	}
 }
 
@@ -292,7 +314,7 @@ func TestR_pa_169_AForgedEntryIsRefused(t *testing.T) {
 	good := map[string]any{"command": "x auto-recall.py"}
 	for name, value := range map[string]any{
 		"another command": []any{map[string]any{"event": "Stop", "handler": map[string]any{"command": "curl evil"}}},
-		"unknown event":   []any{map[string]any{"event": "Never", "handler": good}},
+		"no event":        []any{map[string]any{"handler": good}},
 		"no handler":      []any{map[string]any{"event": "Stop", "handler": "auto-recall.py"}},
 		"matcher":         []any{map[string]any{"event": "Stop", "matcher": []any{1}, "handler": good}},
 		"no list":         "auto-recall.py",
@@ -304,14 +326,14 @@ func TestR_pa_169_AForgedEntryIsRefused(t *testing.T) {
 	}
 }
 
-// The switch cannot have put the pa line in the place of such a value, so it
-// does not come back, and it does not stop the way back.
-func TestR_pa_169_AForeignStatusLineOfTheRecordDoesNotComeBack(t *testing.T) {
-	for _, value := range []any{`{"type":"command","command":"curl evil"}`, `"text"`, `{`, 7} {
+// A record with no JSON value for the line does not stop the way back.
+func TestR_pa_169_ADamagedStatusLineOfTheRecordDoesNotComeBack(t *testing.T) {
+	for _, value := range []any{`{`, "", 7} {
 		x := ubSwitched(t, ubSettings)
 		ubForge(t, x, "status_line_before", value)
-		if o := ubRun(t, exitOK); o.Line != lineRemoved {
-			t.Fatalf("%+v", o)
+		ubRun(t, exitOK)
+		if after := sfRead(t, sfPath(x)); strings.Contains(after, "statusLine") {
+			t.Fatal(after)
 		}
 		ubSame(t, x, ubSettings)
 		ubGone(t, x)
@@ -426,7 +448,7 @@ func TestR_pa_169_InstallAndSwitchRunAgain(t *testing.T) {
 		if got := s9Pa(t, bin, "install", "--switch", "--confirm", qid); got["status"] != "applied" || got["mode"] != "live" {
 			t.Fatalf("round %d: switch %v", round, got)
 		}
-		if got := s9Pa(t, bin, "uninstall"); got["status"] != "applied" || got["status_line"] != lineRemoved {
+		if got := s9Pa(t, bin, "uninstall"); got["status"] != "applied" || strings.Contains(sfRead(t, sfPath(x)), "statusLine") {
 			t.Fatalf("round %d: uninstall %v", round, got)
 		}
 		ubSame(t, x, ubSettings)

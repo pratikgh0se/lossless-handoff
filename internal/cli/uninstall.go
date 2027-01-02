@@ -148,13 +148,13 @@ func (a *app) uninstall(args []string) error {
 	if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
 		return readErr
 	}
-	after, removed, missing, back, err := a.newSettings(fromBackup, current, readErr, &rec)
+	after, removed, missing, added, err := a.newSettings(fromBackup, current, readErr, &rec)
 	if err != nil {
 		return err
 	}
 	diff := unifiedDiff(string(current), after, "settings.json", "settings.json (after)")
 	// A missing settings.json is made only for the 0.25 entries that go back.
-	write := (readErr == nil || len(back.restored) > 0) && after != string(current)
+	write := (readErr == nil || added > 0) && after != string(current)
 	err = writeUninstalled(string(rec.Settings), after, write, func() error { return sameFile(string(rec.Settings), current, readErr) })
 	if errors.Is(err, errMoved) {
 		return a.refuse("settings_changed", nil)
@@ -167,13 +167,9 @@ func (a *app) uninstall(args []string) error {
 	}
 
 	a.logEvent("uninstall", map[string]any{"from_backup": fromBackup, "status": "applied", "removed": len(removed)})
-	out := map[string]any{"status": "applied", "from_backup": fromBackup, "removed": removed,
+	return a.printJSON(map[string]any{"status": "applied", "from_backup": fromBackup, "removed": removed,
 		"missing": missing, "diff": diff, "command_file": commandFile, "launchd": launchd,
-		"restart_list": a.restartList(uninstallReason)}
-	if !fromBackup {
-		out["restored"], out["kept"], out["status_line"] = back.restored, back.kept, back.statusLine
-	}
-	return a.printJSON(out)
+		"restart_list": a.restartList(uninstallReason)})
 }
 
 // sameFile gives errMoved if another program changed path after the read that
@@ -274,17 +270,17 @@ func (a *app) checkBackup(rec *installRec, current []byte, readErr error) ([]byt
 }
 
 // newSettings returns the new settings text, the entries removed, the entries
-// missing and, with no flag, what went back.
+// missing and, with no flag, how many 0.25 entries went back.
 func (a *app) newSettings(fromBackup bool, current []byte, readErr error, rec *installRec) (after string,
-	removed, missing []map[string]any, back wayBack, err error) {
+	removed, missing []map[string]any, added int, err error) {
 	if fromBackup {
 		backup, err := a.checkBackup(rec, current, readErr)
-		return string(backup), rec.Added, []map[string]any{}, back, err
+		return string(backup), rec.Added, []map[string]any{}, 0, err
 	}
 	if after, removed, missing, err = removeHooks(current, rec); err == nil {
-		after, back, err = a.putBack(after, rec)
+		after, added, err = a.putBack(after, rec)
 	}
-	return after, removed, missing, back, err
+	return after, removed, missing, added, err
 }
 
 // removeCommandFile removes the pa command file when it is unchanged.
