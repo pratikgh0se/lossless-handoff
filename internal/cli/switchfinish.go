@@ -35,8 +35,6 @@ type switchRecord struct {
 	PA      string          `json:"pa"`
 	Old     []oldEntry      `json:"old_entries"`
 	Backups json.RawMessage `json:"switch_backups"`
-	// Question is the id of the operation question of the run that made the record.
-	Question string `json:"question"`
 }
 
 func (a *app) switchRecord() (rec switchRecord, err error) {

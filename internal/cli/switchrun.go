@@ -50,7 +50,7 @@ func (a *app) confirmSwitch(qid string) error {
 	if err := a.switchChecks(run, news); err != nil {
 		return a.backToCapture(err)
 	}
-	if _, err := a.goLive(run.qid); err != nil {
+	if _, err := a.goLive(); err != nil {
 		return err
 	}
 	if ok, err := a.consumeOperation(run.qid, run.op, run.asOf); err != nil {
@@ -176,8 +176,8 @@ func pendingReviews(files map[string]string) (map[string]string, error) {
 }
 
 // goLive is 15.2 step 5 (c) to (e) without the answer: the backups, the record
-// and the mode. The record holds the question qid, for a resume.
-func (a *app) goLive(qid string) (b switchBackup, err error) {
+// and the mode.
+func (a *app) goLive() (b switchBackup, err error) {
 	path, settings, err := readSettings()
 	if err != nil {
 		return b, err
@@ -202,7 +202,7 @@ func (a *app) goLive(qid string) (b switchBackup, err error) {
 	if err := switchStop("backups"); err != nil {
 		return b, err
 	}
-	if err := a.writeSwitching(b, settings, qid); err != nil {
+	if err := a.writeSwitching(b, settings); err != nil {
 		return b, err
 	}
 	if err := switchStop("record"); err != nil {
@@ -216,7 +216,7 @@ func (a *app) goLive(qid string) (b switchBackup, err error) {
 
 // writeSwitching puts install.json with the state `switching` in place of the
 // capture record, whose keys stay.
-func (a *app) writeSwitching(b switchBackup, settings []byte, qid string) error {
+func (a *app) writeSwitching(b switchBackup, settings []byte) error {
 	p, err := switchSettings(settings, "")
 	if err != nil {
 		return err
@@ -247,7 +247,6 @@ func (a *app) writeSwitching(b switchBackup, settings []byte, qid string) error 
 	}
 	record["state"], record["switched_at"] = "switching", a.now.Format(logx.TimeFormat)
 	record["switch_backups"], record["old_entries"], record["status_line_before"] = b, p.removed, statusLine
-	record["question"] = qid
 	if data, err = json.MarshalIndent(record, "", "  "); err != nil {
 		return err
 	}

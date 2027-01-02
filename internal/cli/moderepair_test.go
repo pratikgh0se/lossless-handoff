@@ -104,8 +104,20 @@ func TestR_pa_167_ADamagedFileIsMovedAside(t *testing.T) {
 	}
 }
 
-func TestR_pa_167_AFileInCaptureModeKeepsItsKeys(t *testing.T) {
+// A file in mode capture gets the values of the newest backup, as a lost one.
+func TestR_pa_167_AFileInCaptureModeGetsTheNewestBackup(t *testing.T) {
 	x := mrSetup(t, mrBackups)
+	s9Write(t, mrConfig(x), `{"mode":"capture","distill_daily_cap":7}`)
+	o := mrRun(t)
+	all := mrValues(t, x)
+	if o.Status != "repaired" || o.Backup == nil || o.Moved != nil || all["mode"] != "live" ||
+		all["distill_daily_cap"] != 10.0 || all["export_vault"] != true || all["mine"] != "kept" {
+		t.Fatal(o, all)
+	}
+}
+
+func TestR_pa_167_WithNoBackupAFileInCaptureModeKeepsItsKeys(t *testing.T) {
+	x := mrSetup(t, nil)
 	s9Write(t, mrConfig(x), `{"mode":"capture","distill_daily_cap":7}`)
 	o := mrRun(t)
 	all := mrValues(t, x)
@@ -142,12 +154,9 @@ func TestR_pa_167_DryRunWritesNothing(t *testing.T) {
 	x := mrSetup(t, mrBackups)
 	s9Write(t, mrConfig(x), "{damaged")
 	before := xwFiles(x)
-	o := mrRun(t, "--dry-run")
-	if o.Status != "dry_run" || o.Moved == nil || o.Backup == nil || !slices.Equal(before, xwFiles(x)) {
-		t.Fatalf("%+v", o)
-	}
-	if _, err := os.Stat(*o.Moved); err == nil {
-		t.Fatal("moved")
+	code, out := f28Pa("install", "--switch", "--dry-run")
+	if code != exitRefused || !strings.Contains(out, `"already_live"`) || !slices.Equal(before, xwFiles(x)) {
+		t.Fatal(code, out)
 	}
 }
 

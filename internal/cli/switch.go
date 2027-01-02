@@ -66,25 +66,14 @@ func (a *app) switchCmd(args []string) error {
 	}
 	switch {
 	case *dry:
-		return a.dryRunOf(phase)
-	case confirm || phase == phaseResume || phase == phaseRepair:
-		return a.lockedSwitch(*qid)
+		if err := a.checkSwitchStage(); err != nil {
+			return err
+		}
+		return a.switchDryRun()
+	case confirm || phase == phaseResume || phase == phaseRepair || installState(a.home) == "switching":
+		return a.lockedSwitch(*qid, confirm)
 	}
 	return a.askSwitch()
-}
-
-// dryRunOf is --dry-run in each phase: it shows what the next run would do.
-func (a *app) dryRunOf(phase switchPhase) error {
-	switch phase {
-	case phaseRepair:
-		return a.repairMode(true)
-	case phaseResume:
-		return a.switchDryRun()
-	}
-	if err := a.checkSwitchStage(); err != nil {
-		return err
-	}
-	return a.switchDryRun()
 }
 
 // checkSwitchStage refuses a switched install as already_live, and a switch with

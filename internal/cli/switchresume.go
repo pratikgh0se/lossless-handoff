@@ -87,9 +87,10 @@ func inChat() bool {
 	return os.Getenv("CLAUDECODE") == "1" || os.Getenv("CLAUDE_CODE_SESSION_ID") != ""
 }
 
-// lockedSwitch is each run of the switch that writes. Of two runs at the same
-// moment one waits here, and reads the state after it has the lock.
-func (a *app) lockedSwitch(qid string) error {
+// lockedSwitch is each run of the switch that can write a file of the install,
+// also a question that is refused after a killed run (backToCapture). Of two runs
+// at the same moment one waits here, and reads the state after it has the lock.
+func (a *app) lockedSwitch(qid string, confirm bool) error {
 	unlock, err := paths.Lock(filepath.Join(a.home, "migrate"))
 	if err != nil {
 		return err
@@ -106,7 +107,10 @@ func (a *app) lockedSwitch(qid string) error {
 	case phaseResume:
 		return a.resumeSwitch()
 	case phaseRepair:
-		return a.repairMode(false)
+		return a.repairMode()
+	}
+	if !confirm {
+		return a.backToCapture(a.askSwitch())
 	}
 	return a.confirmSwitch(qid)
 }
@@ -115,48 +119,53 @@ func (a *app) lockedSwitch(qid string) error {
 // refuses nothing: the answer is used up if it was not yet, then the delta, then
 // steps (f) to (h).
 func (a *app) resumeSwitch() error {
-	extra := map[string]any{}
 	mode, err := config.Mode(a.home)
 	if err != nil {
 		return err
 	}
 	if mode != "live" {
-		if extra["config"], err = a.restoreConfig(false); err != nil {
+		done, err := a.restoreConfig()
+		if err != nil {
 			return err
 		}
+		a.logEvent("install", map[string]any{"mode": "live", "status": "repaired", "state": "switching",
+			"moved": done["moved"], "backup": done["backup"]})
 	}
-	if err := a.consumeRecorded(); err != nil {
+	if err := a.consumeSwitchAnswers(); err != nil {
 		return err
 	}
 	out, reason := a.lateDelta()
-	extra["delta"] = out
+	extra := map[string]any{"delta": out}
 	if reason != "" {
 		extra["delta_not_run"] = reason
 	}
 	return a.finishSwitch(extra)
 }
 
-// consumeRecorded uses up the answer that step (d) recorded. One that is used
-// already stays as it is. Its age counts at the time of the answer.
-func (a *app) consumeRecorded() error {
-	rec, err := a.switchRecord()
+// consumeSwitchAnswers uses up each answer of a switch question: the killed run
+// had one of them, and after the switch none may allow a run. One that is used
+// already stays as it is. The age counts at the time of the answer.
+func (a *app) consumeSwitchAnswers() error {
+	rows, err := query(store.Path(a.home, "common"), `SELECT id, op, answered_at FROM questions
+		WHERE reasons = '["operation"]' AND status = 'answered' AND op LIKE 'switch %' ORDER BY id`)
 	if err != nil {
 		return err
 	}
-	rows, err := query(store.Path(a.home, "common"), "SELECT op, answered_at FROM questions WHERE id = ?", rec.Question)
-	if err != nil || len(rows) == 0 {
-		return err
+	for _, row := range rows {
+		text := rowText(row)
+		at, err := time.Parse(logx.TimeFormat, text("answered_at"))
+		if err != nil {
+			return err
+		}
+		ok, err := a.consumeOperation(text("id"), text("op"), at)
+		if err != nil {
+			return err
+		}
+		if ok {
+			a.logOperation(text("id"), text("op"), "run")
+		}
 	}
-	text := rowText(rows[0])
-	at, err := time.Parse(logx.TimeFormat, text("answered_at"))
-	if err != nil {
-		return err
-	}
-	ok, err := a.consumeOperation(rec.Question, text("op"), at)
-	if ok {
-		a.logOperation(rec.Question, text("op"), "run")
-	}
-	return err
+	return nil
 }
 
 // lateDelta runs the delta (12.5). Nothing that goes wrong in it stops the finish,

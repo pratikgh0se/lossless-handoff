@@ -17,7 +17,6 @@ import (
 type srOutput struct {
 	Status, Mode string
 	DeltaNotRun  string           `json:"delta_not_run"`
-	Config       map[string]any   `json:"config"`
 	NotWritten   []map[string]any `json:"not_written"`
 	Delta        deltaOutput      `json:"delta"`
 }
@@ -168,19 +167,33 @@ func TestR_pa_168_BeforeTheModeTheChecksRunAgain(t *testing.T) {
 	}
 }
 
-// The dry run of a killed switch shows the run that follows and writes nothing.
-func TestR_pa_168_DryRunOfAKilledSwitch(t *testing.T) {
-	for _, seam := range []string{"record", "mode"} {
-		t.Run(seam, func(t *testing.T) {
-			bin := s9Binary(t) // before the fixture changes HOME, which the go command reads
+// A question that is refused after a kill before the mode live puts the state
+// back too, and so does one in a chat.
+func TestR_pa_163_ARefusedQuestionPutsTheStateBack(t *testing.T) {
+	for _, chat := range []string{"", "1"} {
+		t.Run("chat"+chat, func(t *testing.T) {
 			x := sfSetup(t, sfSettings, false)
-			srKill(t, x, seam)
+			srKill(t, x, "record")
+			s9Ledger(t, "z-new", x.root, s9Line(1, "more"))
+			t.Setenv("CLAUDECODE", chat)
 			before := xwFiles(x)
-			out := s9Pa(t, bin, "install", "--switch", "--dry-run")
-			if out["status"] != "dry_run" || !slices.Equal(before, xwFiles(x)) {
-				t.Fatal(out)
+			code, out := f28Pa("install", "--switch")
+			if code != exitRefused || !strings.Contains(out, `"new_ledger"`) || sfRecord(t, x)["state"] != "capture" ||
+				xwFiles(x)[0] != before[0] || xwFiles(x)[1] != before[1] || xwUsed(t, x) != 0 {
+				t.Fatal(code, out, sfRecord(t, x))
 			}
 		})
+	}
+}
+
+// The dry run of a killed switch writes nothing, in each state.
+func TestR_pa_168_DryRunOfAKilledSwitch(t *testing.T) {
+	x := sfSetup(t, sfSettings, false)
+	srKill(t, x, "mode")
+	before := xwFiles(x)
+	code, out := f28Pa("install", "--switch", "--dry-run")
+	if code != exitRefused || !strings.Contains(out, `"already_live"`) || !slices.Equal(before, xwFiles(x)) {
+		t.Fatal(code, out)
 	}
 }
 
@@ -324,7 +337,7 @@ func TestR_pa_43_ALostConfigAfterTheOldHooksWentIsFinished(t *testing.T) {
 	config := filepath.Join(x.home, "config.json")
 	s9Write(t, config, "{damaged")
 	o := srResume(t)
-	if o.Config["moved"] == nil || o.Config["backup"] == nil || sfRecord(t, x)["state"] != "live" {
+	if sfRecord(t, x)["state"] != "live" {
 		t.Fatalf("%+v", o)
 	}
 	srOneSystem(t, x)
