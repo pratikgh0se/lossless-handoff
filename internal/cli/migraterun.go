@@ -930,8 +930,11 @@ func (a *app) migrateCmd(args []string) error {
 		a.logEvent("guard_deny", map[string]any{"rule": "migrate_in_chat"})
 		return a.refuse("in_chat", nil)
 	}
-	if ok, err := a.notBuilt(args, "review", "fable-pass", "rollback"); ok {
+	if ok, err := a.notBuilt(args, "--proposals", "--rest", "fable-pass", "rollback"); ok {
 		return err
+	}
+	if len(args) > 0 && args[0] == "review" {
+		return a.migrateReview(args[1:])
 	}
 	if err == nil && len(rest) == 1 && rest[0] == "status" {
 		return a.migrateStatus()
@@ -989,7 +992,7 @@ func (a *app) migrateStatus() error {
 		}
 		n, done := rows[0]["n"].(int64), rows[0]["done"].(int64)
 		total, reviewed = total+int(n), reviewed+int(done)
-		if n > done && active[p["id"].(int64)] {
+		if n > done && len(active[p["id"].(int64)]) > 0 {
 			unreviewed = append(unreviewed, fmt.Sprint(p["prefix"]))
 		}
 	}
@@ -1003,19 +1006,21 @@ func (a *app) migrateStatus() error {
 		"rules_reviewed": reviewed, "active_projects_unreviewed": unreviewed, "switch_ready": ready})
 }
 
-// activeProjects is the set of project ids of 12.4: a primary or linked project
-// of the chain of an interactive session with a hook in the last 30 days.
-func (a *app) activeProjects() (map[int64]bool, error) {
+// activeProjects gives for each project id of 12.4 the ids of its chats: the
+// interactive sessions with a hook in the last 30 days whose chain has it as a
+// primary or linked project.
+func (a *app) activeProjects() (map[int64][]string, error) {
 	since := a.now.Add(-30 * 24 * time.Hour).Format(logx.TimeFormat)
-	rows, err := query(store.Path(a.home, "common"), `SELECT DISTINCT c.project_id FROM sessions s
+	rows, err := query(store.Path(a.home, "common"), `SELECT DISTINCT c.project_id, s.sid FROM sessions s
 		JOIN chat_projects c ON c.chain = s.chain AND c.role IN ('primary', 'linked')
 		WHERE s.interactive = 1 AND s.last_hook_at >= ?`, since)
 	if err != nil {
 		return nil, err
 	}
-	ids := map[int64]bool{}
+	ids := map[int64][]string{}
 	for _, r := range rows {
-		ids[r["project_id"].(int64)] = true
+		id := r["project_id"].(int64)
+		ids[id] = append(ids[id], fmt.Sprint(r["sid"]))
 	}
 	return ids, nil
 }
