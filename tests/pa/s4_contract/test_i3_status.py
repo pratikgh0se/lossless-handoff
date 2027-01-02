@@ -11,7 +11,7 @@ B_LINES = ["- D1 [2026-11-01] [rule] only rule | why: r1",
 D_LINES = ["- D1 [2026-11-01] [decision] only a decision | why: d1",
            "- D2 [2026-11-01] [task] only a task"]
 
-P4_CASES = [["migrate", "review"], ["migrate", "review", "--proposals"], ["migrate", "fable-pass"],
+P4_CASES = [["migrate", "review", "--proposals"], ["migrate", "fable-pass"],
             ["migrate", "fable-pass", "--confirm", "01JX"], ["migrate", "rollback"],
             ["migrate", "rollback", "--confirm", "01JX", "--purge"], ["install", "--switch"],
             ["install", "--switch", "--confirm", "01JX"], ["install", "--capture", "--switch"],

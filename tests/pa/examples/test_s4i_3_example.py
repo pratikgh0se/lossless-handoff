@@ -9,7 +9,7 @@ import unittest
 
 from pa_harness import NOW, PaCase
 
-LATER = (("migrate", "review"), ("migrate", "fable-pass"), ("migrate", "rollback"), ("install", "--switch"),
+LATER = (("migrate", "fable-pass"), ("migrate", "rollback"), ("install", "--switch"),
          ("uninstall", "--purge"), ("uninstall", "--remove-md"))
 
 SAMPLE = """# Project decisions: /Users/o/r
