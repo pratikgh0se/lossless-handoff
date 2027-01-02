@@ -154,6 +154,15 @@ def TestR_pa_179_AFileWhosePresenceStopsAnMdFileIsInTheCopy():
         check(not os.path.exists(copy.mapped(root + '/AGENTS.md')), 'a file that is not there')
 
 
+def TestR_pa_179_AChatWithHalfAnEmojiIsCopied():
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, 'projects', 'chat.jsonl')
+        rehearsal_copy.write(path, '{"cwd": "/old", "message": "cut \\ud83d"}\n')
+        rehearsal_copy.visit_json(path, lambda p: '/new')
+        line = json.loads(rehearsal_copy.read(path))
+        check(line == {'cwd': '/new', 'message': 'cut \ud83d'}, str(line))
+
+
 def TestR_pa_179_ALinkWithNoTargetStops():
     with made_up() as made:
         os.symlink(os.path.join(made.folder, 'nothing'), os.path.join(made.claude, 'CLAUDE.md'))

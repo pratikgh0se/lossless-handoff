@@ -389,7 +389,8 @@ def walk(value, change, key=None):
 
 
 def visit_json(path, change):
-    """Each line of a .jsonl file, of which only cwd is a path that pa uses, or the whole of a .json file."""
+    """Each line of a .jsonl file, of which only cwd is a path that pa uses, or the whole of a .json file. It writes
+    ASCII: a chat can hold half an emoji, which no UTF-8 file can."""
     text, lines = read(path), path.endswith('.jsonl') and 'projects' in path.split(os.sep)
     out = []
     for part in text.split('\n') if lines else [text]:
@@ -403,7 +404,7 @@ def visit_json(path, change):
             new = {**value, 'cwd': change(cwd)} if isinstance(cwd, str) and cwd.startswith('/') else value
         else:
             new = walk(value, change)
-        out.append(part if new == value else json.dumps(new, ensure_ascii=False, indent=None if lines else 2))
+        out.append(part if new == value else json.dumps(new, indent=None if lines else 2))
     if (new := '\n'.join(out)) != text:
         stamp = os.stat(path)
         write(path, new)
