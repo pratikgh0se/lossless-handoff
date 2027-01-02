@@ -185,8 +185,8 @@ func (a *app) switchDryRun() error {
 		return err
 	}
 	return a.printJSON(map[string]any{"status": "dry_run", "mode": "live", "settings": settings, "delta": delta,
-		"diff":        unifiedDiff(p.before, p.after, "settings.json", "settings.json (after)"),
-		"status_line": p.statusLine, "md_files": files, "restart_list": recent, "may still be open": older})
+		"diff":     unifiedDiff(p.before, p.after, "settings.json", "settings.json (after)"),
+		"md_files": files, "restart_list": recent, "may still be open": older})
 }
 
 // readSettings gives the path of settings.json and its text, "{}" if it is missing.
