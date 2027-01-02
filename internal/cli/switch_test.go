@@ -249,6 +249,7 @@ func TestR_pa_161_SettingsText(t *testing.T) {
 
 type swDry struct {
 	Status, Mode, Diff string
+	StatusLine         string `json:"status_line"`
 	Delta              []ledgerDelta
 	Files              []string         `json:"md_files"`
 	Recent             []map[string]any `json:"restart_list"`
@@ -286,7 +287,7 @@ func TestR_pa_161_DryRunPrintsAllAndWritesNothing(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != "dry_run" || got.Mode != "live" {
+	if got.Status != "dry_run" || got.Mode != "live" || got.StatusLine != statusSet {
 		t.Fatalf("%+v", got)
 	}
 	if want := []ledgerDelta{{Key: "r-key", New: 2, Changed: 1, Gone: 1}}; !reflect.DeepEqual(got.Delta, want) {
