@@ -185,12 +185,12 @@ func (a *app) newLedgers() ([]string, error) {
 	return keys, nil
 }
 
-// switchCondition is the 12.4 switch condition. reason and extra are those of a
-// refusal for it. The review rules of 12.4 are not built, so it is never true.
-func (a *app) switchCondition() (ready bool, reason string, extra map[string]any, err error) {
+// switchCondition is the new_ledger part of the 12.4 switch condition: reason
+// and extra are those of a refusal for it. switchReady is the whole condition.
+func (a *app) switchCondition() (reason string, extra map[string]any, err error) {
 	keys, err := a.newLedgers()
 	if err != nil || len(keys) == 0 {
-		return false, "", nil, err
+		return "", nil, err
 	}
-	return false, "new_ledger", map[string]any{"keys": keys}, nil
+	return "new_ledger", map[string]any{"keys": keys}, nil
 }

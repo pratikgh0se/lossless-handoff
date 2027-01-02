@@ -1,6 +1,7 @@
 package cli
 
 // `pa migrate review`: one batch of review questions of one project (12.4).
+// Its --rest form is in reviewrest.go.
 
 import (
 	"cmp"
@@ -47,12 +48,16 @@ type reviewer struct {
 func (a *app) migrateReview(args []string) error {
 	flags := flag.NewFlagSet("migrate review", flag.ContinueOnError)
 	flagged := flags.String("project", "", "")
+	others := flags.Bool("rest", false, "")
 	rest, err := parse(flags, args)
 	if err != nil {
 		return err
 	}
 	if len(rest) != 0 {
-		return usageError("usage: pa migrate review [--project P]")
+		return usageError("usage: pa migrate review [--rest] [--project P]")
+	}
+	if *others {
+		return a.reviewRest(*flagged)
 	}
 	projects, err := a.reviewScope(*flagged)
 	if err != nil {

@@ -34,14 +34,14 @@ func nDelta(t *testing.T, sha string) (code int, got deltaOutput, raw string) {
 }
 
 // nCondition is the switch condition of the PA_HOME of e.
-func nCondition(t *testing.T, e f28Env) (bool, string, []string) {
+func nCondition(t *testing.T, e f28Env) (string, []string) {
 	t.Helper()
-	ready, reason, extra, err := (&app{home: e.home}).switchCondition()
+	reason, extra, err := (&app{home: e.home}).switchCondition()
 	if err != nil {
 		t.Fatal(err)
 	}
 	keys, _ := extra["keys"].([]string)
-	return ready, reason, keys
+	return reason, keys
 }
 
 // nHookEntries registers root with prefix, as a hook does, and adds one entry
@@ -80,15 +80,15 @@ func TestR_pa_32_ANewLedgerIsListedImportedAndBlocksTheSwitch(t *testing.T) {
 	if _, got, raw := dDelta(t); len(got.Ledgers) != 1 { // no plan: left alone
 		t.Fatal(raw)
 	}
-	if ready, reason, _ := nCondition(t, e); ready || reason != "new_ledger" {
-		t.Fatal(ready, reason)
+	if reason, _ := nCondition(t, e); reason != "new_ledger" {
+		t.Fatal(reason)
 	}
 	code, got, raw := nDelta(t, sha)
 	if code != 0 || len(got.Ledgers) != 2 || got.Ledgers[1].Key != "n-key" || got.Ledgers[1].Imported != 1 {
 		t.Fatalf("exit %d %s", code, raw)
 	}
-	if ready, reason, _ := nCondition(t, e); ready || reason != "" {
-		t.Fatal(ready, reason)
+	if reason, _ := nCondition(t, e); reason != "" {
+		t.Fatal(reason)
 	}
 	// It is now an imported ledger: a later delta reads its new lines.
 	dAppend(t, "n-key", s9Line(2, "later"))
@@ -212,9 +212,9 @@ func TestR_pa_133_TheSwitchNamesTheNewLedgers(t *testing.T) {
 		s9Ledger(t, key, nRoot(t, e, "root-"+key), s9Line(1, key))
 	}
 	s9Ledger(t, "c-key", "", s9Line(1, "no root"))
-	ready, reason, keys := nCondition(t, e)
-	if ready || reason != "new_ledger" || !slices.Equal(keys, []string{"a-key", "b-key", "c-key"}) {
-		t.Fatal(ready, reason, keys)
+	reason, keys := nCondition(t, e)
+	if reason != "new_ledger" || !slices.Equal(keys, []string{"a-key", "b-key", "c-key"}) {
+		t.Fatal(reason, keys)
 	}
 	code, out := f28Pa("migrate", "status")
 	if code != 0 || !strings.Contains(out, `"switch_ready":false`) {
@@ -224,14 +224,14 @@ func TestR_pa_133_TheSwitchNamesTheNewLedgers(t *testing.T) {
 	if code, _, raw := nDelta(t, f28Plan(t)); code != 0 || !strings.Contains(raw, `"status":"no_root"`) {
 		t.Fatalf("exit %d %s", code, raw)
 	}
-	if _, _, keys := nCondition(t, e); !slices.Equal(keys, []string{"c-key"}) {
+	if _, keys := nCondition(t, e); !slices.Equal(keys, []string{"c-key"}) {
 		t.Fatal(keys)
 	}
 	if code, out := f28Pa("migrate", "plan", "--leave-out", "c-key"); code != 0 {
 		t.Fatal(out)
 	}
-	if ready, reason, _ := nCondition(t, e); ready || reason != "" {
-		t.Fatal(ready, reason)
+	if reason, _ := nCondition(t, e); reason != "" {
+		t.Fatal(reason)
 	}
 }
 
