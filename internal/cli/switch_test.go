@@ -168,10 +168,12 @@ func TestR_pa_160_StageRefusals(t *testing.T) {
 	for name, c := range map[string]struct{ record, want string }{
 		"no capture install": {"", "wrong_stage"},
 		"live":               {`{"state":"live"}`, "already_live"},
-		"switching":          {`{"state":"switching"}`, "already_live"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, _, _ := swSetup(t, s9Line(1, "one"))
+			if c.want == "already_live" { // with another mode the run repairs it
+				s9Write(t, filepath.Join(e.home, "config.json"), `{"mode":"live"}`)
+			}
 			record := filepath.Join(e.home, "install.json")
 			if c.record == "" {
 				if err := os.Remove(record); err != nil {

@@ -414,7 +414,7 @@ func TestR_pa_165_ASecondEndAddsNoEntryTwice(t *testing.T) {
 	s9Write(t, sfPath(x), swHooked(t, sfSettings))
 	a := rbApp(t)
 	a.stdout = &strings.Builder{}
-	if err := a.finishSwitch(); err != nil {
+	if err := a.finishSwitch(nil); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(first, sfCommands(t, x)) || sfRead(t, sfPath(x)) != swHooked(t, sfAfter) ||

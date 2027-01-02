@@ -2,17 +2,19 @@ package cli
 
 // The end of `pa install --switch` (LLD 15.2 step 5 f to h): settings.json, md
 // sync, the state `live` and the report. It needs only install.json, the present
-// files and the mode, so it asks for no answer.
+// files and the mode, so it asks for no answer and also ends a resume.
 
 import (
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 
+	"github.com/pratikgh0se/lossless-handoff/internal/logx"
 	"github.com/pratikgh0se/lossless-handoff/internal/mdsync"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
@@ -66,8 +68,9 @@ func (a *app) setRecord(key string, value any) error {
 	return a.writeFile(path, append(data, '\n'))
 }
 
-// finishSwitch ends a switch after the mode is live.
-func (a *app) finishSwitch() error {
+// finishSwitch ends a switch after the mode is live. extra holds what a resume
+// adds to the report.
+func (a *app) finishSwitch(extra map[string]any) error {
 	rec, err := a.switchRecord()
 	if err != nil {
 		return err
@@ -99,9 +102,11 @@ func (a *app) finishSwitch() error {
 	if err := switchStop("state"); err != nil {
 		return err
 	}
-	return a.reportSwitch(map[string]any{"status": "applied", "mode": "live", "settings": path,
+	out := map[string]any{"status": "applied", "mode": "live", "settings": path,
 		"diff":        unifiedDiff(p.before, p.after, "settings.json", "settings.json (after)"),
-		"status_line": p.statusLine, "md_files": files, "not_written": notWritten}, len(p.removed))
+		"status_line": p.statusLine, "md_files": files, "not_written": notWritten}
+	maps.Copy(out, extra)
+	return a.reportSwitch(out, len(p.removed))
 }
 
 // writeSwitchSettings is step (f): the new text is made from the present file,
@@ -116,7 +121,7 @@ func (a *app) writeSwitchSettings(pa string) (path string, p switchText, err err
 		if p, err = switchSettings(data, pa); err != nil {
 			return path, p, switchError(err.Error())
 		}
-		if !hasPaHook(data) { // without them the 0.25 entries are the only system
+		if !a.hooksWhole() { // without them the 0.25 entries are the only system
 			return path, p, switchError("the Plot Armor hooks are not in settings.json: run pa uninstall, then pa install --capture")
 		}
 		if p.before == p.after {
@@ -133,15 +138,9 @@ func (a *app) writeSwitchSettings(pa string) (path string, p switchText, err err
 	return path, p, switchError("settings_changed")
 }
 
-// hasPaHook reports a pa hook in a text that switchSettings has read.
-func hasPaHook(data []byte) bool {
-	var root map[string]any
-	if json.Unmarshal(data, &root) != nil {
-		return false
-	}
-	handlers, _ := paHandlers(root)
-	return len(handlers) > 0
-}
+// hooksWhole reports that settings.json holds the whole set of pa hooks and that
+// their program can run, which is the test of the doctor.
+func (a *app) hooksWhole() bool { return a.checkHooks()["state"] == "installed" }
 
 // unchanged is the last check before the rename of settings.json.
 func unchanged(data []byte) error {
@@ -225,11 +224,12 @@ func (a *app) switchMD() (files, notWritten []map[string]any, err error) {
 
 // syncResult syncs one file and gives its state, or why it has none.
 func (a *app) syncResult(t mdTarget) string {
+	since := a.clock().Format(logx.TimeFormat) // an older row is of an earlier run
 	if err := a.syncFile(t); err != nil {
 		a.logEvent("error", map[string]any{"message": "md sync: " + err.Error()})
 		return err.Error()
 	}
-	rows, err := query(store.Path(a.home, "common"), "SELECT state FROM md_files WHERE path = ?", t.path)
+	rows, err := query(store.Path(a.home, "common"), "SELECT state FROM md_files WHERE path = ? AND synced_at >= ?", t.path, since)
 	if err != nil {
 		return err.Error()
 	}

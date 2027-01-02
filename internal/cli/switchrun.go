@@ -17,7 +17,6 @@ import (
 
 	"github.com/pratikgh0se/lossless-handoff/internal/config"
 	"github.com/pratikgh0se/lossless-handoff/internal/logx"
-	"github.com/pratikgh0se/lossless-handoff/internal/paths"
 	"github.com/pratikgh0se/lossless-handoff/internal/store"
 )
 
@@ -38,23 +37,18 @@ type switchBackup struct {
 	Stores   string `json:"stores"`
 }
 
+// confirmSwitch is a confirmed run from step (a). lockedSwitch holds the lock.
 func (a *app) confirmSwitch(qid string) error {
-	// Of two runs at the same moment one waits here and then finds the switch open.
-	unlock, err := paths.Lock(filepath.Join(a.home, "migrate"))
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	run := &switchRun{qid: qid, asOf: a.clock()}
 	if err := a.switchChecks(run, nil); err != nil {
-		return err
+		return a.backToCapture(err)
 	}
 	news, err := a.switchDelta()
 	if err != nil {
-		return err
+		return a.backToCapture(err)
 	}
 	if err := a.switchChecks(run, news); err != nil {
-		return err
+		return a.backToCapture(err)
 	}
 	if _, err := a.goLive(); err != nil {
 		return err
@@ -65,7 +59,18 @@ func (a *app) confirmSwitch(qid string) error {
 		return errors.New("the answer of the switch is used")
 	}
 	a.logOperation(run.qid, run.op, "run")
-	return a.finishSwitch()
+	return a.finishSwitch(nil)
+}
+
+// backToCapture is a refusal of a run that found the state `switching` of a
+// killed run: the state goes back to `capture` (15.2). err stays as it is.
+func (a *app) backToCapture(err error) error {
+	if errors.Is(err, errRefused) && installState(a.home) == "switching" {
+		if failed := a.setRecord("state", "capture"); failed != nil {
+			return failed
+		}
+	}
+	return err
 }
 
 // switchChecks is one round of 15.2 step 5 (a). It changes nothing.
@@ -86,7 +91,8 @@ func (a *app) switchChecks(run *switchRun, news []string) error {
 		return a.refuse("op_not_confirmed", nil)
 	}
 	run.op = op
-	_, _, err = a.checkDoctor()
+	// A killed run leaves `switching`, and this run is its repair.
+	_, _, err = a.checkDoctor("switch_open")
 	return err
 }
 

@@ -267,8 +267,10 @@ func (a *app) checkCommandFile(commandFile, pa string) error {
 }
 
 // checkDoctor is the fourth P19 refusal: doctor must pass.
-func (a *app) checkDoctor() ([]check, map[string]any, error) {
+func (a *app) checkDoctor(leftOut ...string) ([]check, map[string]any, error) {
 	checks, failed := a.runChecks()
+	checks = slices.DeleteFunc(checks, func(c check) bool { return slices.Contains(leftOut, fmt.Sprint(c["name"])) })
+	failed = slices.DeleteFunc(failed, func(name string) bool { return slices.Contains(leftOut, name) })
 	preflight := map[string]any{"ok": len(failed) == 0, "checks": checks}
 	if len(failed) > 0 {
 		return nil, nil, a.refuse("doctor_failed", map[string]any{"doctor": preflight})

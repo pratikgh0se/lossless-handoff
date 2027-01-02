@@ -57,26 +57,40 @@ func (a *app) switchCmd(args []string) error {
 	if err != nil || len(rest) > 0 || !*sw || *dry && confirm {
 		return usageError("usage: pa install --switch [--dry-run | --confirm <qid>]")
 	}
-	if confirm {
-		return a.confirmSwitch(*qid)
+	phase, err := a.switchPhase()
+	if err != nil {
+		return err
 	}
-	if *dry {
+	if err := a.chatRefusal(phase); err != nil {
+		return err
+	}
+	switch {
+	case *dry:
 		if err := a.checkSwitchStage(); err != nil {
 			return err
 		}
 		return a.switchDryRun()
+	case confirm || phase == phaseResume || phase == phaseRepair || installState(a.home) == "switching":
+		return a.lockedSwitch(*qid, confirm)
 	}
 	return a.askSwitch()
 }
 
-// checkSwitchStage refuses a switch with no finished import or no capture
-// install: with no install.json, or with no pa hook in settings.json. A
-// settings.json that cannot be read, or a wrong set of hooks, is left to doctor.
-// The resume and the repair of a switched install (15.2) go before
-// checkStage, which refuses it as already_live.
+// checkSwitchStage refuses a switched install as already_live, and a switch with
+// no finished import or no capture install: with no install.json, or with no pa
+// hook in settings.json. A settings.json that cannot be read, or a wrong set of
+// hooks, is left to doctor. A switch that was killed before the mode live passes
+// (15.2); the resume and the repair do not come here.
 func (a *app) checkSwitchStage() error {
-	if err := a.checkStage(); err != nil {
+	if phase, err := a.switchPhase(); err != nil {
 		return err
+	} else if phase != phaseStart {
+		return a.refuse("already_live", nil)
+	}
+	if done, err := a.finishedRun(); err != nil {
+		return err
+	} else if !done {
+		return a.refuse("wrong_stage", nil)
 	}
 	if _, err := os.Stat(filepath.Join(a.home, "install.json")); errors.Is(err, fs.ErrNotExist) {
 		return a.refuse("wrong_stage", nil)
@@ -104,7 +118,7 @@ func (a *app) checkSwitchReady(confirmed bool, news []string) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if confirmed && (os.Getenv("CLAUDECODE") == "1" || os.Getenv("CLAUDE_CODE_SESSION_ID") != "") {
+	if confirmed && inChat() {
 		a.logEvent("guard_deny", map[string]any{"rule": "migrate_in_chat"})
 		return a.refuse("in_chat", nil)
 	}
