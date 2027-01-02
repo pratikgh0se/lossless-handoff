@@ -272,8 +272,16 @@ var levelEffects = map[string]levelHandler{}
 
 // effectOf gives the effect of an option.
 func (a *app) effectOf(q *asked, option string) (effect, bool, error) {
-	if firstReason(q) == "review" {
-		return reviewEffect(q, option)
+	switch firstReason(q) {
+	case "review":
+		e, built, err := reviewEffect(q, option)
+		if err == nil && e.status == "active" {
+			e.next, err = a.levelAsk(q)
+		}
+		return e, built, err
+	case levelReason:
+		e, err := a.levelAnswer(q, option)
+		return e, true, err
 	}
 	e, built, err := a.builtEffect(q, option)
 	if h := levelEffects[option]; h != nil && !built && err == nil {
@@ -671,7 +679,7 @@ func (a *app) boundOption(q *asked, chain, choice string, in owner.Input) (strin
 	var numbered bool
 	switch len(labels) {
 	case 0:
-		if q.plain() || firstReason(q) == leaveReason { // labels only (4.11)
+		if q.plain() || firstReason(q) == leaveReason || firstReason(q) == levelReason { // labels only (4.11)
 			option = choosePlain(in.Words, q)
 		} else {
 			option, numbered = textrules.Choose(in.Words, q.options, q.num)
@@ -831,7 +839,7 @@ func writeEntry(q *asked, eff effect, option string, retireHere bool) editFunc {
 	return func(tx *sql.Tx, w write) error {
 		if option != "Keep as it is" {
 			hold := 0
-			if eff.next != nil {
+			if len(eff.rest) > 0 { // a review_level question holds nothing
 				hold = 1
 			}
 			lines, err := writeEdge(tx, ownerEdge{id: q.entryID, status: eff.status, priority: eff.priority,
