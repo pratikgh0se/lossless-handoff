@@ -380,6 +380,25 @@ func TestR_pa_156_ACopyThatEndedBeforeTheAnswerIsSkipped(t *testing.T) {
 	}
 }
 
+// The new version of a changed line waits to replace CD-D2. Its own review question
+// must stay, or CD-D2 stays active and nobody asks about it.
+func TestR_pa_156_ANewVersionThatWaitsToReplaceAnOpenEntryIsNoCopy(t *testing.T) {
+	for status, want := range map[string]string{"active": "EF-D1", "archived": "CD-D1, EF-D1"} {
+		t.Run(status, func(t *testing.T) {
+			w, cd := rlWorld(t)
+			w.imported(cd, 2, status, "another old text")
+			w.exec(cd, "UPDATE entries SET id = 'CD-D2', project_id = 3 WHERE num = 2")
+			w.exec(cd, `INSERT INTO links (from_id, to_id, type, created_at, source)
+				VALUES ('CD-D1', 'CD-D2', 'replaces', 'then', ?)`, waitingLink)
+			w.copyOf(w.addEF(), "EF", 4, "proposed", rlText)
+			q := rlNext(t, w.rlReview("Important"))
+			if q == nil || !strings.HasSuffix(q.Text, ") Also replaces: "+want+" [q:"+q.Tag+"]") {
+				t.Fatal(q)
+			}
+		})
+	}
+}
+
 // The copy says the opposite, and its project is the primary one of the chat, so
 // the move reads its file (4.6).
 func TestR_pa_156_TheOppositeRuleIsNoCopy(t *testing.T) {

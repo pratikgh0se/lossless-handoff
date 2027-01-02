@@ -51,7 +51,9 @@ func (a *app) levelAsk(q *asked) (*question, error) {
 
 // mergeCandidates are the imported rules of the other projects that have the
 // rule of q, with a token Jaccard of 0.80 or more (12.4). Each registered project
-// with a store file counts, active or not.
+// with a store file counts, active or not. The new entry of a changed line whose
+// own review waits is none: its answer must also archive the entry that it
+// replaces (12.5).
 func (a *app) mergeCandidates(q *asked) (ids []string, err error) {
 	if q.kind != "rule" {
 		return nil, nil
@@ -77,12 +79,31 @@ func (a *app) mergeCandidates(q *asked) (ids []string, err error) {
 			// The opposite of the rule has the same tokens: it is no duplicate.
 			if textrules.Jaccard(tokens, other) >= 0.80 &&
 				textrules.Contradiction(tokens, neg, other, textrules.Negative(text)) == "" {
-				ids = append(ids, fmt.Sprint(r["id"]))
+				id := fmt.Sprint(r["id"])
+				waits, err := a.waitsToReplace(path, id)
+				if err != nil {
+					return nil, err
+				}
+				if !waits {
+					ids = append(ids, id)
+				}
 			}
 		}
 	}
 	slices.Sort(ids)
 	return ids, nil
+}
+
+// waitsToReplace reports that the answer to the review question of the entry id
+// must still archive another entry.
+func (a *app) waitsToReplace(path, id string) (bool, error) {
+	db, err := store.OpenRead(path)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	old, err := a.replacedNow(db, id)
+	return len(old) > 0, err
 }
 
 // levelAnswer is the effect of a review_level answer (4.12). "All projects" is a
