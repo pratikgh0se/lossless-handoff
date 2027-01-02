@@ -287,7 +287,7 @@ func (a *app) keepRest(hash string) editFunc {
 	}
 }
 
-// reviewCounts is the imported rules of all files, those that are reviewed, and
+// reviewCounts is the imported rules that did not end, those that are reviewed, and
 // the active projects that still have a rule or a review question to answer.
 func (a *app) reviewCounts() (total, reviewed int64, unreviewed []string, err error) {
 	active, err := a.activeRoots(nil)
@@ -304,8 +304,8 @@ func (a *app) reviewCounts() (total, reviewed int64, unreviewed []string, err er
 		if !slices.Contains(a.files, path) {
 			continue
 		}
-		rows, err := query(path, `SELECT count(*) AS n,
-			coalesce(sum(status = 'archived' OR NOT unreviewed), 0) AS done,
+		rows, err := query(path, `SELECT coalesce(sum(status IN ('active', 'proposed')), 0) AS n,
+			coalesce(sum(status IN ('active', 'proposed') AND NOT unreviewed), 0) AS done,
 			coalesce(sum(EXISTS (SELECT 1 FROM questions q WHERE q.entry_id = e.id AND q.status = 'pending'
 				AND q.reasons IN ('["review"]', '["review_level"]'))), 0) AS open
 			FROM (SELECT id, status, `+unreviewedCol+` FROM entries WHERE origin = 'migration' AND kind = 'rule') e`)

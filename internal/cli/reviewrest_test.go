@@ -273,19 +273,21 @@ func TestR_pa_159_SwitchReady(t *testing.T) {
 		want("1 1 [] true")
 	}
 	dExec(t, w.db, "UPDATE entries SET status = 'archived', status_source = 'import:superseded' WHERE id = '"+id+"'")
-	want("1 1 [] true")
+	want("0 0 [] true")
+	dExec(t, w.db, "UPDATE entries SET status = 'rejected', status_source = 'popup:x' WHERE id = '"+id+"'")
+	want("0 0 [] true")
 	for _, reason := range []string{"review", "review_level"} {
 		rvAsked(t, w.db, "Q"+reason, id, reason, "NULL")
-		want("1 1 [ONE] false")
+		want("0 0 [ONE] false")
 		dExec(t, w.db, "UPDATE questions SET status = 'answered'")
 	}
 	w.installed(false, true)
-	want("1 1 [] false")
+	want("0 0 [] false")
 	w.installed(true, false)
-	want("1 1 [] false")
+	want("0 0 [] false")
 	w.installed(true, true)
 	s9Ledger(t, "n-key", nRoot(t, w.e, "newone"), s9Line(1, "new one"))
-	want("1 1 [] false")
+	want("0 0 [] false")
 }
 
 // hook runs one hook of the chat sid in the project and gives its context.
